@@ -231,6 +231,27 @@ proc readFileBytes*(path: string): seq[byte] =
   finally:
     s.close()
 
+proc readFileRange*(path: string; offset: int64; nbytes: int): seq[byte] =
+  ## Read a byte range from a file (seek + read). Used for lazy ZIP access.
+  if nbytes < 0:
+    raise packitIO("Negative read size")
+  if nbytes == 0:
+    return @[]
+  var s = newFileStream(path, fmRead)
+  if s.isNil:
+    raise packitIO("Cannot open file for reading: " & path)
+  try:
+    s.setPosition(int(offset))
+    result = newSeq[byte](nbytes)
+    var readTotal = 0
+    while readTotal < nbytes:
+      let m = s.readData(addr result[readTotal], nbytes - readTotal)
+      if m <= 0:
+        raise packitIO("Unexpected end of file while reading range: " & path)
+      inc readTotal, m
+  finally:
+    s.close()
+
 proc writeAllBytes*(s: Stream; data: ptr UncheckedArray[byte]; nbytes: int) =
   ## Write bytes to a std/streams Stream.
   if s.isNil:

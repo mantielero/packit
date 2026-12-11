@@ -48,9 +48,17 @@ type
     externalAttrs*: uint32
     extra*: seq[byte]
 
+  ZipSourceKind* = enum
+    zskBytes
+    zskFile
+
   ZipArchive* = object
-    ## In-memory view of a ZIP archive.
-    data*: seq[byte]
+    ## Parsed ZIP archive view.
+    ## For file-backed archives, payloads are read on demand (seek+read).
+    sourceKind*: ZipSourceKind
+    data*: seq[byte]        # used for zskBytes
+    sourcePath*: string     # used for zskFile
+    sourceSize*: int64
     entries*: seq[ZipEntryRecord]
     comment*: string
     opts*: ZipReadOptions
@@ -419,7 +427,7 @@ proc parseCentralDirectory(data: seq[byte]; opts: ZipReadOptions): ZipArchive =
     ))
     inc count
 
-  ZipArchive(data: data, entries: entries, comment: comment, opts: opts)
+  ZipArchive(sourceKind: zskBytes, data: data, sourcePath: "", sourceSize: int64(data.len), entries: entries, comment: comment, opts: opts)
 
 proc openZipBytes*(data: seq[byte]; opts: ZipReadOptions = defaultZipReadOptions()): ZipArchive =
   ## Parse a ZIP archive from in-memory bytes.
@@ -427,10 +435,196 @@ proc openZipBytes*(data: seq[byte]; opts: ZipReadOptions = defaultZipReadOptions
     raise packitFormat("Data too small to be a ZIP archive")
   parseCentralDirectory(data, opts)
 
+proc findEndOfCentralDirInBuf(data: openArray[byte]): int =
+  if data.len < 22:
+    raise packitFormat("ZIP data too small")
+  let minPos = max(0, data.len - (22 + 65535))
+  var i = data.len - 22
+  while i >= minPos:
+    if data[i] == 0x50'u8 and data[i + 1] == 0x4b'u8 and
+       data[i + 2] == 0x05'u8 and data[i + 3] == 0x06'u8:
+      let commentLen = int(uint16(data[i + 20]) or (uint16(data[i + 21]) shl 8))
+      if i + 22 + commentLen <= data.len:
+        return i
+    dec i
+  raise packitFormat("End of central directory record not found")
+
+proc openZipFileFast(path: string; opts: ZipReadOptions): ZipArchive =
+  ## Read EOCD + central directory only; entry payloads are read on demand.
+  let fileSize = getFileSize(path)
+  if fileSize < 0'i64:
+    # Fallback
+    let data = readFileBytes(path)
+    return openZipBytes(data, opts)
+  if fileSize < 22'i64:
+    raise packitFormat("Data too small to be a ZIP archive")
+
+  let tailMax = 22 + 65535 + 1024
+  let tailSize = int(min(fileSize, int64(tailMax)))
+  let tailBase = fileSize - int64(tailSize)
+  let tail = readFileRange(path, tailBase, tailSize)
+
+  # Parse EOCD from tail.
+  let eocdPosInTail = findEndOfCentralDirInBuf(tail)
+  var r = initByteReader(tail)
+  r.pos = eocdPosInTail
+  let sig = r.readU32LE()
+  if sig != SigEndOfCentralDir:
+    raise packitFormat("Invalid EOCD signature")
+  let diskNo = r.readU16LE()
+  let diskStart = r.readU16LE()
+  var entriesOnDisk = uint64(r.readU16LE())
+  var totalEntries = uint64(r.readU16LE())
+  var cdSize = uint64(r.readU32LE())
+  var cdOffset = uint64(r.readU32LE())
+  let commentLen = int(r.readU16LE())
+  let comment =
+    if commentLen > 0 and r.canRead(commentLen): r.readStr(commentLen) else: ""
+
+  # ZIP64 locator/record may be in tail (common) or before tail.
+  let needsZip64 = (entriesOnDisk == uint64(Zip64Sentinel16) or
+                    totalEntries == uint64(Zip64Sentinel16) or
+                    cdSize == uint64(Zip64Sentinel32) or
+                    cdOffset == uint64(Zip64Sentinel32))
+  if needsZip64:
+    # Prefer locator in tail.
+    let locPosInTail = eocdPosInTail - 20
+    var zip64EocdOffset: uint64 = 0'u64
+    var haveZip64Off = false
+    if locPosInTail >= 0:
+      var lr = initByteReader(tail)
+      lr.pos = locPosInTail
+      if lr.readU32LE() == SigZip64EndOfCentralDirLocator:
+        discard lr.readU32LE()
+        zip64EocdOffset = lr.readU64LE()
+        discard lr.readU32LE()
+        haveZip64Off = true
+    if haveZip64Off and zip64EocdOffset < uint64(fileSize):
+      let zrec = readFileRange(path, int64(zip64EocdOffset), 56)
+      var zr = initByteReader(zrec)
+      if zr.readU32LE() == SigZip64EndOfCentralDir:
+        discard zr.readU64LE()
+        discard zr.readU16LE()
+        discard zr.readU16LE()
+        discard zr.readU32LE()
+        discard zr.readU32LE()
+        entriesOnDisk = zr.readU64LE()
+        totalEntries = zr.readU64LE()
+        cdSize = zr.readU64LE()
+        cdOffset = zr.readU64LE()
+    # else: keep sentinel-derived values; parsing may fail clearly if unusable.
+
+  if diskNo != 0'u16 or diskStart != 0'u16:
+    if totalEntries != entriesOnDisk:
+      raise packitUnsupported("Multi-disk ZIP archives are not supported")
+
+  # Read central directory range (only).
+  if cdOffset > uint64(fileSize):
+    raise packitFormat("Central directory offset is beyond archive size")
+  if cdSize > uint64(fileSize) - cdOffset:
+    # clamp/allow; per-entry bounds checks will catch issues
+    cdSize = uint64(fileSize) - cdOffset
+  let cdBytes = readFileRange(path, int64(cdOffset), int(cdSize))
+
+  # Parse central directory entries from cdBytes (base offset 0).
+  var cr = initByteReader(cdBytes)
+  var entries: seq[ZipEntryRecord] = @[]
+  var count: uint64 = 0
+  while count < totalEntries and cr.canRead(46):
+    let csig = cr.readU32LE()
+    if csig != SigCentralHeader:
+      # tolerate if no entries expected
+      if count == 0 and totalEntries == 0: break
+      raise packitFormat("Invalid central directory signature")
+    let versionMade = cr.readU16LE()
+    let versionNeeded = cr.readU16LE()
+    let flags = cr.readU16LE()
+    let methodId = cr.readU16LE()
+    let mtime = cr.readU16LE()
+    let mdate = cr.readU16LE()
+    let crc = cr.readU32LE()
+    var compSize = uint64(cr.readU32LE())
+    var uncompSize = uint64(cr.readU32LE())
+    let nameLen = int(cr.readU16LE())
+    let extraLen = int(cr.readU16LE())
+    let commentLen2 = int(cr.readU16LE())
+    let diskStartNum = cr.readU16LE()
+    discard cr.readU16LE() # internal attrs
+    let externalAttrs = cr.readU32LE()
+    var localOffset = uint64(cr.readU32LE())
+    discard versionMade
+    discard diskStartNum
+
+    let name = cr.readStr(nameLen)
+    let extra = cr.readBytes(extraLen)
+    let entryComment =
+      if commentLen2 > 0: cr.readStr(commentLen2) else: ""
+
+    let needU = uncompSize == uint64(Zip64Sentinel32)
+    let needC = compSize == uint64(Zip64Sentinel32)
+    let needO = localOffset == uint64(Zip64Sentinel32)
+    if needU or needC or needO:
+      parseZip64Extra(extra, needU, needC, needO, uncompSize, compSize, localOffset)
+
+    let rawName = name.replace('\\', '/')
+    let kind = if rawName.endsWith("/"): ekDirectory else: ekFile
+    let codecKind = codecKindFromMethod(methodId)
+    let normBase =
+      if kind == ekDirectory:
+        let trimmed = rawName.strip(leading = false, chars = {'/'})
+        if trimmed.len == 0:
+          rawName
+        else:
+          try:
+            normalizeZipName(trimmed) & "/"
+          except PackitFormatError:
+            trimmed & "/"
+      else:
+        try:
+          normalizeZipName(rawName)
+        except PackitFormatError:
+          rawName
+    let finalName = normBase
+
+    entries.add(ZipEntryRecord(
+      info: EntryInfo(
+        name: finalName,
+        kind: kind,
+        size: uncompSize,
+        compressedSize: compSize,
+        crc32: crc,
+        modified: fromDosDateTime(mtime, mdate),
+        codec: codecKind,
+        comment: entryComment
+      ),
+      methodId: methodId,
+      flags: flags,
+      versionNeeded: versionNeeded,
+      localHeaderOffset: localOffset,
+      externalAttrs: externalAttrs,
+      extra: extra
+    ))
+    inc count
+
+  ZipArchive(
+    sourceKind: zskFile,
+    data: @[],
+    sourcePath: path,
+    sourceSize: fileSize,
+    entries: entries,
+    comment: comment,
+    opts: opts
+  )
+
 proc openZipFile*(path: string; opts: ZipReadOptions = defaultZipReadOptions()): ZipArchive =
   ## Read and parse a ZIP archive from disk.
-  let data = readFileBytes(path)
-  result = openZipBytes(data, opts)
+  ## Fast path: reads EOCD + central directory only; payloads read on demand.
+  ## Falls back to full in-memory parse for malformed/odd archives.
+  try:
+    result = openZipFileFast(path, opts)
+  except PackitError, OSError, IOError:
+    let data = readFileBytes(path)
+    result = openZipBytes(data, opts)
 
 proc entryCount*(z: ZipArchive): int =
   z.entries.len
@@ -467,17 +661,43 @@ proc getEntry*(z: ZipArchive; name: string): EntryInfo =
     raise packitFormat("ZIP entry not found: " & name)
   z.entries[idx].info
 
-proc readLocalPayloadRange(z: ZipArchive; rec: ZipEntryRecord): (int, int) =
-  ## Return (offset, length) of compressed payload within archive data.
-  var off = toIntSafe(rec.localHeaderOffset, "local header offset")
+proc archiveSize(z: ZipArchive): int64 =
+  case z.sourceKind
+  of zskBytes: z.data.len.int64
+  of zskFile: z.sourceSize
+
+proc readArchiveRange(z: ZipArchive; offset: int64; nbytes: int): seq[byte] =
+  if nbytes < 0:
+    raise packitFormat("Invalid read range length")
+  if nbytes == 0:
+    return @[]
+  case z.sourceKind
+  of zskBytes:
+    let off = int(offset)
+    if off < 0 or off + nbytes > z.data.len:
+      raise packitFormat("Archive read range out of bounds")
+    result = newSeq[byte](nbytes)
+    copyMem(addr result[0], unsafeAddr z.data[off], nbytes)
+  of zskFile:
+    if offset < 0 or offset + nbytes.int64 > z.sourceSize:
+      raise packitFormat("Archive read range out of bounds")
+    result = readFileRange(z.sourcePath, offset, nbytes)
+
+proc readArchiveU32LE(z: ZipArchive; offset: int64): uint32 =
+  let b = z.readArchiveRange(offset, 4)
+  uint32(b[0]) or (uint32(b[1]) shl 8) or (uint32(b[2]) shl 16) or (uint32(b[3]) shl 24)
+
+proc readLocalPayloadRange(z: ZipArchive; rec: ZipEntryRecord): (int64, int) =
+  ## Return (offset, length) of compressed payload within archive.
+  var off = int64(toIntSafe(rec.localHeaderOffset, "local header offset"))
   var found = false
-  if off >= 0 and off + 30 <= z.data.len:
-    var r0 = initByteReader(z.data)
-    r0.pos = off
-    if r0.readU32LE() == SigLocalHeader:
+  let size = z.archiveSize()
+  if off >= 0 and off + 30 <= size:
+    let sig = z.readArchiveU32LE(off)
+    if sig == SigLocalHeader:
       found = true
-  if not found:
-    # Fallback: scan for local header with matching name.
+  if not found and z.sourceKind == zskBytes:
+    # Fallback: scan in-memory for local header with matching name.
     var j = 0
     let target = rec.info.name
     while j + 30 <= z.data.len:
@@ -492,15 +712,16 @@ proc readLocalPayloadRange(z: ZipArchive; rec: ZipEntryRecord): (int, int) =
         if j + 30 + nlen <= z.data.len:
           let nm = (if nlen > 0: z.data[j+30 ..< j+30+nlen].toString() else: "")
           if nm == target or nm.replace('\\','/') == target:
-            off = j
+            off = int64(j)
             found = true
+            discard xlen
             break
-          discard xlen
       inc j
-    if not found:
-      raise packitFormat("Invalid local header signature for entry: " & rec.info.name)
-  var r = initByteReader(z.data)
-  r.pos = off
+  if not found:
+    raise packitFormat("Invalid local header signature for entry: " & rec.info.name)
+
+  let hdr = z.readArchiveRange(off, 30)
+  var r = initByteReader(hdr)
   let sig = r.readU32LE()
   if sig != SigLocalHeader:
     raise packitFormat("Invalid local header signature for entry: " & rec.info.name)
@@ -514,8 +735,8 @@ proc readLocalPayloadRange(z: ZipArchive; rec: ZipEntryRecord): (int, int) =
   let uncompSizeLocal = r.readU32LE()
   let nameLen = int(r.readU16LE())
   let extraLen = int(r.readU16LE())
-  let dataOffset = off + 30 + nameLen + extraLen
-  if dataOffset > z.data.len:
+  let dataOffset = off + 30 + int64(nameLen) + int64(extraLen)
+  if dataOffset > size:
     raise packitFormat("Local header extends beyond archive data for entry: " & rec.info.name)
 
   if (flags and FlagEncrypted) != 0'u16 and not z.opts.ignoreEncryptionFlag:
@@ -532,7 +753,7 @@ proc readLocalPayloadRange(z: ZipArchive; rec: ZipEntryRecord): (int, int) =
   discard uncompSizeLocal
 
   let compSizeInt = toIntSafe(compSize, "compressed size")
-  if compSizeInt < 0 or dataOffset + compSizeInt > z.data.len:
+  if compSizeInt < 0 or dataOffset + int64(compSizeInt) > size:
     raise packitFormat("Compressed data extends beyond archive for entry: " & rec.info.name)
   (dataOffset, compSizeInt)
 
@@ -579,7 +800,13 @@ proc readEntryData*(z: ZipArchive; index: int): seq[byte] =
     if compSize <= 0:
       decompressEntryPayload(z, rec, [])
     else:
-      decompressEntryPayload(z, rec, z.data.toOpenArray(off, off + compSize - 1))
+      case z.sourceKind
+      of zskBytes:
+        let ioff = int(off)
+        decompressEntryPayload(z, rec, z.data.toOpenArray(ioff, ioff + compSize - 1))
+      of zskFile:
+        let payload = z.readArchiveRange(off, compSize)
+        decompressEntryPayload(z, rec, payload)
 
   if z.opts.verifyCrc:
     let actual = crc32(outData)
