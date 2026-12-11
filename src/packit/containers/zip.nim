@@ -59,6 +59,7 @@ type
     data*: seq[byte]        # used for zskBytes
     sourcePath*: string     # used for zskFile
     sourceSize*: int64
+    sourceHandle*: Stream   # optional open handle for zskFile
     entries*: seq[ZipEntryRecord]
     comment*: string
     opts*: ZipReadOptions
@@ -459,10 +460,32 @@ proc openZipFileFast(path: string; opts: ZipReadOptions): ZipArchive =
   if fileSize < 22'i64:
     raise packitFormat("Data too small to be a ZIP archive")
 
+  let s = newFileStream(path, fmRead)
+  if s.isNil:
+    raise packitIO("Cannot open ZIP file for reading: " & path)
+  var own = true
+  defer:
+    if own and s != nil:
+      s.close()
+
+  proc readRangeFromStream(ss: Stream; offset: int64; nbytes: int): seq[byte] =
+    if nbytes < 0:
+      raise packitFormat("Invalid read range length")
+    if nbytes == 0:
+      return @[]
+    ss.setPosition(int(offset))
+    result = newSeq[byte](nbytes)
+    var readTotal = 0
+    while readTotal < nbytes:
+      let m = ss.readData(addr result[readTotal], nbytes - readTotal)
+      if m <= 0:
+        raise packitIO("Unexpected end of file while reading ZIP range")
+      inc readTotal, m
+
   let tailMax = 22 + 65535 + 1024
   let tailSize = int(min(fileSize, int64(tailMax)))
   let tailBase = fileSize - int64(tailSize)
-  let tail = readFileRange(path, tailBase, tailSize)
+  let tail = readRangeFromStream(s, tailBase, tailSize)
 
   # Parse EOCD from tail.
   let eocdPosInTail = findEndOfCentralDirInBuf(tail)
@@ -500,7 +523,7 @@ proc openZipFileFast(path: string; opts: ZipReadOptions): ZipArchive =
         discard lr.readU32LE()
         haveZip64Off = true
     if haveZip64Off and zip64EocdOffset < uint64(fileSize):
-      let zrec = readFileRange(path, int64(zip64EocdOffset), 56)
+      let zrec = readRangeFromStream(s, int64(zip64EocdOffset), 56)
       var zr = initByteReader(zrec)
       if zr.readU32LE() == SigZip64EndOfCentralDir:
         discard zr.readU64LE()
@@ -524,7 +547,7 @@ proc openZipFileFast(path: string; opts: ZipReadOptions): ZipArchive =
   if cdSize > uint64(fileSize) - cdOffset:
     # clamp/allow; per-entry bounds checks will catch issues
     cdSize = uint64(fileSize) - cdOffset
-  let cdBytes = readFileRange(path, int64(cdOffset), int(cdSize))
+  let cdBytes = readRangeFromStream(s, int64(cdOffset), int(cdSize))
 
   # Parse central directory entries from cdBytes (base offset 0).
   var cr = initByteReader(cdBytes)
@@ -606,11 +629,13 @@ proc openZipFileFast(path: string; opts: ZipReadOptions): ZipArchive =
     ))
     inc count
 
+  own = false
   ZipArchive(
     sourceKind: zskFile,
     data: @[],
     sourcePath: path,
     sourceSize: fileSize,
+    sourceHandle: s,
     entries: entries,
     comment: comment,
     opts: opts
@@ -681,7 +706,23 @@ proc readArchiveRange(z: ZipArchive; offset: int64; nbytes: int): seq[byte] =
   of zskFile:
     if offset < 0 or offset + nbytes.int64 > z.sourceSize:
       raise packitFormat("Archive read range out of bounds")
-    result = readFileRange(z.sourcePath, offset, nbytes)
+    if z.sourceHandle != nil:
+      z.sourceHandle.setPosition(int(offset))
+      result = newSeq[byte](nbytes)
+      var readTotal = 0
+      while readTotal < nbytes:
+        let m = z.sourceHandle.readData(addr result[readTotal], nbytes - readTotal)
+        if m <= 0:
+          raise packitIO("Unexpected end of file while reading ZIP range")
+        inc readTotal, m
+    else:
+      result = readFileRange(z.sourcePath, offset, nbytes)
+
+proc close*(z: var ZipArchive) =
+  ## Close backing file handle if this archive was opened from disk.
+  if z.sourceHandle != nil:
+    z.sourceHandle.close()
+    z.sourceHandle = nil
 
 proc readArchiveU32LE(z: ZipArchive; offset: int64): uint32 =
   let b = z.readArchiveRange(offset, 4)
