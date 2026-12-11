@@ -575,11 +575,11 @@ proc readEntryData*(z: ZipArchive; index: int): seq[byte] =
     return @[]
 
   let (off, compSize) = readLocalPayloadRange(z, rec)
-  var payload = newSeq[byte](compSize)
-  if compSize > 0:
-    copyMem(addr payload[0], unsafeAddr z.data[off], compSize)
-
-  let outData = decompressEntryPayload(z, rec, payload)
+  let outData =
+    if compSize <= 0:
+      decompressEntryPayload(z, rec, [])
+    else:
+      decompressEntryPayload(z, rec, z.data.toOpenArray(off, off + compSize - 1))
 
   if z.opts.verifyCrc:
     let actual = crc32(outData)
