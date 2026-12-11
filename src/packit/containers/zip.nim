@@ -88,24 +88,32 @@ proc makeCodec(kind: CodecKind): Codec =
 proc normalizeZipName(name: string): string =
   ## Normalize an entry name for ZIP use.
   ## - converts backslashes to slashes
-  ## - strips leading slashes
+  ## - rejects absolute paths / drive prefixes / NUL
   ## - rejects empty names and path traversal
   if name.len == 0:
     raise packitFormat("ZIP entry name cannot be empty")
+  if name.contains('\0'):
+    raise packitFormat("ZIP entry name contains NUL")
   var n = name.replace('\\', '/')
-  # Strip leading slashes (absolute paths are unsafe in archives).
-  while n.len > 0 and n[0] == '/':
-    n = n.substr(1)
-  if n.len == 0:
-    raise packitFormat("ZIP entry name cannot be empty after normalization")
-  # Reject drive-like prefixes and traversal.
+  # Reject absolute paths (unsafe in archives).
+  if n.startsWith('/'):
+    raise packitFormat("ZIP entry name is absolute: " & name)
   if n.len >= 2 and n[1] == ':':
-    raise packitFormat("ZIP entry name must not contain a drive prefix: " & name)
+    raise packitFormat("ZIP entry name has drive prefix: " & name)
+
   let parts = n.split('/')
+  var clean: seq[string] = @[]
   for p in parts:
+    if p.len == 0:
+      continue
+    if p == ".":
+      continue
     if p == "..":
-      raise packitFormat("ZIP entry name must not contain '..': " & name)
-  n
+      raise packitFormat("ZIP entry name contains path traversal: " & name)
+    clean.add(p)
+  if clean.len == 0:
+    raise packitFormat("ZIP entry name resolves to empty: " & name)
+  result = clean.join("/")
 
 proc isDirName(name: string): bool =
   name.len > 0 and name[name.len - 1] == '/'
