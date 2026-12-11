@@ -1,0 +1,204 @@
+## I/O helpers for packit.
+##
+## Provides little-endian primitives, in-memory cursor readers/writers,
+## and small utilities used by containers and codecs.
+
+import std/streams
+import ./errors
+
+type
+  ByteReader* = object
+    ## Simple cursor over an immutable byte buffer.
+    data*: seq[byte]
+    pos*: int
+
+  ByteWriter* = object
+    ## Growable in-memory byte buffer.
+    data*: seq[byte]
+
+proc initByteReader*(data: sink seq[byte]): ByteReader =
+  ## Create a reader over `data`.
+  ByteReader(data: data, pos: 0)
+
+proc initByteWriter*(initialCap: int = 0): ByteWriter =
+  ## Create an empty writer.
+  if initialCap > 0:
+    result = ByteWriter(data: newSeqOfCap[byte](initialCap))
+  else:
+    result = ByteWriter(data: @[])
+
+proc eof*(r: ByteReader): bool {.inline.} =
+  r.pos >= r.data.len
+
+proc remaining*(r: ByteReader): int {.inline.} =
+  max(0, r.data.len - r.pos)
+
+proc canRead*(r: ByteReader; n: int): bool {.inline.} =
+  n >= 0 and r.pos + n <= r.data.len
+
+proc readU8*(r: var ByteReader): uint8 =
+  if not r.canRead(1):
+    raise packitFormat("Unexpected end of data while reading u8")
+  result = r.data[r.pos]
+  inc r.pos
+
+proc peekU8*(r: ByteReader; offset: int = 0): uint8 =
+  let idx = r.pos + offset
+  if idx < 0 or idx >= r.data.len:
+    raise packitFormat("Peek out of range")
+  r.data[idx]
+
+proc readBytes*(r: var ByteReader; n: int): seq[byte] =
+  if n < 0 or not r.canRead(n):
+    raise packitFormat("Unexpected end of data while reading bytes")
+  if n == 0:
+    return @[]
+  result = newSeq[byte](n)
+  copyMem(addr result[0], addr r.data[r.pos], n)
+  inc r.pos, n
+
+proc skip*(r: var ByteReader; n: int) =
+  if n < 0 or not r.canRead(n):
+    raise packitFormat("Unexpected end of data while skipping bytes")
+  inc r.pos, n
+
+proc readU16LE*(r: var ByteReader): uint16 =
+  let b = r.readBytes(2)
+  uint16(b[0]) or (uint16(b[1]) shl 8)
+
+proc readU32LE*(r: var ByteReader): uint32 =
+  let b = r.readBytes(4)
+  uint32(b[0]) or (uint32(b[1]) shl 8) or (uint32(b[2]) shl 16) or (uint32(b[3]) shl 24)
+
+proc readU64LE*(r: var ByteReader): uint64 =
+  let b = r.readBytes(8)
+  result = 0'u64
+  for i in 0 .. 7:
+    result = result or (uint64(b[i]) shl (8 * i))
+
+proc readStr*(r: var ByteReader; n: int): string =
+  let b = r.readBytes(n)
+  if n == 0:
+    return ""
+  result = newString(n)
+  copyMem(addr result[0], unsafeAddr b[0], n)
+
+proc writeU8*(w: var ByteWriter; v: uint8) {.inline.} =
+  w.data.add(v)
+
+proc writeBytes*(w: var ByteWriter; b: openArray[byte]) =
+  if b.len > 0:
+    let start = w.data.len
+    w.data.setLen(start + b.len)
+    copyMem(addr w.data[start], unsafeAddr b[0], b.len)
+
+proc writeStr*(w: var ByteWriter; s: string) =
+  if s.len > 0:
+    let start = w.data.len
+    w.data.setLen(start + s.len)
+    copyMem(addr w.data[start], unsafeAddr s[0], s.len)
+
+proc writeU16LE*(w: var ByteWriter; v: uint16) =
+  w.data.add(byte(v and 0xff'u16))
+  w.data.add(byte((v shr 8) and 0xff'u16))
+
+proc writeU32LE*(w: var ByteWriter; v: uint32) =
+  w.data.add(byte(v and 0xff'u32))
+  w.data.add(byte((v shr 8) and 0xff'u32))
+  w.data.add(byte((v shr 16) and 0xff'u32))
+  w.data.add(byte((v shr 24) and 0xff'u32))
+
+proc writeU64LE*(w: var ByteWriter; v: uint64) =
+  for i in 0 .. 7:
+    w.data.add(byte((v shr (8 * i)) and 0xff'u64))
+
+proc len*(w: ByteWriter): int {.inline.} = w.data.len
+
+proc toSeq*(s: string): seq[byte] =
+  ## Convert a string to bytes (raw).
+  result = newSeq[byte](s.len)
+  if s.len > 0:
+    copyMem(addr result[0], unsafeAddr s[0], s.len)
+
+proc toString*(b: openArray[byte]): string =
+  ## Convert bytes to a string (raw).
+  result = newString(b.len)
+  if b.len > 0:
+    copyMem(addr result[0], unsafeAddr b[0], b.len)
+
+# --- CRC32 (IEEE 802.3 / zip) ---
+
+const
+  Crc32Poly = 0xedb88320'u32
+
+proc makeCrc32Table(): array[256, uint32] =
+  for i in 0'u32 .. 255'u32:
+    var c = i
+    for _ in 0 .. 7:
+      if (c and 1'u32) != 0'u32:
+        c = Crc32Poly xor (c shr 1)
+      else:
+        c = c shr 1
+    result[i] = c
+
+const Crc32Table* = makeCrc32Table()
+
+proc crc32*(data: openArray[byte]; start: uint32 = 0'u32): uint32 =
+  ## Compute CRC-32 over `data`, optionally continuing from `start`.
+  ## The returned value is the standard zip CRC32 (finalized).
+  var c = not start
+  for b in data:
+    c = Crc32Table[(c xor uint32(b)) and 0xff'u32] xor (c shr 8)
+  result = not c
+
+proc crc32Update*(state: uint32; data: openArray[byte]): uint32 =
+  ## Update a running CRC32 state (already finalized form) with more data.
+  ## This allows chunked computation: `crc32Update(crc32(chunk1), chunk2)`.
+  ## Note: for chunked use prefer the raw state helpers below.
+  # Convert finalized state back to internal, update, finalize.
+  var c = not state
+  for b in data:
+    c = Crc32Table[(c xor uint32(b)) and 0xff'u32] xor (c shr 8)
+  not c
+
+proc crc32Init*(): uint32 {.inline.} =
+  ## Initial raw CRC32 state (not finalized).
+  0xffffffff'u32
+
+proc crc32Feed*(c: uint32; data: openArray[byte]): uint32 =
+  ## Feed bytes into a raw CRC32 state.
+  result = c
+  for b in data:
+    result = Crc32Table[(result xor uint32(b)) and 0xff'u32] xor (result shr 8)
+
+proc crc32Finish*(c: uint32): uint32 {.inline.} =
+  ## Finalize a raw CRC32 state.
+  not c
+
+# --- Stream helpers ---
+
+proc readAllBytes*(s: Stream): seq[byte] =
+  ## Read all remaining bytes from a std/streams Stream.
+  if s.isNil:
+    raise packitIO("Stream is nil")
+  const chunkSize = 64 * 1024
+  var buf: array[chunkSize, byte]
+  result = @[]
+  while true:
+    let n = s.readData(addr buf[0], chunkSize)
+    if n <= 0:
+      break
+    let start = result.len
+    result.setLen(start + n)
+    copyMem(addr result[start], addr buf[0], n)
+
+proc writeAllBytes*(s: Stream; data: openArray[byte]) =
+  ## Write all bytes to a std/streams Stream.
+  if s.isNil:
+    raise packitIO("Stream is nil")
+  if data.len == 0:
+    return
+  # Copy to a contiguous buffer to satisfy Stream.writeData(pointer, int).
+  var tmp = newSeq[byte](data.len)
+  copyMem(addr tmp[0], unsafeAddr data[0], data.len)
+  s.writeData(addr tmp[0], tmp.len)

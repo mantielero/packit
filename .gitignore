@@ -1,0 +1,24 @@
+# Nim build artifacts
+nimcache/
+nimblecache/
+htmldocs/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Compiled test/benchmark binaries (keep sources)
+tests/test_*
+!tests/test_*.nim
+!tests/test_*.nims
+!tests/test_*/
+benchmarks/bench_*
+!benchmarks/bench_*.nim
+!benchmarks/bench_*.nims
+
+# Editor/OS
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*~

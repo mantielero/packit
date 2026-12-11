@@ -1,0 +1,136 @@
+## Core types shared by containers and codecs.
+##
+## This module is intentionally small and dependency-light so it can be
+## imported by both codec and container implementations without cycles.
+
+import std/times
+
+type
+  ContainerKind* = enum
+    ## Known container kinds. Only `ckZip` is fully implemented in Phase 1.
+    ckZip
+    ckTar
+    ckSevenZip
+
+  CodecKind* = enum
+    ## Known codec kinds. Phase 1 implements `ccStore` and `ccDeflate`.
+    ccStore
+    ccDeflate
+    ccZstd
+    ccLzma
+    ccLz4
+
+  CompressionLevel* = distinct int
+    ## Codec compression level. Meaning is codec-specific.
+    ## For deflate/zip: 0 = store, 1..9 = deflate levels (default 6).
+
+  EntryKind* = enum
+    ## Kind of an entry inside a container.
+    ekFile
+    ekDirectory
+
+  EntryInfo* = object
+    ## Metadata for a container entry.
+    name*: string              ## Normalized entry name (forward slashes).
+    kind*: EntryKind
+    size*: uint64              ## Uncompressed size in bytes.
+    compressedSize*: uint64    ## Compressed/stored size in bytes.
+    crc32*: uint32             ## CRC-32 of uncompressed data (when available).
+    modified*: OptionTime      ## Optional modification time.
+    codec*: CodecKind          ## Codec used for this entry's payload.
+    comment*: string           ## Optional entry comment (zip).
+
+  OptionTime* = object
+    ## Lightweight optional time to avoid pulling extra deps into the API.
+    hasValue*: bool
+    value*: Time
+
+  CodecOptions* = object
+    ## Options controlling compression/decompression behavior.
+    level*: CompressionLevel
+    ## Safety limit for decompression output size (0 = unlimited).
+    ## When set, decompression fails with PackitLimitError if exceeded.
+    maxDecompressedSize*: uint64
+
+  ZipWriteOptions* = object
+    ## Options for writing zip containers.
+    compression*: CodecKind
+    level*: CompressionLevel
+    comment*: string
+
+  ZipReadOptions* = object
+    ## Options for reading/extracting zip containers.
+    ## Safety limit for total decompressed bytes across entries (0 = unlimited).
+    maxTotalDecompressed*: uint64
+    ## Safety limit for a single entry's decompressed size (0 = unlimited).
+    maxEntryDecompressed*: uint64
+    ## Maximum allowed compression ratio (uncompressed/compressed). 0 = unlimited.
+    ## Helps guard against decompression bombs.
+    maxCompressionRatio*: uint32
+    verifyCrc*: bool
+    ## If true, ignore the "encrypted" flag bit when reading entries.
+    ## Useful for archives that set the flag incorrectly.
+    ignoreEncryptionFlag*: bool
+    ## Allow unusual names during parsing/listing (extraction still validates).
+    allowWeirdNames*: bool
+
+  SymlinkPolicy* = enum
+    ## Policy for symbolic links during extraction.
+    spReject
+    spSkip
+
+  ExtractOptions* = object
+    ## Options controlling extraction to the filesystem.
+    overwrite*: bool
+    symlinkPolicy*: SymlinkPolicy
+    maxPathDepth*: int
+
+const
+  defaultCompressionLevel* = CompressionLevel(6)
+  noCompressionLevel* = CompressionLevel(0)
+
+proc someTime*(t: Time): OptionTime =
+  ## Build an OptionTime with a value.
+  OptionTime(hasValue: true, value: t)
+
+proc noneTime*(): OptionTime =
+  ## Build an empty OptionTime.
+  OptionTime(hasValue: false)
+
+proc levelInt*(l: CompressionLevel): int {.inline.} =
+  ## Extract the integer level.
+  int(l)
+
+proc clampDeflateLevel*(l: CompressionLevel): int =
+  ## Clamp a level to the deflate range [0, 9].
+  let v = int(l)
+  if v <= 0: 0
+  elif v >= 9: 9
+  else: v
+
+proc defaultCodecOptions*(): CodecOptions =
+  ## Default codec options (level 6, no size limit).
+  CodecOptions(level: defaultCompressionLevel, maxDecompressedSize: 0'u64)
+
+proc defaultZipWriteOptions*(): ZipWriteOptions =
+  ## Default zip write options (deflate, level 6).
+  ZipWriteOptions(compression: ccDeflate, level: defaultCompressionLevel, comment: "")
+
+proc defaultZipReadOptions*(): ZipReadOptions =
+  ## Default zip read options with CRC verification enabled.
+  ZipReadOptions(
+    maxTotalDecompressed: 0'u64,
+    maxEntryDecompressed: 0'u64,
+    maxCompressionRatio: 0'u32,
+    verifyCrc: true,
+    ignoreEncryptionFlag: false,
+    allowWeirdNames: true
+  )
+
+proc defaultExtractOptions*(): ExtractOptions =
+  ## Safe extraction defaults.
+  ExtractOptions(
+    overwrite: false,
+    symlinkPolicy: spReject,
+    maxPathDepth: 64
+  )

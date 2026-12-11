@@ -1,0 +1,67 @@
+## packit - archive containers and compression codecs for Nim.
+##
+## Phase 1 (MVP): ZIP container with Store and Deflate codecs.
+##
+## Basic usage:
+##   import packit
+##
+##   var w = newZipFileWriter("out.zip")
+##   w.addEntry("hello.txt", cast[seq[byte]]("Hello"))
+##   w.close()
+##
+##   let z = openZipFile("out.zip")
+##   let data = z.readEntryData("hello.txt")
+
+import std/os
+import std/strutils
+import ./packit/errors
+import ./packit/types
+import ./packit/io
+import ./packit/codecs/codec_base
+import ./packit/codecs/store
+import ./packit/codecs/deflate
+import ./packit/containers/container_base
+import ./packit/containers/zip
+
+export errors
+export types
+export io
+export codec_base
+export store
+export deflate
+export container_base
+export zip
+
+# Convenience helpers
+
+proc createZipFromFiles*(outPath: string; files: openArray[string];
+                         rootDir: string = "";
+                         opts: ZipWriteOptions = defaultZipWriteOptions()) =
+  ## Create a ZIP archive from files on disk.
+  ##
+  ## If `rootDir` is provided, archive names are made relative to it.
+  var w = newZipFileWriter(outPath, opts)
+  try:
+    for f in files:
+      let name =
+        if rootDir.len > 0:
+          let rel = relativePath(f, rootDir)
+          rel.replace('\\', '/')
+        else:
+          extractFilename(f)
+      w.addFile(f, archiveName = name)
+    w.close()
+  except CatchableError as e:
+    # Best-effort close on error (may leave incomplete archive).
+    if not w.isNil and not w.closed:
+      try:
+        close(w)
+      except CatchableError:
+        discard
+    raise e
+
+proc extractZipFile*(zipPath: string; destDir: string;
+                     opts: ZipReadOptions = defaultZipReadOptions()) =
+  ## Extract a ZIP file to `destDir`.
+  let z = openZipFile(zipPath, opts)
+  extractAll(z, destDir)
