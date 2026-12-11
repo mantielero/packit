@@ -1,0 +1,99 @@
+# PERFORMANCE.md
+
+Baseline de rendimiento para `packit` (Milestone 1 del roadmap).
+
+> Estado: baseline inicial, no estadístico (1 corrida por caso salvo indicación). Usar como referencia antes/después de cada optimización.
+
+## Entorno
+
+- Fecha: 2026-12-11
+- OS/CPU: Linux x86_64 (máquina local de desarrollo)
+- Nim: `2.2.14`
+- Flags Nim: `-d:release --mm:orc`
+- zippy: `0.10.20` (Nim)
+- zip-rs: `zip = 2.6.1` (`--release`, feature `deflate`)
+
+## Cómo reproducir
+
+### Packit vs zippy (DEFLATE codec)
+
+```bash
+ZIPPY=$(nimble path zippy | head -n1)
+nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" benchmarks/bench_compare.nim
+```
+
+### Packit ZIP end-to-end
+
+```bash
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_zip_compare.nim
+```
+
+### zip-rs/zip2 ZIP end-to-end (referencia Rust)
+
+```bash
+mkdir -p /tmp/zip2bench/src
+cp benchmarks/zip2bench_main.rs /tmp/zip2bench/src/main.rs
+cat > /tmp/zip2bench/Cargo.toml << 'TOML'
+[package]
+name = "zip2bench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+zip = { version = "2", default-features = false, features = ["deflate"] }
+TOML
+cd /tmp/zip2bench && cargo run --release
+```
+
+## Baseline: DEFLATE (packit vs zippy)
+
+Payload: 1 MiB.
+
+| Case | Impl | Comp (ms) | Decomp (ms) | Size (bytes) | Ratio |
+|---|---|---:|---:|---:|---:|
+| text-1MiB | packit | 4.00 | 3.85 | 11,752 | 1.12% |
+| text-1MiB | zippy | 1.25 | 0.35 | 3,637 | 0.35% |
+| random-1MiB | packit | 31.76 | 57.78 | 1,105,611 | 105.44% |
+| random-1MiB | zippy | 16.02 | 0.38 | 1,048,661 | 100.01% |
+| zeros-1MiB | packit | 3.77 | 2.32 | 9,149 | 0.87% |
+| zeros-1MiB | zippy | 1.42 | 0.17 | 1,033 | 0.10% |
+
+Observaciones:
+- `zippy` es mucho más rápido (especialmente en descompresión) y produce mejor ratio.
+- `packit` usa deflate puro Nim MVP (LZ77 greedy + Huffman fijo; sin compresión Huffman dinámica ni optimizaciones de hot path). La brecha es esperada.
+
+## Baseline: ZIP end-to-end (packit vs zip-rs/zip2)
+
+Mismo payload repetitivo por entrada.
+
+| Case | Impl | Write (ms) | Read/Extract (ms) | Archive (bytes) |
+|---|---|---:|---:|---:|
+| 1KiB x 100 deflate | packit | 2.15 | 0.88 | 17,702 |
+| 1KiB x 100 deflate | zip-rs/zip2 | 11.23 | 1.40 | 17,702 |
+| 64KiB x 20 deflate | packit | 7.80 | 5.71 | 17,922 |
+| 64KiB x 20 deflate | zip-rs/zip2 | 4.81 | 0.78 | 8,062 |
+| 1MiB x 5 deflate | packit | 29.56 | 23.94 | 59,262 |
+| 1MiB x 5 deflate | zip-rs/zip2 | 11.83 | 3.28 | 18,692 |
+| 1MiB x 5 store | packit | 13.22 | 29.52 | 5,243,382 |
+| 1MiB x 5 store | zip-rs/zip2 | 2.65 | 0.79 | 5,243,382 |
+
+Observaciones:
+- `store`: tamaños iguales; zip-rs es más rápido en write/read.
+- `deflate`: zip-rs (flate2) comprime mucho mejor y suele ganar en tiempo; packit paga el compresor deflate MVP.
+- El caso pequeño `1KiB x 100` favoreció a packit en esta corrida, pero no debe sobreinterpretarse (microbenchmark, una corrida).
+
+## Cuellos de botella probables (hipótesis, confirmar con profiling)
+
+- Compresión deflate: algoritmo MVP (matching/Huffman fijo), copias/buffers.
+- Descompresión deflate: lectura bit a bit / manejo de buffers / overhead por llamada.
+- ZIP read: parsing/normalización/copies; oportunidades en indexación y lectura selectiva.
+- ZIP write/read I/O: copias a memoria, asignaciones por entrada, CRC/buffering.
+- Store: debería acercarse más a límite de memoria/E/S; la diferencia con zip2 indica overhead de copia/IO.
+
+## Próximos pasos (según roadmap)
+
+1. Convertir baseline a CSV + múltiples repeticiones/mediana.
+2. Añadir benchmarks de: abrir ZIP, listar, buscar por nombre, extraer 1 entrada, extraer todo, muchos archivos pequeños.
+3. Perfilar antes de optimizar (I/O vs codec).
+4. Milestone 2: `SequentialReader`/`SeekableReader` + buffers reutilizables + caminos especializados memoria/archivo.
+5. Repetir benchmark después de cada cambio.

@@ -3,9 +3,8 @@
 ##
 ## For zip-rs/zip2 comparison, see benchmarks/bench_zip2.rs (run with cargo script / rustc).
 
-import std/[times, strformat, strutils, random]
+import std/[times, strformat, random]
 import packit/codecs/deflate
-import packit/codecs/codec_base
 import zippy
 
 proc bytes(s: string): seq[byte] =

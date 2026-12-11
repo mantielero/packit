@@ -1,6 +1,6 @@
 ## ZIP container benchmark (packit) - comparable to zip2 bench.
 ## Run: nim c -r -d:release --path:src --mm:orc benchmarks/bench_zip_compare.nim
-import std/[times, strformat, os, streams, random]
+import std/[times, strformat, os]
 import packit
 
 proc bytes(s: string): seq[byte] =
