@@ -429,14 +429,8 @@ proc openZipBytes*(data: seq[byte]; opts: ZipReadOptions = defaultZipReadOptions
 
 proc openZipFile*(path: string; opts: ZipReadOptions = defaultZipReadOptions()): ZipArchive =
   ## Read and parse a ZIP archive from disk.
-  let s = newFileStream(path, fmRead)
-  if s.isNil:
-    raise packitIO("Cannot open ZIP file for reading: " & path)
-  try:
-    let data = readAllBytes(s)
-    result = openZipBytes(data, opts)
-  finally:
-    s.close()
+  let data = readFileBytes(path)
+  result = openZipBytes(data, opts)
 
 proc entryCount*(z: ZipArchive): int =
   z.entries.len

@@ -4,6 +4,7 @@
 ## and small utilities used by containers and codecs.
 
 import std/streams
+import std/os
 import ./errors
 
 type
@@ -63,25 +64,37 @@ proc skip*(r: var ByteReader; n: int) =
   inc r.pos, n
 
 proc readU16LE*(r: var ByteReader): uint16 =
-  let b = r.readBytes(2)
-  uint16(b[0]) or (uint16(b[1]) shl 8)
+  if not r.canRead(2):
+    raise packitFormat("Unexpected end of data while reading u16")
+  let p = r.pos
+  result = uint16(r.data[p]) or (uint16(r.data[p + 1]) shl 8)
+  inc r.pos, 2
 
 proc readU32LE*(r: var ByteReader): uint32 =
-  let b = r.readBytes(4)
-  uint32(b[0]) or (uint32(b[1]) shl 8) or (uint32(b[2]) shl 16) or (uint32(b[3]) shl 24)
+  if not r.canRead(4):
+    raise packitFormat("Unexpected end of data while reading u32")
+  let p = r.pos
+  result = uint32(r.data[p]) or (uint32(r.data[p + 1]) shl 8) or
+           (uint32(r.data[p + 2]) shl 16) or (uint32(r.data[p + 3]) shl 24)
+  inc r.pos, 4
 
 proc readU64LE*(r: var ByteReader): uint64 =
-  let b = r.readBytes(8)
+  if not r.canRead(8):
+    raise packitFormat("Unexpected end of data while reading u64")
+  let p = r.pos
   result = 0'u64
   for i in 0 .. 7:
-    result = result or (uint64(b[i]) shl (8 * i))
+    result = result or (uint64(r.data[p + i]) shl (8 * i))
+  inc r.pos, 8
 
 proc readStr*(r: var ByteReader; n: int): string =
-  let b = r.readBytes(n)
+  if n < 0 or not r.canRead(n):
+    raise packitFormat("Unexpected end of data while reading string")
   if n == 0:
     return ""
   result = newString(n)
-  copyMem(addr result[0], unsafeAddr b[0], n)
+  copyMem(addr result[0], addr r.data[r.pos], n)
+  inc r.pos, n
 
 proc writeU8*(w: var ByteWriter; v: uint8) {.inline.} =
   w.data.add(v)
@@ -182,23 +195,61 @@ proc readAllBytes*(s: Stream): seq[byte] =
   if s.isNil:
     raise packitIO("Stream is nil")
   const chunkSize = 64 * 1024
-  var buf: array[chunkSize, byte]
+  var buf {.noinit.}: array[chunkSize, byte]
   result = @[]
   while true:
     let n = s.readData(addr buf[0], chunkSize)
     if n <= 0:
       break
     let start = result.len
-    result.setLen(start + n)
+    let oldLen = result.len
+    result.setLen(oldLen + n)
     copyMem(addr result[start], addr buf[0], n)
+
+proc readFileBytes*(path: string): seq[byte] =
+  ## Read a whole file into memory with a single allocation when possible.
+  var s = newFileStream(path, fmRead)
+  if s.isNil:
+    raise packitIO("Cannot open file for reading: " & path)
+  try:
+    # Fast path: known file size.
+    let size = getFileSize(path)
+    if size < 0:
+      return readAllBytes(s)
+    if size > int.high.int64:
+      raise packitLimit("File too large to read into memory: " & path)
+    let n = int(size)
+    if n == 0:
+      return @[]
+    result = newSeq[byte](n)
+    var readTotal = 0
+    while readTotal < n:
+      let m = s.readData(addr result[readTotal], n - readTotal)
+      if m <= 0:
+        raise packitIO("Unexpected end of file while reading: " & path)
+      inc readTotal, m
+  finally:
+    s.close()
+
+proc writeAllBytes*(s: Stream; data: ptr UncheckedArray[byte]; nbytes: int) =
+  ## Write bytes to a std/streams Stream.
+  if s.isNil:
+    raise packitIO("Stream is nil")
+  if nbytes <= 0:
+    return
+  s.writeData(unsafeAddr data[0], nbytes)
+
+proc writeAllBytes*(s: Stream; data: seq[byte]) =
+  ## Write all bytes to a std/streams Stream (no extra full-buffer copy).
+  if data.len == 0: return
+  if s.isNil:
+    raise packitIO("Stream is nil")
+  writeAllBytes(s, cast[ptr UncheckedArray[byte]](unsafeAddr data[0]), data.len)
 
 proc writeAllBytes*(s: Stream; data: openArray[byte]) =
   ## Write all bytes to a std/streams Stream.
-  if s.isNil:
-    raise packitIO("Stream is nil")
   if data.len == 0:
     return
-  # Copy to a contiguous buffer to satisfy Stream.writeData(pointer, int).
   var tmp = newSeq[byte](data.len)
   copyMem(addr tmp[0], unsafeAddr data[0], data.len)
-  s.writeData(addr tmp[0], tmp.len)
+  writeAllBytes(s, tmp)
