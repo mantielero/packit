@@ -19,6 +19,8 @@ nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" benchmarks/bench_compare
 
 Payload: 1 MiB.
 
+**Ratio** = compressed size / original size (lower is better). For example, `1.12%` means the compressed output is ~1.12% of the original. Values >100% mean the data did not compress well (e.g. random data).
+
 | Case | Impl | Comp (ms) | Decomp (ms) | Size | Ratio |
 |---|---|---:|---:|---:|---:|
 | text-1MiB | packit | 4.14 | 3.58 | 11,752 | 1.12% |

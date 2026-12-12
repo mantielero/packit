@@ -49,6 +49,8 @@ cd /tmp/zip2bench && cargo run --release
 
 Payload: 1 MiB.
 
+**Ratio** = tamaño comprimido / tamaño original (menor es mejor). Ej.: `1.12%` significa que el comprimido ocupa ~1.12% del original. Valores >100% indican que los datos no comprimieron (p. ej. aleatorios).
+
 | Case | Impl | Comp (ms) | Decomp (ms) | Size (bytes) | Ratio |
 |---|---|---:|---:|---:|---:|
 | text-1MiB | packit | 4.00 | 3.85 | 11,752 | 1.12% |
