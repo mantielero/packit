@@ -3,9 +3,19 @@
 ## Project Purpose
 This repository defines a **Nim** library designed to provide a unified interface for working with **archive containers** (`.zip`, and in later phases `.tar`, `.7z`, and single-stream wrappers) and **compression algorithms** (`store`, `deflate`, and in later phases `zstd`, `lzma`, `lz4`, etc.).
 
-**Current Scope (Phase 1 - MVP):**
-- Full functional support in this phase focuses on the **`.zip`** container and the **`store` (0)** and **`deflate` (8)** compression methods.
-- Architecture, types, interfaces, and directory layout must already be designed for multi-container and multi-algorithm extensibility, **without** implementing full support for other containers or algorithms unless explicitly requested.
+## Roadmap / Scope
+**Current implemented baseline (ZIP MVP):**
+- `.zip` container with `store` (0) and `deflate` (8).
+- Read/list/extract/create, CRC32 verification, path-safety checks, ZIP64 read support, lazy file-backed reads.
+
+**Planned phases (priority order):**
+1. **Phase 0 (foundation):** `packit.nimble` packaging, CI (Linux/Windows/macOS, ARC/ORC), reproducible benchmarks (median/CSV, varied corpus).
+2. **Phase 1 (correctness + cheap perf):** fix known ZIP correctness issues, add name index, faster CRC32/SIMD path, reduce copies, make deflate backend selectable (`zippy` backend optional; decision on default backend is explicit, not hidden).
+3. **Phase 2 (architecture + streaming + ZIP64):** split ZIP module, unify parser/reader, streaming read/write APIs, ZIP64 write, constant-memory large-file handling.
+4. **Phase 3 (compatibility):** metadata/timestamps/attrs/CP437, append/raw-copy, gzip/zlib/tar.gz, encryption (AES/ZipCrypto via vetted crypto libs), zstd, symlinks.
+5. **Phase 4 (performance beyond baseline):** parallel per-entry compress/extract, optional C backend (`libdeflate`), own-deflate work only when justified.
+
+Do not claim unsupported features as implemented. When adding a feature, convert relevant fixtures from "expected error" to "correct behavior" with tests.
 
 ---
 
@@ -21,9 +31,16 @@ This repository defines a **Nim** library designed to provide a unified interfac
 3. **Pure Nim by Default, Modular Backends:**
    - Prioritize a clean, compilable pure-Nim core compatible with **ARC/ORC**.
    - Isolate external adapters or bindings (C/Rust/system CLI tools) behind submodules or compile-time flags (`-d:...`), never as hidden requirements in the core library.
+   - External pure-Nim dependencies are allowed only when declared explicitly (e.g. `.nimble`) and kept behind clear module boundaries; default-backend policy changes must be documented.
 
 4. **Modularity and File Size:**
    - Keep modules cohesive and focused (ideally around **400–600 lines** per file where practical; split modules early rather than creating large monolithic files that are difficult to audit and test).
+
+5. **Performance and Safety Discipline:**
+   - No performance PR without before/after measurements.
+   - Codec changes must round-trip against other implementations (e.g. zippy/Python zlib) in both directions.
+   - Do not weaken path/symlink/limit safety checks for speed; add regression tests for security edge cases.
+   - Fuzz ZIP parser/inflate paths for malformed inputs.
 
 ---
 
@@ -38,15 +55,16 @@ src/
     ├── codecs/
     │   ├── codec_base.nim     # Common codec interfaces and contracts
     │   ├── store.nim          # Uncompressed method (Store)
-    │   └── deflate.nim        # DEFLATE / ZLIB / GZIP (initial support for ZIP)
+    │   └── deflate.nim        # DEFLATE (pure Nim / adapters)
     ├── containers/
     │   ├── container_base.nim # Common container interface
-    │   └── zip.nim            # .zip container (reading, listing, extraction, creation)
+    │   └── zip.nim            # ZIP container (to be split into zip/* as it grows)
     └── backends/
         └── pure_nim.nim       # Base pure-Nim implementation
 tests/
-├── test_zip_roundtrip.nim     # Compression, extraction, and CRC32/integrity verification
-├── test_zip_edge_cases.nim    # Empty files, directories, paths, levels, corrupt inputs
-└── test_limits.nim            # Size limits / protection against decompression bombs
+├── data/                      # Fixtures by container/source
+├── helpers/
+└── test_*.nim
 benchmarks/
-└── bench_zip.nim              # Reproducible benchmarks by level, size, and entry count
+└── bench_*.nim                # Reproducible benchmarks (CSV/median)
+```
