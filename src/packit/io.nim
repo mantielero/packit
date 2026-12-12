@@ -144,7 +144,7 @@ proc toString*(b: openArray[byte]): string =
 const
   Crc32Poly = 0xedb88320'u32
 
-proc makeCrc32Table(): array[256, uint32] =
+proc makeCrc32Tables(): array[8, array[256, uint32]] =
   for i in 0'u32 .. 255'u32:
     var c = i
     for _ in 0 .. 7:
@@ -152,37 +152,56 @@ proc makeCrc32Table(): array[256, uint32] =
         c = Crc32Poly xor (c shr 1)
       else:
         c = c shr 1
-    result[i] = c
+    result[0][i] = c
+  for i in 0 .. 255:
+    var c = result[0][i]
+    for k in 1 .. 7:
+      c = result[0][int(c and 0xff'u32)] xor (c shr 8)
+      result[k][i] = c
 
-const Crc32Table* = makeCrc32Table()
+const Crc32Tables* = makeCrc32Tables()
+const Crc32Table* = Crc32Tables[0]
+
+proc crc32Feed*(c: uint32; data: openArray[byte]): uint32 =
+  ## Feed bytes into a raw CRC32 state (slicing-by-8).
+  result = c
+  var i = 0
+  let n = data.len
+  while i + 8 <= n:
+    let b0 = result xor (uint32(data[i]) or (uint32(data[i + 1]) shl 8) or
+                         (uint32(data[i + 2]) shl 16) or (uint32(data[i + 3]) shl 24))
+    let b1 = uint32(data[i + 4]) or (uint32(data[i + 5]) shl 8) or
+             (uint32(data[i + 6]) shl 16) or (uint32(data[i + 7]) shl 24)
+    result = Crc32Tables[7][int(b0 and 0xff'u32)] xor
+             Crc32Tables[6][int((b0 shr 8) and 0xff'u32)] xor
+             Crc32Tables[5][int((b0 shr 16) and 0xff'u32)] xor
+             Crc32Tables[4][int((b0 shr 24) and 0xff'u32)] xor
+             Crc32Tables[3][int(b1 and 0xff'u32)] xor
+             Crc32Tables[2][int((b1 shr 8) and 0xff'u32)] xor
+             Crc32Tables[1][int((b1 shr 16) and 0xff'u32)] xor
+             Crc32Tables[0][int((b1 shr 24) and 0xff'u32)]
+    inc(i, 8)
+  while i < n:
+    result = Crc32Tables[0][int((result xor uint32(data[i])) and 0xff'u32)] xor (result shr 8)
+    inc i
 
 proc crc32*(data: openArray[byte]; start: uint32 = 0'u32): uint32 =
   ## Compute CRC-32 over `data`, optionally continuing from `start`.
   ## The returned value is the standard zip CRC32 (finalized).
   var c = not start
-  for b in data:
-    c = Crc32Table[(c xor uint32(b)) and 0xff'u32] xor (c shr 8)
+  c = crc32Feed(c, data)
   result = not c
 
 proc crc32Update*(state: uint32; data: openArray[byte]): uint32 =
   ## Update a running CRC32 state (already finalized form) with more data.
   ## This allows chunked computation: `crc32Update(crc32(chunk1), chunk2)`.
-  ## Note: for chunked use prefer the raw state helpers below.
-  # Convert finalized state back to internal, update, finalize.
   var c = not state
-  for b in data:
-    c = Crc32Table[(c xor uint32(b)) and 0xff'u32] xor (c shr 8)
+  c = crc32Feed(c, data)
   not c
 
 proc crc32Init*(): uint32 {.inline.} =
   ## Initial raw CRC32 state (not finalized).
   0xffffffff'u32
-
-proc crc32Feed*(c: uint32; data: openArray[byte]): uint32 =
-  ## Feed bytes into a raw CRC32 state.
-  result = c
-  for b in data:
-    result = Crc32Table[(result xor uint32(b)) and 0xff'u32] xor (result shr 8)
 
 proc crc32Finish*(c: uint32): uint32 {.inline.} =
   ## Finalize a raw CRC32 state.

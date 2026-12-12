@@ -29,12 +29,10 @@ method name*(c: ZippyDeflateCodec): string =
 method compress*(c: ZippyDeflateCodec; input: openArray[byte];
                  opts: CodecOptions = defaultCodecOptions()): seq[byte] =
   try:
-    # zippy.compress for seq[uint8] returns seq[uint8]
-    var src = newSeq[uint8](input.len)
-    if input.len > 0:
-      copyMem(addr src[0], unsafeAddr input[0], input.len)
-    let outp = zippy.compress(src, level = toZippyLevel(opts), dataFormat = dfDeflate)
-    result = cast[seq[byte]](outp)
+    if input.len == 0:
+      result = cast[seq[byte]](zippy.compress("", level = toZippyLevel(opts), dataFormat = dfDeflate))
+    else:
+      result = cast[seq[byte]](zippy.compress(unsafeAddr input[0], input.len, level = toZippyLevel(opts), dataFormat = dfDeflate))
   except ZippyError as e:
     raise packitCodec("zippy deflate compress failed: " & e.msg)
   except CatchableError as e:
@@ -43,11 +41,10 @@ method compress*(c: ZippyDeflateCodec; input: openArray[byte];
 method decompress*(c: ZippyDeflateCodec; input: openArray[byte];
                    opts: CodecOptions = defaultCodecOptions()): seq[byte] =
   try:
-    var src = newSeq[uint8](input.len)
-    if input.len > 0:
-      copyMem(addr src[0], unsafeAddr input[0], input.len)
-    let outp = zippy.uncompress(src, dataFormat = dfDeflate)
-    result = cast[seq[byte]](outp)
+    if input.len == 0:
+      result = cast[seq[byte]](zippy.uncompress("", dataFormat = dfDeflate))
+    else:
+      result = cast[seq[byte]](zippy.uncompress(unsafeAddr input[0], input.len, dataFormat = dfDeflate))
   except ZippyError as e:
     raise packitCodec("zippy deflate decompress failed: " & e.msg)
   except CatchableError as e:
