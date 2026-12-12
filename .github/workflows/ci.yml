@@ -12,6 +12,10 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
         nim: ['2.2.4']
         mm: [orc]
+        include:
+          - os: ubuntu-latest
+            nim: '2.2.4'
+            mm: arc
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -30,6 +34,6 @@ jobs:
         run: |
           set -e
           for t in tests/test_zip_roundtrip.nim tests/test_zip_edge_cases.nim tests/test_limits.nim tests/test_zip2_fixtures.nim; do
-            echo "==> $t"
+            echo "==> $t (${{ matrix.mm }})"
             nim c -r --mm:${{ matrix.mm }} --path:src "$t"
           done

@@ -1,0 +1,11 @@
+case,codec,level,runs,entries,entry_bytes,archive_bytes,write_ms_median,open_list_ms_median,read_extract_ms_median
+text 1MiB x1,store,0,3,1,1048576,1048690,2.537,0.048,2.514
+text 1MiB x1,deflate,6,3,1,1048576,11866,5.752,0.020,4.630
+zeros 1MiB x1,store,0,3,1,1048576,1048690,2.338,0.024,2.353
+zeros 1MiB x1,deflate,6,3,1,1048576,9263,5.657,0.019,4.326
+random 256KiB x4,store,0,3,4,262144,1049014,2.401,0.034,2.162
+random 256KiB x4,deflate,6,3,4,262144,1106142,33.808,0.034,56.236
+mixed 64KiB x20,store,0,3,20,65536,1312842,2.930,0.036,2.622
+mixed 64KiB x20,deflate,6,3,20,65536,717842,29.392,0.049,38.078
+small 1KiB x200,store,0,3,200,1024,226202,0.747,0.107,0.863
+small 1KiB x200,deflate,6,3,200,1024,37202,3.603,0.097,1.563

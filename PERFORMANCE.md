@@ -1,8 +1,20 @@
 # PERFORMANCE.md
 
-Baseline de rendimiento para `packit` (Milestone 1 del roadmap).
+Baseline de rendimiento para `packit`.
 
-> Estado: baseline inicial, no estadístico (1 corrida por caso salvo indicación). Usar como referencia antes/después de cada optimización.
+> Estado: baseline reproducible (Phase 0). El baseline oficial es `benchmarks/bench_baseline.nim` (mediana de N corridas, CSV). Los resultados históricos de una sola corrida se mantienen abajo como referencia.
+
+## Baseline oficial (Phase 0)
+
+Comando:
+
+```bash
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_baseline.nim --runs:3 --csv:benchmarks/baseline_release_orc.csv
+```
+
+- Artefacto CSV: `benchmarks/baseline_release_orc.csv`
+- Métricas: mediana de `write`, `open+list`, `read+extract` (ms)
+- Corpus: text/zeros/random/mixed + muchos ficheros pequeños
 
 ## Entorno
 

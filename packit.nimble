@@ -12,7 +12,7 @@ requires "nim >= 2.0.0"
 
 # Tasks
 
-task test, "Run test suite":
+task test, "Run test suite (ORC)":
   withDir thisDir():
     for t in [
       "tests/test_zip_roundtrip.nim",
@@ -22,6 +22,6 @@ task test, "Run test suite":
     ]:
       exec "nim c -r --mm:orc --path:src " & t
 
-task bench, "Run basic ZIP benchmarks (release)":
+task bench, "Run reproducible ZIP baseline benchmark (release, median CSV)":
   withDir thisDir():
-    exec "nim c -r -d:release --mm:orc --path:src benchmarks/bench_zip_compare.nim"
+    exec "nim c -r -d:release --mm:orc --path:src benchmarks/bench_baseline.nim"
