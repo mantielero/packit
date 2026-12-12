@@ -116,10 +116,34 @@ Notas:
 - Confirma que `openZipFile` no carga payloads al abrir/listar (lectura lazy por rango).
 - `extract one/all` en packit están dominados por el decompresor deflate MVP y copias/buffers; zip2 usa flate2 (muy optimizado) y además comprime mejor el payload de prueba.
 
+## Backend opcional: zippy deflate (`-d:packitZippyDeflate`)
+
+Mismo benchmark ZIP end-to-end, compilando packit con backend deflate de zippy (sin acoplar contenedor ZIP a zippy; módulo opcional).
+
+Comando:
+
+```bash
+ZIPPY=$(nimble path zippy | head -n1)
+nim c -r -d:release --mm:orc -d:packitZippyDeflate --path:src --path:"$ZIPPY" benchmarks/bench_zip_compare.nim
+```
+
+| Case | Impl | Write (ms) | Read (ms) | Archive (bytes) |
+|---|---|---:|---:|---:|
+| 1KiB x 100 deflate | packit + zippy | 1.06 | 0.63 | 17,702 |
+| 1KiB x 100 deflate | packit (propio) | 2.15 | 0.88 | 17,702 |
+| 64KiB x 20 deflate | packit + zippy | 4.66 | 2.69 | 8,062 |
+| 64KiB x 20 deflate | packit (propio) | 7.80 | 5.71 | 17,922 |
+| 1MiB x 5 deflate | packit + zippy | 16.42 | 10.91 | 18,687 |
+| 1MiB x 5 deflate | packit (propio) | 29.56 | 23.94 | 59,262 |
+| 1MiB x 5 store | packit + zippy | 12.18 | 11.66 | 5,243,382 |
+
+Nota: confirma el ROI de usar zippy como backend deflate (mejor ratio y velocidad) manteniendo separación contenedor/codec.
+
 ## Próximos pasos (según roadmap)
 
 1. Convertir baseline a CSV + múltiples repeticiones/mediana.
 2. Añadir benchmarks de: abrir ZIP, listar, buscar por nombre, extraer 1 entrada, extraer todo, muchos archivos pequeños.
 3. Perfilar antes de optimizar (I/O vs codec).
 4. Milestone 2: `SequentialReader`/`SeekableReader` + buffers reutilizables + caminos especializados memoria/archivo.
-5. Repetir benchmark después de cada cambio.
+5. Optimizar deflate propio (inflate primero) o consolidar backend zippy como opción por defecto configurable.
+6. Repetir benchmark después de cada cambio.

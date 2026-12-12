@@ -13,7 +13,10 @@ import ../errors
 import ../io
 import ../codecs/codec_base
 import ../codecs/store
-import ../codecs/deflate
+when defined(packitZippyDeflate):
+  import ../codecs/zippy_deflate
+else:
+  import ../codecs/deflate
 
 const
   SigLocalHeader* = 0x04034b50'u32
@@ -90,7 +93,11 @@ proc methodFromCodec(kind: CodecKind): uint16 =
 proc makeCodec(kind: CodecKind): Codec =
   case kind
   of ccStore: Codec(newStoreCodec())
-  of ccDeflate: Codec(newDeflateCodec())
+  of ccDeflate:
+    when defined(packitZippyDeflate):
+      Codec(newZippyDeflateCodec())
+    else:
+      Codec(newDeflateCodec())
   else:
     raise packitUnsupported("No codec implementation for: " & $kind)
 
