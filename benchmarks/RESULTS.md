@@ -2,7 +2,8 @@
 
 Quick, non-statistical single-run benchmarks on the same machine.
 
-- Date: 2026-12-11
+- Date: 2026-12-12 (updated)
+- See also: `PERFORMANCE.md` for lazy-read/selective and zippy-backend results.
 - Nim: 2.2.14 (`-d:release --mm:orc`)
 - zippy: 0.10.20
 - zip-rs: `zip = 2.6.1` (Rust, `--release`, deflate feature)
@@ -59,3 +60,40 @@ Notes:
 - For `store`, archive sizes match; zip-rs is faster.
 - For `deflate`, zip-rs/flate2 compresses much better and is generally faster/lower read time; packit pays for the MVP deflate compressor.
 - The small 1KiB x 100 case was faster in packit on this run (same output size), but this is a micro-benchmark and should not be over-interpreted.
+
+## 3) ZIP selective read (lazy open): packit vs zip-rs/zip2
+
+Reproduce:
+
+```bash
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_zip_selective.nim
+# zip-rs (use benchmarks/zip2bench_selective.rs in /tmp/zip2bench)
+```
+
+Scenario: deflate ZIP with 1000 entries x 64 KiB.
+
+| Operation | packit | zip-rs/zip2 |
+|---|---:|---:|
+| archive size | 1,140,802 B | 684,802 B |
+| build archive | 369.02 ms | 258.47 ms |
+| open + list (EOCD+CD only) | 0.62 ms | 3.01 ms |
+| extract one entry | 0.33 ms | 0.04 ms |
+| extract all | 282.52 ms | 24.74 ms |
+
+## 4) Optional zippy deflate backend (`-d:packitZippyDeflate`)
+
+Reproduce:
+
+```bash
+ZIPPY=$(nimble path zippy | head -n1)
+nim c -r -d:release --mm:orc -d:packitZippyDeflate --path:src --path:"$ZIPPY" benchmarks/bench_zip_compare.nim
+```
+
+| Case | packit (own deflate) | packit + zippy |
+|---|---:|---:|
+| 1KiB x 100 deflate (write/read/size) | 2.15/0.88 ms / 17,702 B | 1.06/0.63 ms / 17,702 B |
+| 64KiB x 20 deflate (write/read/size) | 7.80/5.71 ms / 17,922 B | 4.66/2.69 ms / 8,062 B |
+| 1MiB x 5 deflate (write/read/size) | 29.56/23.94 ms / 59,262 B | 16.42/10.91 ms / 18,687 B |
+| 1MiB x 5 store (write/read/size) | 12.46/11.87 ms / 5,243,382 B | 12.18/11.66 ms / 5,243,382 B |
+
+Note: zippy backend improves compression ratio/speed for deflate while keeping container/codec separation. Numbers are single-run snapshots.
