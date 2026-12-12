@@ -140,6 +140,21 @@ proc parseEocdAt(data: seq[byte]; eocdPos: int): EocdFields =
   else:
     result.comment = ""
 
+
+proc parseZip64EocdRecord(data: seq[byte]; pos: int = 0): tuple[entriesOnDisk, totalEntries, cdSize, cdOffset: uint64] =
+  var zr = initByteReader(data)
+  zr.pos = pos
+  if zr.readU32LE() != SigZip64EndOfCentralDir:
+    raise packitFormat("Invalid ZIP64 EOCD signature")
+  discard zr.readU64LE() # size of zip64 eocd record
+  discard zr.readU16LE() # version made by
+  discard zr.readU16LE() # version needed
+  discard zr.readU32LE() # disk number
+  discard zr.readU32LE() # disk start
+  result.entriesOnDisk = zr.readU64LE()
+  result.totalEntries = zr.readU64LE()
+  result.cdSize = zr.readU64LE()
+  result.cdOffset = zr.readU64LE()
 proc parseCentralDirectory(data: seq[byte]; opts: ZipReadOptions): ZipArchive =
   var eocdPos = findEndOfCentralDir(data)
   let eocd = parseEocdAt(data, eocdPos)
@@ -186,20 +201,11 @@ proc parseCentralDirectory(data: seq[byte]; opts: ZipReadOptions): ZipArchive =
           break
         dec j
     if zip64EocdPos >= 0:
-      var zr = initByteReader(data)
-      zr.pos = zip64EocdPos
-      let zsig = zr.readU32LE()
-      if zsig != SigZip64EndOfCentralDir:
-        raise packitFormat("Invalid ZIP64 EOCD signature")
-      discard zr.readU64LE() # size of zip64 eocd record
-      discard zr.readU16LE() # version made by
-      discard zr.readU16LE() # version needed
-      discard zr.readU32LE() # disk number
-      discard zr.readU32LE() # disk start
-      entriesOnDisk = zr.readU64LE()
-      totalEntries = zr.readU64LE()
-      cdSize = zr.readU64LE()
-      cdOffset = zr.readU64LE()
+      let z = parseZip64EocdRecord(data, zip64EocdPos)
+      entriesOnDisk = z.entriesOnDisk
+      totalEntries = z.totalEntries
+      cdSize = z.cdSize
+      cdOffset = z.cdOffset
     # If we couldn't find ZIP64 EOCD, keep sentinel-derived values only if they
     # are usable; otherwise parsing below will fail with a clear error.
 
@@ -344,17 +350,11 @@ proc openZipFileFast(path: string; opts: ZipReadOptions): ZipArchive =
         haveZip64Off = true
     if haveZip64Off and zip64EocdOffset < uint64(fileSize):
       let zrec = readRangeFromStream(s, int64(zip64EocdOffset), 56)
-      var zr = initByteReader(zrec)
-      if zr.readU32LE() == SigZip64EndOfCentralDir:
-        discard zr.readU64LE()
-        discard zr.readU16LE()
-        discard zr.readU16LE()
-        discard zr.readU32LE()
-        discard zr.readU32LE()
-        entriesOnDisk = zr.readU64LE()
-        totalEntries = zr.readU64LE()
-        cdSize = zr.readU64LE()
-        cdOffset = zr.readU64LE()
+      let z = parseZip64EocdRecord(zrec, 0)
+      entriesOnDisk = z.entriesOnDisk
+      totalEntries = z.totalEntries
+      cdSize = z.cdSize
+      cdOffset = z.cdOffset
     # else: keep sentinel-derived values; parsing may fail clearly if unusable.
 
   if diskNo != 0'u16 or diskStart != 0'u16:
