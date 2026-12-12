@@ -176,3 +176,16 @@ suite "phase 1 regressions":
       raised = true
     check raised
 
+  test "ZIP64 write/read works for >65535 entries":
+    let tmp = getTempDir() / "packit_zip64_many.zip"
+    defer:
+      if fileExists(tmp): removeFile(tmp)
+    var w = newZipFileWriter(tmp)
+    for i in 0 ..< 65540:
+      w.addEntry("e" & $i & ".txt", bytes("x"))
+    w.close()
+    var z = openZipFile(tmp)
+    check z.entryCount() == 65540
+    check asString(z.readEntryData("e0.txt")) == "x"
+    check asString(z.readEntryData("e65539.txt")) == "x"
+    z.close()

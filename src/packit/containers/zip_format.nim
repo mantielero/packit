@@ -216,3 +216,22 @@ proc defaultDosDateTime*(): (uint16, uint16) =
   # 1980-01-01 00:00:00
   (0'u16, uint16((0 shl 9) or (1 shl 5) or 1))
 
+
+proc buildZip64Extra*(uncomp, comp: uint64; localOffset: uint64; includeOffset: bool): seq[byte] =
+  ## Build ZIP64 extended information extra field.
+  ## Order: uncompressed size, compressed size, local header offset (optional).
+  var payload: seq[byte] = @[]
+  for k in 0 .. 7: payload.add(byte((uncomp shr (8 * k)) and 0xff'u64))
+  for k in 0 .. 7: payload.add(byte((comp shr (8 * k)) and 0xff'u64))
+  if includeOffset:
+    for k in 0 .. 7: payload.add(byte((localOffset shr (8 * k)) and 0xff'u64))
+  result = @[]
+  result.add(byte(Zip64ExtraId and 0xff'u16))
+  result.add(byte((Zip64ExtraId shr 8) and 0xff'u16))
+  let ds = uint16(payload.len)
+  result.add(byte(ds and 0xff'u16))
+  result.add(byte((ds shr 8) and 0xff'u16))
+  result.add(payload)
+
+proc needsZip64*(uncomp, comp, localOffset: uint64): bool =
+  uncomp > uint64(Zip64Sentinel32) or comp > uint64(Zip64Sentinel32) or localOffset > uint64(Zip64Sentinel32)

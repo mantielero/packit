@@ -32,8 +32,8 @@ proc ensureOpen(w: ZipWriter) =
 
 proc writeLocalHeader(s: Stream; name: string; flags, methodId: uint16;
                       dosTime, dosDate: uint16; crc32v: uint32;
-                      compSize, uncompSize: uint64; versionNeeded: uint16) =
-  var h = initByteWriter(30 + name.len)
+                      compSize, uncompSize: uint64; versionNeeded: uint16; extra: seq[byte] = @[]) =
+  var h = initByteWriter(30 + name.len + extra.len)
   h.writeU32LE(SigLocalHeader)
   h.writeU16LE(versionNeeded)
   h.writeU16LE(flags)
@@ -41,11 +41,15 @@ proc writeLocalHeader(s: Stream; name: string; flags, methodId: uint16;
   h.writeU16LE(dosTime)
   h.writeU16LE(dosDate)
   h.writeU32LE(crc32v)
-  h.writeU32LE(uint32(compSize))    # ZIP64 not used in Phase 1
-  h.writeU32LE(uint32(uncompSize))
+  let comp32 = if compSize > uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(compSize)
+  let uncomp32 = if uncompSize > uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(uncompSize)
+  h.writeU32LE(comp32)
+  h.writeU32LE(uncomp32)
   h.writeU16LE(uint16(name.len))
-  h.writeU16LE(0'u16) # extra len
+  h.writeU16LE(uint16(extra.len))
   h.writeStr(name)
+  if extra.len > 0:
+    h.writeBytes(extra)
   s.writeAllBytes(h.data)
 
 proc hasEntryName(w: ZipWriter; name: string): bool =
@@ -68,7 +72,7 @@ proc addEntry*(w: ZipWriter; name: string; data: openArray[byte];
     raise packitFormat("Duplicate ZIP entry name: " & entryName)
 
   let methodId = methodFromCodec(compression)
-  let versionNeeded = if compression == ccDeflate: ZipVersionDefault else: ZipVersionStore
+  var versionNeeded = if compression == ccDeflate: ZipVersionDefault else: ZipVersionStore
   let (dosTime, dosDate) =
     if modified.hasValue: toDosDateTime(modified.value) else: defaultDosDateTime()
 
@@ -85,13 +89,18 @@ proc addEntry*(w: ZipWriter; name: string; data: openArray[byte];
       codec.compress(data, cOpts)
 
   let compSize = uint64(compressed.len)
-  if compSize > uint64(high(uint32)) or uncompSize > uint64(high(uint32)):
-    raise packitUnsupported("ZIP64 is not supported in Phase 1 (entry too large): " & entryName)
-
   let flags = FlagUtf8
   let localOffset = uint64(w.stream.getPosition())
 
-  writeLocalHeader(w.stream, entryName, flags, methodId, dosTime, dosDate, crc, compSize, uncompSize, versionNeeded)
+  var localExtra: seq[byte] = @[]
+  var centralExtra: seq[byte] = @[]
+  let needs64 = needsZip64(uncompSize, compSize, localOffset)
+  if needs64:
+    versionNeeded = ZipVersionZip64
+    localExtra = buildZip64Extra(uncompSize, compSize, localOffset, includeOffset = false)
+    centralExtra = buildZip64Extra(uncompSize, compSize, localOffset, includeOffset = true)
+
+  writeLocalHeader(w.stream, entryName, flags, methodId, dosTime, dosDate, crc, compSize, uncompSize, versionNeeded, localExtra)
   if compressed.len > 0:
     w.stream.writeAllBytes(compressed)
 
@@ -111,7 +120,7 @@ proc addEntry*(w: ZipWriter; name: string; data: openArray[byte];
     versionNeeded: versionNeeded,
     localHeaderOffset: localOffset,
     externalAttrs: 0'u32,
-    extra: @[]
+    extra: centralExtra
   ))
 
 proc addDir*(w: ZipWriter; name: string; modified: OptionTime = noneTime(); comment: string = "") =
@@ -129,13 +138,19 @@ proc addDir*(w: ZipWriter; name: string; modified: OptionTime = noneTime(); comm
     raise packitFormat("Duplicate ZIP entry name: " & normalized)
 
   let methodId = ZipMethodStore
-  let versionNeeded = ZipVersionStore
+  var versionNeeded = ZipVersionStore
   let (dosTime, dosDate) =
     if modified.hasValue: toDosDateTime(modified.value) else: defaultDosDateTime()
   let flags = FlagUtf8
   let localOffset = uint64(w.stream.getPosition())
+  var localExtra: seq[byte] = @[]
+  var centralExtra: seq[byte] = @[]
+  if needsZip64(0'u64, 0'u64, localOffset):
+    versionNeeded = ZipVersionZip64
+    localExtra = buildZip64Extra(0'u64, 0'u64, localOffset, includeOffset = false)
+    centralExtra = buildZip64Extra(0'u64, 0'u64, localOffset, includeOffset = true)
 
-  writeLocalHeader(w.stream, normalized, flags, methodId, dosTime, dosDate, 0'u32, 0'u64, 0'u64, versionNeeded)
+  writeLocalHeader(w.stream, normalized, flags, methodId, dosTime, dosDate, 0'u32, 0'u64, 0'u64, versionNeeded, localExtra)
 
   w.entries.add(ZipEntryRecord(
     info: EntryInfo(
@@ -153,7 +168,7 @@ proc addDir*(w: ZipWriter; name: string; modified: OptionTime = noneTime(); comm
     versionNeeded: versionNeeded,
     localHeaderOffset: localOffset,
     externalAttrs: 0'u32,
-    extra: @[]
+    extra: centralExtra
   ))
 
 proc addFile*(w: ZipWriter; srcPath: string; archiveName: string = "";
@@ -179,7 +194,7 @@ proc addFile*(w: ZipWriter; srcPath: string; archiveName: string = "";
     s.close()
 
 proc close*(w: ZipWriter) =
-  ## Finalize the ZIP archive (write central directory and EOCD).
+  ## Finalize the ZIP archive (write central directory and EOCD/ZIP64 EOCD).
   ensureOpen(w)
   let cdOffset = uint64(w.stream.getPosition())
   var cd = initByteWriter()
@@ -187,9 +202,13 @@ proc close*(w: ZipWriter) =
   for rec in w.entries:
     let name = rec.info.name
     let comment = rec.info.comment
+    let comp32 = if rec.info.compressedSize > uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(rec.info.compressedSize)
+    let uncomp32 = if rec.info.size > uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(rec.info.size)
+    let off32 = if rec.localHeaderOffset > uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(rec.localHeaderOffset)
+
     cd.writeU32LE(SigCentralHeader)
-    cd.writeU16LE(ZipVersionDefault) # version made by
-    cd.writeU16LE(rec.versionNeeded)
+    cd.writeU16LE(ZipVersionZip64) # version made by
+    cd.writeU16LE(max(rec.versionNeeded, ZipVersionDefault))
     cd.writeU16LE(rec.flags)
     cd.writeU16LE(rec.methodId)
     let (dosTime, dosDate) =
@@ -198,17 +217,15 @@ proc close*(w: ZipWriter) =
     cd.writeU16LE(dosTime)
     cd.writeU16LE(dosDate)
     cd.writeU32LE(rec.info.crc32)
-    if rec.info.compressedSize > uint64(high(uint32)) or rec.info.size > uint64(high(uint32)):
-      raise packitUnsupported("ZIP64 is not supported in Phase 1")
-    cd.writeU32LE(uint32(rec.info.compressedSize))
-    cd.writeU32LE(uint32(rec.info.size))
+    cd.writeU32LE(comp32)
+    cd.writeU32LE(uncomp32)
     cd.writeU16LE(uint16(name.len))
     cd.writeU16LE(uint16(rec.extra.len))
     cd.writeU16LE(uint16(comment.len))
     cd.writeU16LE(0'u16) # disk number start
     cd.writeU16LE(0'u16) # internal attrs
     cd.writeU32LE(rec.externalAttrs)
-    cd.writeU32LE(uint32(rec.localHeaderOffset))
+    cd.writeU32LE(off32)
     cd.writeStr(name)
     if rec.extra.len > 0:
       cd.writeBytes(rec.extra)
@@ -218,20 +235,47 @@ proc close*(w: ZipWriter) =
   if cd.data.len > 0:
     w.stream.writeAllBytes(cd.data)
   let cdSize = uint64(cd.data.len)
+  let totalEntries = uint64(w.entries.len)
+  var needZip64 = totalEntries > uint64(Zip64Sentinel16) or
+                  cdOffset > uint64(Zip64Sentinel32) or
+                  cdSize > uint64(Zip64Sentinel32)
+  if not needZip64:
+    for it in w.entries:
+      if it.localHeaderOffset > uint64(Zip64Sentinel32) or it.info.size > uint64(Zip64Sentinel32) or it.info.compressedSize > uint64(Zip64Sentinel32):
+        needZip64 = true
+        break
 
-  if w.entries.len > int(high(uint16)):
-    raise packitUnsupported("ZIP64 is not supported in Phase 1 (too many entries)")
-  if cdOffset > uint64(high(uint32)) or cdSize > uint64(high(uint32)):
-    raise packitUnsupported("ZIP64 is not supported in Phase 1 (archive too large)")
+  if needZip64:
+    let zip64EocdOffset = uint64(w.stream.getPosition())
+    var z = initByteWriter(56)
+    z.writeU32LE(SigZip64EndOfCentralDir)
+    z.writeU64LE(44'u64) # size of remaining zip64 eocd record
+    z.writeU16LE(ZipVersionZip64) # version made by
+    z.writeU16LE(ZipVersionZip64) # version needed
+    z.writeU32LE(0'u32) # disk number
+    z.writeU32LE(0'u32) # disk with start of cd
+    z.writeU64LE(totalEntries)
+    z.writeU64LE(totalEntries)
+    z.writeU64LE(cdSize)
+    z.writeU64LE(cdOffset)
+    w.stream.writeAllBytes(z.data)
+
+    var loc = initByteWriter(20)
+    loc.writeU32LE(SigZip64EndOfCentralDirLocator)
+    loc.writeU32LE(0'u32) # disk with zip64 eocd
+    loc.writeU64LE(zip64EocdOffset)
+    loc.writeU32LE(1'u32) # total disks
+    w.stream.writeAllBytes(loc.data)
 
   var eocd = initByteWriter(22 + w.opts.comment.len)
   eocd.writeU32LE(SigEndOfCentralDir)
   eocd.writeU16LE(0'u16) # disk no
   eocd.writeU16LE(0'u16) # disk start
-  eocd.writeU16LE(uint16(w.entries.len))
-  eocd.writeU16LE(uint16(w.entries.len))
-  eocd.writeU32LE(uint32(cdSize))
-  eocd.writeU32LE(uint32(cdOffset))
+  let entries16 = if totalEntries > uint64(Zip64Sentinel16): Zip64Sentinel16 else: uint16(totalEntries)
+  eocd.writeU16LE(entries16)
+  eocd.writeU16LE(entries16)
+  eocd.writeU32LE(if cdSize > uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(cdSize))
+  eocd.writeU32LE(if cdOffset > uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(cdOffset))
   let comment = w.opts.comment
   if comment.len > 0xffff:
     raise packitFormat("ZIP comment too long")

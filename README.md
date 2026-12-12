@@ -40,6 +40,7 @@ Build a fast, safe, and extensible Nim archive library that:
   - local header parsing
   - data descriptor flag handling (basic support)
   - ZIP64 read support (EOCD locator/record + ZIP64 extra fields)
+  - ZIP64 write support (basic: large sizes/offsets/>65535 entries)
   - UTF-8 filename flag handling
   - CRC32 verification
   - path normalization/safety checks on extraction
@@ -63,7 +64,7 @@ Build a fast, safe, and extensible Nim archive library that:
 
 ## Not implemented yet
 
-- ZIP64 writing
+- ZIP64 streaming write (data descriptor / unknown sizes while streaming)
 - ZIP encryption (ZipCrypto / AES)
 - full ZIP feature coverage (all extra fields, all timestamp variants, Unix attrs restoration, etc.)
 - streaming ZIP writer optimized for very large outputs
