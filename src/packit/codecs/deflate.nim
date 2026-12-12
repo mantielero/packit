@@ -549,7 +549,8 @@ proc hash3(data: openArray[byte]; pos: int): int {.inline.} =
   if pos + 2 >= data.len:
     return 0
   let v = (uint32(data[pos]) shl 16) xor (uint32(data[pos + 1]) shl 8) xor uint32(data[pos + 2])
-  int((v * 2654435761'u32) and uint32(HashSize - 1))
+  # Use high bits of the Knuth multiplicative hash for better 3-byte mixing.
+  int(((v * 2654435761'u32) shr 17) and uint32(HashSize - 1))
 
 proc deflateStored(input: openArray[byte]): seq[byte] =
   ## Emit stored (BTYPE=00) deflate blocks.

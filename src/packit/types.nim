@@ -19,6 +19,7 @@ type
     ccZstd
     ccLzma
     ccLz4
+    ccUnknown
 
   CompressionLevel* = distinct int
     ## Codec compression level. Meaning is codec-specific.
@@ -118,10 +119,12 @@ proc defaultZipWriteOptions*(): ZipWriteOptions =
 
 proc defaultZipReadOptions*(): ZipReadOptions =
   ## Default zip read options with CRC verification enabled.
+  ## Decompression limits default to a generous per-entry cap to reduce zip-bomb risk;
+  ## set a limit to 0 to disable it explicitly.
   ZipReadOptions(
     maxTotalDecompressed: 0'u64,
-    maxEntryDecompressed: 0'u64,
-    maxCompressionRatio: 0'u32,
+    maxEntryDecompressed: 1024'u64 * 1024'u64 * 1024'u64, # 1 GiB per entry
+    maxCompressionRatio: 0'u32, # off by default (legit high-ratio data exists)
     verifyCrc: true,
     ignoreEncryptionFlag: false,
     allowWeirdNames: true

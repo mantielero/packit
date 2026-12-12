@@ -8,6 +8,7 @@ import std/streams
 import std/times
 import std/strutils
 import std/math
+import std/tables
 import ../types
 import ../errors
 import ../io
@@ -64,6 +65,7 @@ type
     sourceSize*: int64
     sourceHandle*: Stream   # optional open handle for zskFile
     entries*: seq[ZipEntryRecord]
+    nameIndex*: Table[string, int]
     comment*: string
     opts*: ZipReadOptions
 
@@ -80,8 +82,13 @@ proc codecKindFromMethod(methodId: uint16): CodecKind =
   case methodId
   of ZipMethodStore: ccStore
   of ZipMethodDeflate: ccDeflate
-  else:
+  else: ccUnknown
+
+proc codecKindFromMethodStrict(methodId: uint16): CodecKind =
+  let k = codecKindFromMethod(methodId)
+  if k == ccUnknown:
     raise packitUnsupported("Unsupported ZIP compression methodId: " & $methodId)
+  k
 
 proc methodFromCodec(kind: CodecKind): uint16 =
   case kind
@@ -240,6 +247,12 @@ proc findEndOfCentralDir(data: openArray[byte]): int =
         return i
     dec i
   raise packitFormat("ZIP end of central directory not found")
+
+proc buildNameIndex*(entries: seq[ZipEntryRecord]): Table[string, int] =
+  result = initTable[string, int]()
+  for i, e in entries:
+    if not result.hasKey(e.info.name):
+      result[e.info.name] = i
 
 proc parseCentralDirectory(data: seq[byte]; opts: ZipReadOptions): ZipArchive =
   var eocdPos = findEndOfCentralDir(data)
@@ -435,7 +448,7 @@ proc parseCentralDirectory(data: seq[byte]; opts: ZipReadOptions): ZipArchive =
     ))
     inc count
 
-  ZipArchive(sourceKind: zskBytes, data: data, sourcePath: "", sourceSize: int64(data.len), entries: entries, comment: comment, opts: opts)
+  ZipArchive(sourceKind: zskBytes, data: data, sourcePath: "", sourceSize: int64(data.len), entries: entries, nameIndex: buildNameIndex(entries), comment: comment, opts: opts)
 
 proc openZipBytes*(data: seq[byte]; opts: ZipReadOptions = defaultZipReadOptions()): ZipArchive =
   ## Parse a ZIP archive from in-memory bytes.
@@ -644,6 +657,7 @@ proc openZipFileFast(path: string; opts: ZipReadOptions): ZipArchive =
     sourceSize: fileSize,
     sourceHandle: s,
     entries: entries,
+    nameIndex: buildNameIndex(entries),
     comment: comment,
     opts: opts
   )
@@ -672,16 +686,22 @@ proc findEntryIndex*(z: ZipArchive; name: string): int =
   let needle =
     try: normalizeZipName(name)
     except PackitFormatError: name.replace('\\', '/')
+  if z.nameIndex.len > 0 or z.entries.len == 0:
+    if z.nameIndex.hasKey(needle): return z.nameIndex[needle]
+    if needle.len > 0 and not needle.endsWith("/"):
+      let needleDir = needle & "/"
+      if z.nameIndex.hasKey(needleDir): return z.nameIndex[needleDir]
+    if needle != name and z.nameIndex.hasKey(name): return z.nameIndex[name]
+    return -1
+  # Fallback (no index built)
   for i, e in z.entries:
     if e.info.name == needle:
       return i
-  # Also allow directory lookup without trailing slash.
   if needle.len > 0 and not needle.endsWith("/"):
     let needleDir = needle & "/"
     for i, e in z.entries:
       if e.info.name == needleDir:
         return i
-  # Fallback: literal compare.
   for i, e in z.entries:
     if e.info.name == name:
       return i
@@ -792,12 +812,13 @@ proc readLocalPayloadRange(z: ZipArchive; rec: ZipEntryRecord): (int64, int) =
   if methodId != rec.methodId:
     raise packitFormat("Local/Central compression methodId mismatch for entry: " & rec.info.name)
 
-  # Use central directory sizes as authoritative. If bit 3 is set, local sizes may be 0.
+  # Central directory is authoritative. If bit 3 is set, local sizes may be 0.
   var compSize = rec.info.compressedSize
   let hasDataDescriptor = (flags and FlagDataDescriptor) != 0'u16
   if not hasDataDescriptor and compSizeLocal != Zip64Sentinel32:
-    # Prefer central dir, but local can be used when sane.
-    compSize = uint64(compSizeLocal)
+    # Validate local header against central directory when both are present.
+    if uint64(compSizeLocal) != rec.info.compressedSize:
+      raise packitFormat("Local/Central compressed size mismatch for entry: " & rec.info.name)
   discard uncompSizeLocal
 
   let compSizeInt = toIntSafe(compSize, "compressed size")
@@ -992,6 +1013,12 @@ proc writeLocalHeader(s: Stream; name: string; flags, methodId: uint16;
   h.writeStr(name)
   s.writeAllBytes(h.data)
 
+proc hasEntryName(w: ZipWriter; name: string): bool =
+  for e in w.entries:
+    if e.info.name == name:
+      return true
+  false
+
 proc addEntry*(w: ZipWriter; name: string; data: openArray[byte];
                compression: CodecKind = w.opts.compression;
                level: CompressionLevel = w.opts.level;
@@ -1002,6 +1029,8 @@ proc addEntry*(w: ZipWriter; name: string; data: openArray[byte];
   let normalized = normalizeZipName(name)
   let isDir = isDirName(normalized)
   let entryName = if isDir: normalized else: normalized
+  if w.hasEntryName(entryName):
+    raise packitFormat("Duplicate ZIP entry name: " & entryName)
 
   let methodId = methodFromCodec(compression)
   let versionNeeded = if compression == ccDeflate: ZipVersionDefault else: ZipVersionStore
@@ -1061,6 +1090,8 @@ proc addDir*(w: ZipWriter; name: string; modified: OptionTime = noneTime(); comm
   if base.len == 0:
     raise packitFormat("Directory name cannot be empty")
   let normalized = normalizeZipName(base) & "/"
+  if w.hasEntryName(normalized):
+    raise packitFormat("Duplicate ZIP entry name: " & normalized)
 
   let methodId = ZipMethodStore
   let versionNeeded = ZipVersionStore

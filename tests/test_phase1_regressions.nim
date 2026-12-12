@@ -1,0 +1,178 @@
+import std/unittest
+import std/os
+import std/sequtils
+import packit
+
+proc bytes(s: string): seq[byte] =
+  result = newSeq[byte](s.len)
+  if s.len > 0:
+    copyMem(addr result[0], unsafeAddr s[0], s.len)
+
+proc asString(b: seq[byte]): string =
+  result = newString(b.len)
+  if b.len > 0:
+    copyMem(addr result[0], unsafeAddr b[0], b.len)
+
+proc le16(v: uint16): seq[byte] = @[byte(v and 0xff), byte((v shr 8) and 0xff)]
+proc le32(v: uint32): seq[byte] =
+  @[byte(v and 0xff), byte((v shr 8) and 0xff), byte((v shr 16) and 0xff), byte((v shr 24) and 0xff)]
+
+proc addBytes(s: var seq[byte]; b: openArray[byte]) =
+  for x in b: s.add(x)
+
+proc makeZipWithUnsupportedSecondEntry(): seq[byte] =
+  ## Entry 1: store "ok.txt" -> "hello"
+  ## Entry 2: method 99 (unsupported) "bad.bin" with fake compressed payload
+  let name1 = "ok.txt"
+  let data1 = bytes("hello")
+  let crc1 = crc32(data1)
+  let comp1 = data1
+  let name2 = "bad.bin"
+  let comp2 = @[byte(1), 2, 3, 4] # bogus payload
+  let uncomp2Len = 10'u32
+  let crc2 = 0'u32
+
+  var outp: seq[byte] = @[]
+  let off1 = outp.len.uint32
+  # local header 1
+  outp.addBytes(le32(0x04034b50'u32))
+  outp.addBytes(le16(20'u16)) # ver needed
+  outp.addBytes(le16(0'u16))  # flags
+  outp.addBytes(le16(0'u16))  # method store
+  outp.addBytes(le16(0'u16)); outp.addBytes(le16(0'u16)) # time/date
+  outp.addBytes(le32(crc1))
+  outp.addBytes(le32(uint32(comp1.len)))
+  outp.addBytes(le32(uint32(data1.len)))
+  outp.addBytes(le16(uint16(name1.len)))
+  outp.addBytes(le16(0'u16))
+  outp.addBytes(bytes(name1))
+  outp.addBytes(comp1)
+
+  let off2 = outp.len.uint32
+  # local header 2 (unsupported method 99)
+  outp.addBytes(le32(0x04034b50'u32))
+  outp.addBytes(le16(20'u16))
+  outp.addBytes(le16(0'u16))
+  outp.addBytes(le16(99'u16))
+  outp.addBytes(le16(0'u16)); outp.addBytes(le16(0'u16))
+  outp.addBytes(le32(crc2))
+  outp.addBytes(le32(uint32(comp2.len)))
+  outp.addBytes(le32(uncomp2Len))
+  outp.addBytes(le16(uint16(name2.len)))
+  outp.addBytes(le16(0'u16))
+  outp.addBytes(bytes(name2))
+  outp.addBytes(comp2)
+
+  let cdOff = outp.len.uint32
+  # central dir 1
+  outp.addBytes(le32(0x02014b50'u32))
+  outp.addBytes(le16(20'u16)); outp.addBytes(le16(20'u16))
+  outp.addBytes(le16(0'u16)); outp.addBytes(le16(0'u16))
+  outp.addBytes(le16(0'u16)); outp.addBytes(le16(0'u16))
+  outp.addBytes(le32(crc1))
+  outp.addBytes(le32(uint32(comp1.len))); outp.addBytes(le32(uint32(data1.len)))
+  outp.addBytes(le16(uint16(name1.len))); outp.addBytes(le16(0'u16)); outp.addBytes(le16(0'u16))
+  outp.addBytes(le16(0'u16)); outp.addBytes(le16(0'u16))
+  outp.addBytes(le32(0'u32)); outp.addBytes(le32(off1))
+  outp.addBytes(bytes(name1))
+  # central dir 2
+  outp.addBytes(le32(0x02014b50'u32))
+  outp.addBytes(le16(20'u16)); outp.addBytes(le16(20'u16))
+  outp.addBytes(le16(0'u16)); outp.addBytes(le16(99'u16))
+  outp.addBytes(le16(0'u16)); outp.addBytes(le16(0'u16))
+  outp.addBytes(le32(crc2))
+  outp.addBytes(le32(uint32(comp2.len))); outp.addBytes(le32(uncomp2Len))
+  outp.addBytes(le16(uint16(name2.len))); outp.addBytes(le16(0'u16)); outp.addBytes(le16(0'u16))
+  outp.addBytes(le16(0'u16)); outp.addBytes(le16(0'u16))
+  outp.addBytes(le32(0'u32)); outp.addBytes(le32(off2))
+  outp.addBytes(bytes(name2))
+
+  let cdSize = uint32(outp.len) - cdOff
+  # EOCD
+  outp.addBytes(le32(0x06054b50'u32))
+  outp.addBytes(le16(0'u16)); outp.addBytes(le16(0'u16))
+  outp.addBytes(le16(2'u16)); outp.addBytes(le16(2'u16))
+  outp.addBytes(le32(cdSize)); outp.addBytes(le32(cdOff))
+  outp.addBytes(le16(0'u16))
+  outp
+
+suite "phase 1 regressions":
+  test "duplicate entry names are rejected on write":
+    let tmp = getTempDir() / "packit_dup.zip"
+    defer: removeFile(tmp)
+    var w = newZipFileWriter(tmp)
+    w.addEntry("a.txt", bytes("one"))
+    expect PackitError:
+      w.addEntry("a.txt", bytes("two"))
+    w.close()
+
+  test "duplicate dir names are rejected on write":
+    let tmp = getTempDir() / "packit_dup_dir.zip"
+    defer: removeFile(tmp)
+    var w = newZipFileWriter(tmp)
+    w.addDir("docs/")
+    expect PackitError:
+      w.addDir("docs")
+    w.close()
+
+  test "unsupported method does not block listing; extraction fails for that entry only":
+    let z = openZipBytes(makeZipWithUnsupportedSecondEntry())
+    let entries = z.getEntries()
+    check entries.len == 2
+    check entries[0].name == "ok.txt"
+    check entries[1].name == "bad.bin"
+    check asString(z.readEntryData("ok.txt")) == "hello"
+    var raised = false
+    try:
+      discard z.readEntryData("bad.bin")
+    except PackitUnsupportedError:
+      raised = true
+    check raised
+
+  test "local/central compressed size mismatch is rejected (no data descriptor)":
+    # Build a store entry where local header comp size differs from central dir.
+    let name1 = "a.txt"
+    let data1 = bytes("hello")
+    let crc1 = crc32(data1)
+    var outp: seq[byte] = @[]
+    let off1 = outp.len.uint32
+    # local header with WRONG comp/uncomp sizes (4 instead of 5)
+    outp.addBytes(le32(0x04034b50'u32))
+    outp.addBytes(le16(20'u16)) # ver
+    outp.addBytes(le16(0'u16))  # flags (no data descriptor)
+    outp.addBytes(le16(0'u16))  # store
+    outp.addBytes(le16(0'u16)); outp.addBytes(le16(0'u16))
+    outp.addBytes(le32(crc1))
+    outp.addBytes(le32(4'u32)) # wrong comp size
+    outp.addBytes(le32(4'u32)) # wrong uncomp size
+    outp.addBytes(le16(uint16(name1.len)))
+    outp.addBytes(le16(0'u16))
+    outp.addBytes(bytes(name1))
+    outp.addBytes(data1) # actual 5 bytes present
+    let cdOff = outp.len.uint32
+    # central dir with correct sizes
+    outp.addBytes(le32(0x02014b50'u32))
+    outp.addBytes(le16(20'u16)); outp.addBytes(le16(20'u16))
+    outp.addBytes(le16(0'u16)); outp.addBytes(le16(0'u16))
+    outp.addBytes(le16(0'u16)); outp.addBytes(le16(0'u16))
+    outp.addBytes(le32(crc1))
+    outp.addBytes(le32(5'u32)); outp.addBytes(le32(5'u32))
+    outp.addBytes(le16(uint16(name1.len))); outp.addBytes(le16(0'u16)); outp.addBytes(le16(0'u16))
+    outp.addBytes(le16(0'u16)); outp.addBytes(le16(0'u16))
+    outp.addBytes(le32(0'u32)); outp.addBytes(le32(off1))
+    outp.addBytes(bytes(name1))
+    let cdSize = uint32(outp.len) - cdOff
+    outp.addBytes(le32(0x06054b50'u32))
+    outp.addBytes(le16(0'u16)); outp.addBytes(le16(0'u16))
+    outp.addBytes(le16(1'u16)); outp.addBytes(le16(1'u16))
+    outp.addBytes(le32(cdSize)); outp.addBytes(le32(cdOff))
+    outp.addBytes(le16(0'u16))
+
+    let z = openZipBytes(outp)
+    var raised = false
+    try:
+      discard z.readEntryData("a.txt")
+    except PackitFormatError:
+      raised = true
+    check raised
+

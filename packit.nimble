@@ -18,7 +18,8 @@ task test, "Run test suite (ORC)":
       "tests/test_zip_roundtrip.nim",
       "tests/test_zip_edge_cases.nim",
       "tests/test_limits.nim",
-      "tests/test_zip2_fixtures.nim"
+      "tests/test_zip2_fixtures.nim",
+      "tests/test_phase1_regressions.nim"
     ]:
       exec "nim c -r --mm:orc --path:src " & t
 

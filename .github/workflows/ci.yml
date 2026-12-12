@@ -33,7 +33,7 @@ jobs:
         shell: bash
         run: |
           set -e
-          for t in tests/test_zip_roundtrip.nim tests/test_zip_edge_cases.nim tests/test_limits.nim tests/test_zip2_fixtures.nim; do
+          for t in tests/test_zip_roundtrip.nim tests/test_zip_edge_cases.nim tests/test_limits.nim tests/test_zip2_fixtures.nim tests/test_phase1_regressions.nim; do
             echo "==> $t (${{ matrix.mm }})"
             nim c -r --mm:${{ matrix.mm }} --path:src "$t"
           done
