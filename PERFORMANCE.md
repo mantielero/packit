@@ -90,6 +90,25 @@ Observaciones:
 - ZIP write/read I/O: copias a memoria, asignaciones por entrada, CRC/buffering.
 - Store: debería acercarse más a límite de memoria/E/S; la diferencia con zip2 indica overhead de copia/IO.
 
+## Baseline: ZIP selectivo (lazy open)
+
+Comando:
+
+```bash
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_zip_selective.nim
+```
+
+Escenario: ZIP deflate con 1000 entradas x 64 KiB (archivo ~1.09 MB).
+
+| Operación | Resultado |
+|---|---:|
+| build archive | 369.02 ms |
+| open + list (lee EOCD+CD, sin payloads) | 0.62 ms |
+| extract one entry | 0.33 ms |
+| extract all | 282.52 ms |
+
+Nota: confirma que `openZipFile` no carga payloads al abrir/listar (lectura lazy por rango).
+
 ## Próximos pasos (según roadmap)
 
 1. Convertir baseline a CSV + múltiples repeticiones/mediana.
