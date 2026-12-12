@@ -114,27 +114,43 @@ proc readCentralDirEntry(cr: var ByteReader): ZipEntryRecord =
     externalAttrs: externalAttrs,
     extra: extra
   )
-proc parseCentralDirectory(data: seq[byte]; opts: ZipReadOptions): ZipArchive =
-  var eocdPos = findEndOfCentralDir(data)
+type
+  EocdFields = object
+    diskNo, diskStart: uint16
+    entriesOnDisk, totalEntries, cdSize, cdOffset: uint64
+    comment: string
+
+proc parseEocdAt(data: seq[byte]; eocdPos: int): EocdFields =
   var r = initByteReader(data)
   r.pos = eocdPos
   let sig = r.readU32LE()
   if sig != SigEndOfCentralDir:
     raise packitFormat("Invalid EOCD signature")
-  let diskNo = r.readU16LE()
-  let diskStart = r.readU16LE()
-  var entriesOnDisk = uint64(r.readU16LE())
-  var totalEntries = uint64(r.readU16LE())
-  var cdSize = uint64(r.readU32LE())
-  var cdOffset = uint64(r.readU32LE())
+  result.diskNo = r.readU16LE()
+  result.diskStart = r.readU16LE()
+  result.entriesOnDisk = uint64(r.readU16LE())
+  result.totalEntries = uint64(r.readU16LE())
+  result.cdSize = uint64(r.readU32LE())
+  result.cdOffset = uint64(r.readU32LE())
   let commentLen = int(r.readU16LE())
-  let comment =
-    if commentLen > 0:
-      if not r.canRead(commentLen):
-        raise packitFormat("Truncated ZIP comment")
-      r.readStr(commentLen)
-    else:
-      ""
+  if commentLen > 0:
+    if not r.canRead(commentLen):
+      raise packitFormat("Truncated ZIP comment")
+    result.comment = r.readStr(commentLen)
+  else:
+    result.comment = ""
+
+proc parseCentralDirectory(data: seq[byte]; opts: ZipReadOptions): ZipArchive =
+  var eocdPos = findEndOfCentralDir(data)
+  let eocd = parseEocdAt(data, eocdPos)
+  let diskNo = eocd.diskNo
+  let diskStart = eocd.diskStart
+  var entriesOnDisk = eocd.entriesOnDisk
+  var totalEntries = eocd.totalEntries
+  var cdSize = eocd.cdSize
+  var cdOffset = eocd.cdOffset
+  let comment = eocd.comment
+
 
   # ZIP64: if sentinel values are present, read ZIP64 EOCD locator/record.
   let needsZip64 = (entriesOnDisk == uint64(Zip64Sentinel16) or
@@ -299,20 +315,14 @@ proc openZipFileFast(path: string; opts: ZipReadOptions): ZipArchive =
 
   # Parse EOCD from tail.
   let eocdPosInTail = findEndOfCentralDirInBuf(tail)
-  var r = initByteReader(tail)
-  r.pos = eocdPosInTail
-  let sig = r.readU32LE()
-  if sig != SigEndOfCentralDir:
-    raise packitFormat("Invalid EOCD signature")
-  let diskNo = r.readU16LE()
-  let diskStart = r.readU16LE()
-  var entriesOnDisk = uint64(r.readU16LE())
-  var totalEntries = uint64(r.readU16LE())
-  var cdSize = uint64(r.readU32LE())
-  var cdOffset = uint64(r.readU32LE())
-  let commentLen = int(r.readU16LE())
-  let comment =
-    if commentLen > 0 and r.canRead(commentLen): r.readStr(commentLen) else: ""
+  let eocd = parseEocdAt(tail, eocdPosInTail)
+  let diskNo = eocd.diskNo
+  let diskStart = eocd.diskStart
+  var entriesOnDisk = eocd.entriesOnDisk
+  var totalEntries = eocd.totalEntries
+  var cdSize = eocd.cdSize
+  var cdOffset = eocd.cdOffset
+  let comment = eocd.comment
 
   # ZIP64 locator/record may be in tail (common) or before tail.
   let needsZip64 = (entriesOnDisk == uint64(Zip64Sentinel16) or
