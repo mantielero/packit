@@ -92,22 +92,29 @@ Observaciones:
 
 ## Baseline: ZIP selectivo (lazy open)
 
-Comando:
+Comandos:
 
 ```bash
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_zip_selective.nim
+
+# zip-rs/zip2 (mismo escenario)
+cp benchmarks/zip2bench_selective.rs /tmp/zip2bench/src/main.rs
+cd /tmp/zip2bench && cargo run --release
 ```
 
-Escenario: ZIP deflate con 1000 entradas x 64 KiB (archivo ~1.09 MB).
+Escenario: ZIP deflate con 1000 entradas x 64 KiB.
 
-| Operación | Resultado |
-|---|---:|
-| build archive | 369.02 ms |
-| open + list (lee EOCD+CD, sin payloads) | 0.62 ms |
-| extract one entry | 0.33 ms |
-| extract all | 282.52 ms |
+| Operación | packit | zip-rs/zip2 |
+|---|---:|---:|
+| archive size | 1,140,802 B | 684,802 B |
+| build archive | 369.02 ms | 258.47 ms |
+| open + list (EOCD+CD) | 0.62 ms | 3.01 ms |
+| extract one entry | 0.33 ms | 0.04 ms |
+| extract all | 282.52 ms | 24.74 ms |
 
-Nota: confirma que `openZipFile` no carga payloads al abrir/listar (lectura lazy por rango).
+Notas:
+- Confirma que `openZipFile` no carga payloads al abrir/listar (lectura lazy por rango).
+- `extract one/all` en packit están dominados por el decompresor deflate MVP y copias/buffers; zip2 usa flate2 (muy optimizado) y además comprime mejor el payload de prueba.
 
 ## Próximos pasos (según roadmap)
 
