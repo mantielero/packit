@@ -42,6 +42,78 @@ proc buildNameIndex*(entries: seq[ZipEntryRecord]): Table[string, int] =
     if not result.hasKey(e.info.name):
       result[e.info.name] = i
 
+
+proc readCentralDirEntry(cr: var ByteReader): ZipEntryRecord =
+  let versionMade = cr.readU16LE()
+  let versionNeeded = cr.readU16LE()
+  let flags = cr.readU16LE()
+  let methodId = cr.readU16LE()
+  let mtime = cr.readU16LE()
+  let mdate = cr.readU16LE()
+  let crc = cr.readU32LE()
+  var compSize = uint64(cr.readU32LE())
+  var uncompSize = uint64(cr.readU32LE())
+  let nameLen = int(cr.readU16LE())
+  let extraLen = int(cr.readU16LE())
+  let commentLen2 = int(cr.readU16LE())
+  let diskStartNum = cr.readU16LE()
+  discard cr.readU16LE() # internal attrs
+  let externalAttrs = cr.readU32LE()
+  var localOffset = uint64(cr.readU32LE())
+  discard versionMade
+  discard diskStartNum
+
+  let name = cr.readStr(nameLen)
+  let extra = cr.readBytes(extraLen)
+  let entryComment =
+    if commentLen2 > 0: cr.readStr(commentLen2) else: ""
+
+  # ZIP64 extra overrides
+  let needU = uncompSize == uint64(Zip64Sentinel32)
+  let needC = compSize == uint64(Zip64Sentinel32)
+  let needO = localOffset == uint64(Zip64Sentinel32)
+  if needU or needC or needO:
+    parseZip64Extra(extra, needU, needC, needO, uncompSize, compSize, localOffset)
+
+  let rawName = name.replace('\\', '/')
+  let kind = if rawName.endsWith("/"): ekDirectory else: ekFile
+  let codecKind = codecKindFromMethod(methodId)
+  let normBase =
+    if kind == ekDirectory:
+      let trimmed = rawName.strip(leading = false, chars = {'/'})
+      if trimmed.len == 0:
+        rawName
+      else:
+        try:
+          normalizeZipName(trimmed) & "/"
+        except PackitFormatError:
+          trimmed & "/"
+    else:
+      try:
+        normalizeZipName(rawName)
+      except PackitFormatError:
+        # Keep parseable for malformed/crafted fixtures; extraction still
+        # performs its own safety checks.
+        rawName
+
+  ZipEntryRecord(
+    info: EntryInfo(
+      name: normBase,
+      kind: kind,
+      size: uncompSize,
+      compressedSize: compSize,
+      crc32: crc,
+      modified: fromDosDateTime(mtime, mdate),
+      codec: codecKind,
+      comment: entryComment
+    ),
+    methodId: methodId,
+    flags: flags,
+    versionNeeded: versionNeeded,
+    localHeaderOffset: localOffset,
+    externalAttrs: externalAttrs,
+    extra: extra
+  )
 proc parseCentralDirectory(data: seq[byte]; opts: ZipReadOptions): ZipArchive =
   var eocdPos = findEndOfCentralDir(data)
   var r = initByteReader(data)
@@ -163,77 +235,7 @@ proc parseCentralDirectory(data: seq[byte]; opts: ZipReadOptions): ZipArchive =
     let csig = cr.readU32LE()
     if csig != SigCentralHeader:
       raise packitFormat("Invalid central directory signature")
-    let versionMade = cr.readU16LE()
-    let versionNeeded = cr.readU16LE()
-    let flags = cr.readU16LE()
-    let methodId = cr.readU16LE()
-    let mtime = cr.readU16LE()
-    let mdate = cr.readU16LE()
-    let crc = cr.readU32LE()
-    var compSize = uint64(cr.readU32LE())
-    var uncompSize = uint64(cr.readU32LE())
-    let nameLen = int(cr.readU16LE())
-    let extraLen = int(cr.readU16LE())
-    let commentLen2 = int(cr.readU16LE())
-    let diskStartNum = cr.readU16LE()
-    discard cr.readU16LE() # internal attrs
-    let externalAttrs = cr.readU32LE()
-    var localOffset = uint64(cr.readU32LE())
-    discard versionMade
-    discard diskStartNum
-
-    let name = cr.readStr(nameLen)
-    let extra = cr.readBytes(extraLen)
-    let entryComment =
-      if commentLen2 > 0: cr.readStr(commentLen2) else: ""
-
-    # ZIP64 extra overrides
-    let needU = uncompSize == uint64(Zip64Sentinel32)
-    let needC = compSize == uint64(Zip64Sentinel32)
-    let needO = localOffset == uint64(Zip64Sentinel32)
-    if needU or needC or needO:
-      parseZip64Extra(extra, needU, needC, needO, uncompSize, compSize, localOffset)
-
-    let rawName = name.replace('\\', '/')
-    let kind = if rawName.endsWith("/"): ekDirectory else: ekFile
-    let codecKind = codecKindFromMethod(methodId)
-    let normBase =
-      if kind == ekDirectory:
-        let trimmed = rawName.strip(leading = false, chars = {'/'})
-        if trimmed.len == 0:
-          rawName
-        else:
-          try:
-            normalizeZipName(trimmed) & "/"
-          except PackitFormatError:
-            trimmed & "/"
-      else:
-        try:
-          normalizeZipName(rawName)
-        except PackitFormatError:
-          # Keep parseable for malformed/crafted fixtures; extraction still
-          # performs its own safety checks.
-          rawName
-    let finalName = normBase
-
-    entries.add(ZipEntryRecord(
-      info: EntryInfo(
-        name: finalName,
-        kind: kind,
-        size: uncompSize,
-        compressedSize: compSize,
-        crc32: crc,
-        modified: fromDosDateTime(mtime, mdate),
-        codec: codecKind,
-        comment: entryComment
-      ),
-      methodId: methodId,
-      flags: flags,
-      versionNeeded: versionNeeded,
-      localHeaderOffset: localOffset,
-      externalAttrs: externalAttrs,
-      extra: extra
-    ))
+    entries.add(readCentralDirEntry(cr))
     inc count
 
   ZipArchive(sourceKind: zskBytes, data: data, sourcePath: "", sourceSize: int64(data.len), entries: entries, nameIndex: buildNameIndex(entries), comment: comment, opts: opts)
@@ -367,74 +369,7 @@ proc openZipFileFast(path: string; opts: ZipReadOptions): ZipArchive =
       # tolerate if no entries expected
       if count == 0 and totalEntries == 0: break
       raise packitFormat("Invalid central directory signature")
-    let versionMade = cr.readU16LE()
-    let versionNeeded = cr.readU16LE()
-    let flags = cr.readU16LE()
-    let methodId = cr.readU16LE()
-    let mtime = cr.readU16LE()
-    let mdate = cr.readU16LE()
-    let crc = cr.readU32LE()
-    var compSize = uint64(cr.readU32LE())
-    var uncompSize = uint64(cr.readU32LE())
-    let nameLen = int(cr.readU16LE())
-    let extraLen = int(cr.readU16LE())
-    let commentLen2 = int(cr.readU16LE())
-    let diskStartNum = cr.readU16LE()
-    discard cr.readU16LE() # internal attrs
-    let externalAttrs = cr.readU32LE()
-    var localOffset = uint64(cr.readU32LE())
-    discard versionMade
-    discard diskStartNum
-
-    let name = cr.readStr(nameLen)
-    let extra = cr.readBytes(extraLen)
-    let entryComment =
-      if commentLen2 > 0: cr.readStr(commentLen2) else: ""
-
-    let needU = uncompSize == uint64(Zip64Sentinel32)
-    let needC = compSize == uint64(Zip64Sentinel32)
-    let needO = localOffset == uint64(Zip64Sentinel32)
-    if needU or needC or needO:
-      parseZip64Extra(extra, needU, needC, needO, uncompSize, compSize, localOffset)
-
-    let rawName = name.replace('\\', '/')
-    let kind = if rawName.endsWith("/"): ekDirectory else: ekFile
-    let codecKind = codecKindFromMethod(methodId)
-    let normBase =
-      if kind == ekDirectory:
-        let trimmed = rawName.strip(leading = false, chars = {'/'})
-        if trimmed.len == 0:
-          rawName
-        else:
-          try:
-            normalizeZipName(trimmed) & "/"
-          except PackitFormatError:
-            trimmed & "/"
-      else:
-        try:
-          normalizeZipName(rawName)
-        except PackitFormatError:
-          rawName
-    let finalName = normBase
-
-    entries.add(ZipEntryRecord(
-      info: EntryInfo(
-        name: finalName,
-        kind: kind,
-        size: uncompSize,
-        compressedSize: compSize,
-        crc32: crc,
-        modified: fromDosDateTime(mtime, mdate),
-        codec: codecKind,
-        comment: entryComment
-      ),
-      methodId: methodId,
-      flags: flags,
-      versionNeeded: versionNeeded,
-      localHeaderOffset: localOffset,
-      externalAttrs: externalAttrs,
-      extra: extra
-    ))
+    entries.add(readCentralDirEntry(cr))
     inc count
 
   own = false
