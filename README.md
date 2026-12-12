@@ -51,6 +51,7 @@ Build a fast, safe, and extensible Nim archive library that:
 - **Optional deflate backend (experimental integration path)**
   - `zippy`-backed deflate adapter via compile flag `-d:packitZippyDeflate`
   - default build remains pure Nim (no zippy dependency required)
+  - backend policy: pure-Nim core/default is intentional; external/pure-Nim backends are opt-in and declared explicitly (no hidden dependencies)
 
 ### Safety/robustness
 
