@@ -81,9 +81,9 @@ when compileOption("threads"):
   type
     CompressJobShared = object
       inPtr: ptr byte
-      inLen: cint
+      inLen: csize_t
       outPtr: ptr byte
-      outLen: cint
+      outLen: csize_t
       compression: cint
       level: cint
       errCode: cint
@@ -108,7 +108,7 @@ when compileOption("threads"):
           inArr.setLen(int(job.inLen))
           copyMem(addr inArr[0], job.inPtr, int(job.inLen))
         let compressed = codec.compress(inArr, opts)
-        job.outLen = cint(compressed.len)
+        job.outLen = csize_t(compressed.len)
         if compressed.len > 0:
           job.outPtr = cast[ptr byte](allocShared0(compressed.len))
           copyMem(job.outPtr, unsafeAddr compressed[0], compressed.len)
@@ -150,7 +150,7 @@ proc addEntriesParallel*(w: ZipWriter; entries: openArray[ZipEntryData]) =
       sharedJobs.setLen(entries.len)
       for i, e in entries:
         let job = cast[ptr CompressJobShared](allocShared0(sizeof(CompressJobShared)))
-        job.inLen = cint(e.data.len)
+        job.inLen = csize_t(e.data.len)
         if e.data.len > 0:
           job.inPtr = cast[ptr byte](allocShared0(e.data.len))
           copyMem(job.inPtr, unsafeAddr e.data[0], e.data.len)
@@ -253,13 +253,30 @@ when compileOption("threads"):
   type
     ReadJobShared = object
       outPtr: ptr byte
-      outLen: cint
+      outLen: csize_t
       errCode: cint
       errBuf: array[256, byte]
       errLen: cint
 
+    ReadEntryWork = object
+      ## Precomputed per-entry work, built once on the caller thread.
+      off: int64
+      compSize: cint
+      checkByte: byte
+      isDir: bool
+      expectedSize: uint64
+      crcExpected: uint32
+      codec: CodecKind
+      flags: uint16
+      methodId: uint16
+      extraPtr: ptr byte
+      extraLen: int
+      namePtr: ptr byte
+      nameLen: int
+
     ReadCtx = object
       jobs: ptr UncheckedArray[ptr ReadJobShared]
+      work: ptr UncheckedArray[ReadEntryWork]
       nextIdx: Atomic[int]
       count: int
       archivePath: cstring
@@ -269,11 +286,11 @@ when compileOption("threads"):
       pwLen: int
       ignoreEnc: cint
       verifyCrc: cint
-      maxEntry: culonglong
-      entries: ptr UncheckedArray[ZipEntryRecord]
-      entryCount: int
+      maxEntryDecompressed: culonglong
+      maxTotalDecompressed: culonglong
+      maxCompressionRatio: cuint
       dataPtr: ptr byte
-      dataLen: int
+      dataLen: csize_t
 
   proc readWorker(ctx: ptr ReadCtx) {.thread, gcsafe.} =
     while true:
@@ -281,41 +298,49 @@ when compileOption("threads"):
       if i >= ctx.count:
         break
       let job = ctx.jobs[i]
-      let rec = ctx.entries[i]
+      let wk = ctx.work[i]
       try:
-        if rec.info.kind == ekDirectory:
-          job.outLen = 0
+        if wk.isDir:
+          job.outLen = csize_t(0)
           job.errCode = 0
           continue
+        var cipher: seq[byte] = @[]
+        if wk.compSize > 0:
+          if ctx.sourceKind == cint(ord(zskBytes)):
+            cipher.setLen(int(wk.compSize))
+            copyMem(addr cipher[0], cast[pointer](cast[uint](ctx.dataPtr) + uint(wk.off)), int(wk.compSize))
+          else:
+            let pathStr = if ctx.pathLen > 0: $ctx.archivePath else: ""
+            cipher = readFileRange(pathStr, wk.off, int(wk.compSize))
+        # Reconstruct a minimal record for decrypt/decompress helpers.
+        var rec: ZipEntryRecord
+        if wk.nameLen > 0:
+          rec.info.name.setLen(wk.nameLen)
+          copyMem(addr rec.info.name[0], wk.namePtr, wk.nameLen)
+        rec.info.kind = ekFile
+        rec.info.size = wk.expectedSize
+        rec.info.compressedSize = uint64(wk.compSize)
+        rec.info.crc32 = wk.crcExpected
+        rec.info.codec = wk.codec
+        rec.methodId = wk.methodId
+        rec.flags = wk.flags
+        if wk.extraLen > 0:
+          rec.extra.setLen(wk.extraLen)
+          copyMem(addr rec.extra[0], wk.extraPtr, wk.extraLen)
         var arc: ZipArchive
         arc.sourceKind = ZipSourceKind(int(ctx.sourceKind))
-        if ctx.sourceKind == cint(ord(zskBytes)):
-          arc.data.setLen(ctx.dataLen)
-          if ctx.dataLen > 0:
-            copyMem(addr arc.data[0], ctx.dataPtr, ctx.dataLen)
-        arc.sourcePath = if ctx.pathLen > 0: $ctx.archivePath else: ""
-        arc.sourceSize = if ctx.sourceKind == cint(ord(zskFile)):
-                           getFileSize(arc.sourcePath) else: int64(ctx.dataLen)
-        arc.entries.setLen(ctx.entryCount)
-        for k in 0 ..< ctx.entryCount:
-          arc.entries[k] = ctx.entries[k]
         arc.opts = defaultZipReadOptions()
         arc.opts.password = if ctx.pwLen > 0: $ctx.optsPassword else: ""
         arc.opts.ignoreEncryptionFlag = ctx.ignoreEnc != 0
         arc.opts.verifyCrc = ctx.verifyCrc != 0
-        arc.opts.maxEntryDecompressed = uint64(ctx.maxEntry)
-        let (off, compSize, checkByte) = arc.readLocalPayloadRangeEx(rec)
-        let cipher =
-          if compSize <= 0: @[]
-          else:
-            case arc.sourceKind
-            of zskBytes: arc.data.toOpenArray(int(off), int(off) + compSize - 1).toSeq()
-            of zskFile: readFileRange(arc.sourcePath, off, compSize)
-        let plain = arc.decryptEntryPayload(rec, cipher, checkByte)
+        arc.opts.maxEntryDecompressed = uint64(ctx.maxEntryDecompressed)
+        arc.opts.maxTotalDecompressed = uint64(ctx.maxTotalDecompressed)
+        arc.opts.maxCompressionRatio = uint32(ctx.maxCompressionRatio)
+        let plain = arc.decryptEntryPayload(rec, cipher, wk.checkByte)
         let data = arc.decompressEntryPayload(rec, plain)
-        if arc.opts.verifyCrc and crc32(data) != rec.info.crc32:
+        if arc.opts.verifyCrc and rec.methodId != ZipMethodAes and crc32(data) != rec.info.crc32:
           raise packitChecksum("CRC32 mismatch for entry: " & rec.info.name)
-        job.outLen = cint(data.len)
+        job.outLen = csize_t(data.len)
         if data.len > 0:
           job.outPtr = cast[ptr byte](allocShared0(data.len))
           copyMem(job.outPtr, unsafeAddr data[0], data.len)
@@ -334,26 +359,57 @@ proc readAllEntriesParallel*(z: ZipArchive): seq[seq[byte]] =
   ## Results are returned in entry order. The first failing entry
   ## (lowest index) re-raises its error on the caller thread.
   ## Directory entries yield empty payloads.
+  ##
+  ## Cost is linear in entries+archive size: payload ranges are
+  ## resolved once on the caller thread, and workers share the
+  ## archive bytes / entry table by read-only pointer (no per-entry
+  ## copies of either). In-flight memory is bounded by the workers'
+  ## current entries (one decompressed payload per worker).
   result = newSeq[seq[byte]](z.entries.len)
   if z.entries.len == 0:
     return
   let workers = resolvedWorkers(z.opts.workers, z.entries.len)
   when compileOption("threads"):
     if workers > 1:
+      # Precompute ranges once (also surfaces encrypted-without-password
+      # and malformed-local-header errors before any thread starts).
+      var workSeq: seq[ReadEntryWork] = @[]
+      workSeq.setLen(z.entries.len)
+      for i, rec in z.entries:
+        if rec.info.kind == ekDirectory:
+          workSeq[i].isDir = true
+          continue
+        let (off, compSize, checkByte) = z.readLocalPayloadRangeEx(rec)
+        workSeq[i].off = off
+        workSeq[i].compSize = cint(compSize)
+        workSeq[i].checkByte = checkByte
+        workSeq[i].expectedSize = rec.info.size
+        workSeq[i].crcExpected = rec.info.crc32
+        workSeq[i].codec = rec.info.codec
+        workSeq[i].flags = rec.flags
+        workSeq[i].methodId = rec.methodId
+        if rec.extra.len > 0:
+          workSeq[i].extraPtr = cast[ptr byte](allocShared0(rec.extra.len))
+          copyMem(workSeq[i].extraPtr, unsafeAddr rec.extra[0], rec.extra.len)
+          workSeq[i].extraLen = rec.extra.len
+        if rec.info.name.len > 0:
+          workSeq[i].namePtr = cast[ptr byte](allocShared0(rec.info.name.len))
+          copyMem(workSeq[i].namePtr, unsafeAddr rec.info.name[0], rec.info.name.len)
+          workSeq[i].nameLen = rec.info.name.len
+
       var jobs: seq[ptr ReadJobShared] = @[]
       jobs.setLen(z.entries.len)
       for i in 0 ..< z.entries.len:
         jobs[i] = cast[ptr ReadJobShared](allocShared0(sizeof(ReadJobShared)))
-      var entriesArr = z.entries
+
       let ctx = cast[ptr ReadCtx](allocShared0(sizeof(ReadCtx)))
       ctx.count = z.entries.len
       ctx.jobs = cast[ptr UncheckedArray[ptr ReadJobShared]](allocShared0(z.entries.len * sizeof(ptr ReadJobShared)))
       for i in 0 ..< z.entries.len:
         cast[ptr UncheckedArray[ptr ReadJobShared]](ctx.jobs)[i] = jobs[i]
-      ctx.entries = cast[ptr UncheckedArray[ZipEntryRecord]](allocShared0(z.entries.len * sizeof(ZipEntryRecord)))
-      for i in 0 ..< z.entries.len:
-        cast[ptr UncheckedArray[ZipEntryRecord]](ctx.entries)[i] = entriesArr[i]
-      ctx.entryCount = entriesArr.len
+      ctx.work = cast[ptr UncheckedArray[ReadEntryWork]](allocShared0(workSeq.len * sizeof(ReadEntryWork)))
+      for i in 0 ..< workSeq.len:
+        cast[ptr UncheckedArray[ReadEntryWork]](ctx.work)[i] = workSeq[i]
       ctx.sourceKind = cint(ord(z.sourceKind))
       ctx.pathLen = z.sourcePath.len
       ctx.archivePath = cstring(z.sourcePath)
@@ -361,19 +417,21 @@ proc readAllEntriesParallel*(z: ZipArchive): seq[seq[byte]] =
       ctx.pwLen = z.opts.password.len
       ctx.ignoreEnc = if z.opts.ignoreEncryptionFlag: 1 else: 0
       ctx.verifyCrc = if z.opts.verifyCrc: 1 else: 0
-      ctx.maxEntry = culonglong(z.opts.maxEntryDecompressed)
-      ctx.dataLen = z.data.len
+      ctx.maxEntryDecompressed = culonglong(z.opts.maxEntryDecompressed)
+      ctx.maxTotalDecompressed = culonglong(z.opts.maxTotalDecompressed)
+      ctx.maxCompressionRatio = cuint(z.opts.maxCompressionRatio)
+      ctx.dataLen = csize_t(z.data.len)
       if z.data.len > 0:
-        ctx.dataPtr = cast[ptr byte](allocShared0(z.data.len))
-        copyMem(ctx.dataPtr, unsafeAddr z.data[0], z.data.len)
+        # Share caller buffer read-only: no copy. Caller must keep
+        # `z` alive for the call duration (it does: by-value param).
+        ctx.dataPtr = unsafeAddr z.data[0]
       ctx.nextIdx.store(0)
       var threads: seq[Thread[ptr ReadCtx]] = newSeq[Thread[ptr ReadCtx]](workers)
       for t in 0 ..< workers:
         createThread(threads[t], readWorker, ctx)
       for th in threads.mitems:
         joinThread(th)
-      deallocShared(ctx.jobs)
-      deallocShared(ctx.entries)
+
       var firstErr = -1
       var firstMsg = ""
       for i, job in jobs:
@@ -392,8 +450,14 @@ proc readAllEntriesParallel*(z: ZipArchive): seq[seq[byte]] =
         if job.outPtr != nil:
           deallocShared(job.outPtr)
         deallocShared(job)
-      if ctx.dataPtr != nil:
-        deallocShared(ctx.dataPtr)
+      # Destroy GC copies held by workSeq entries before freeing shared buffers.
+      for i in 0 ..< workSeq.len:
+        if workSeq[i].extraPtr != nil:
+          deallocShared(workSeq[i].extraPtr)
+        if workSeq[i].namePtr != nil:
+          deallocShared(workSeq[i].namePtr)
+      deallocShared(ctx.jobs)
+      deallocShared(ctx.work)
       deallocShared(ctx)
       if firstErr >= 0:
         raise packitFormat("parallel read failed for entry " &

@@ -228,18 +228,24 @@ idéntico al secuencial. Medido en esta máquina (16 cores,
 `-d:release --mm:orc --threads:on`, mediana de 5):
 
 ```bash
-nim c -r -d:release --mm:orc --threads:on --path:src <bench>
-nim c -r -d:release --mm:orc --threads:on -d:packitLibdeflate --path:src <bench>
+nim c -r -d:release --mm:orc --threads:on --path:src benchmarks/bench_parallel.nim
+nim c -r -d:release --mm:orc --threads:on -d:packitLibdeflate --path:src benchmarks/bench_parallel.nim
 ```
 
 | Caso | Backend | write secuencial | write ×8 | read secuencial | read ×8 |
 |---|---|---:|---:|---:|---:|
-| mixed 64KiB×40 | puro | 44.97 ms | 3.97 ms (11×) | 73.28 ms | 0.68 ms (108×) |
-| random 256KiB×16 | puro | 124.78 ms | 8.44 ms (15×) | 209.77 ms | 0.93 ms (225×) |
-| text 1MiB×8 | puro | 34.27 ms | 9.01 ms (3.8×) | 23.19 ms | 1.50 ms (15×) |
-| mixed 64KiB×40 | libdeflate | 15.32 ms | 3.64 ms (4.2×) | 4.55 ms | 0.46 ms (10×) |
-| random 256KiB×16 | libdeflate | 41.16 ms | 7.65 ms (5.4×) | 3.52 ms | 0.95 ms (3.7×) |
-| text 1MiB×8 | libdeflate | 18.45 ms | 8.51 ms (2.2×) | 7.63 ms | 1.76 ms (4.3×) |
+| mixed 64KiB×40 | puro | 42.51 ms | 3.71 ms (11×) | 69.23 ms | 0.68 ms (102×) |
+| random 256KiB×16 | puro | 122.00 ms | 8.40 ms (15×) | 207.20 ms | 1.04 ms (199×) |
+| text 1MiB×8 | puro | 34.34 ms | 9.12 ms (3.8×) | 23.94 ms | 1.60 ms (15×) |
+| mixed 64KiB×40 | libdeflate | 15.17 ms | 3.58 ms (4.2×) | 4.56 ms | 0.58 ms (7.9×) |
+| random 256KiB×16 | libdeflate | 39.13 ms | 7.45 ms (5.3×) | 3.43 ms | 1.03 ms (3.3×) |
+| text 1MiB×8 | libdeflate | 17.90 ms | 8.51 ms (2.1×) | 7.41 ms | 1.84 ms (4.0×) |
+
+Linealidad de la lectura paralela (mismo bench, 4 workers, mediana
+de 3): 1.000 entradas → 3.53 ms (fichero) / 5.05 ms (memoria);
+4.000 entradas → 14.32 ms / 16.60 ms. Memoria RSS estable al repetir
+20–100 llamadas (meseta de allocator ~8 MB tras warmup, sin fuga
+lineal).
 
 Notas de implementación (verificadas con ASan):
 
