@@ -42,6 +42,9 @@ Build a fast, safe, and extensible Nim archive library that:
 - **Compression methods**
   - `store` (no compression)
   - `deflate` (pure Nim implementation)
+- **Single-stream wrappers**
+  - gzip (`gzipCompress`/`gzipDecompress`), CRC32 + ISIZE verified
+  - zlib (`zlibCompress`/`zlibDecompress`), Adler-32 verified
 - **ZIP features currently supported**
   - central directory parsing
   - local header parsing
@@ -51,6 +54,7 @@ Build a fast, safe, and extensible Nim archive library that:
   - UTF-8 filename flag handling
   - CRC32 verification
   - path normalization/safety checks on extraction
+  - modification-time restoration on extraction (`preserveTimestamps`)
 - **Performance-oriented groundwork (initial)**
   - file-backed ZIP open reads EOCD + central directory and reads entry payloads on demand (lazy range reads)
   - reduced copies in ZIP payload decompression path
@@ -78,7 +82,8 @@ Build a fast, safe, and extensible Nim archive library that:
 - streaming ZIP writer optimized for very large deflate outputs (deflate is
   buffered until `finishEntry`)
 - parallel compression/extraction
-- additional containers (`tar`, `7z`, ...)
+- additional containers (`tar`/`tar.gz`, `7z`, ...)
+- gzip/zlib streaming APIs and concatenated gzip members
 - additional codecs (`zstd`, `lzma`, `lz4`, etc.)
 - production-grade DEFLATE performance parity with mature implementations (the built-in deflate codec is currently an MVP)
 
@@ -166,12 +171,18 @@ src/
     ├── types.nim
     ├── io.nim
     ├── codecs/
+    │   ├── codec_base.nim
+    │   ├── registry.nim
+    │   ├── store.nim
+    │   └── deflate.nim
     ├── containers/
     │   ├── zip_format.nim
     │   ├── zip_reader.nim
     │   ├── zip_extract.nim
     │   ├── zip_writer.nim
     │   └── zip_stream_writer.nim
+    │   ├── gzip.nim
+    │   └── zlib.nim
     └── backends/
 tests/
 ├── data/                    # fixtures (organized by container/source)

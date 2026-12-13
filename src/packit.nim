@@ -1,6 +1,6 @@
 ## packit - archive containers and compression codecs for Nim.
 ##
-## Phase 1 (MVP): ZIP container with Store and Deflate codecs.
+## ZIP container (Store/Deflate), plus gzip/zlib single-stream wrappers.
 ##
 ## Basic usage:
 ##   import packit
@@ -20,7 +20,10 @@ import ./packit/io
 import ./packit/codecs/codec_base
 import ./packit/codecs/store
 import ./packit/codecs/deflate
+import ./packit/codecs/registry
 import ./packit/containers/container_base
+import ./packit/containers/gzip
+import ./packit/containers/zlib
 import ./packit/containers/zip
 
 export errors
@@ -29,7 +32,10 @@ export io
 export codec_base
 export store
 export deflate
+export registry
 export container_base
+export gzip
+export zlib
 export zip
 
 # Convenience helpers

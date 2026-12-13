@@ -192,6 +192,24 @@ proc crc32*(data: openArray[byte]; start: uint32 = 0'u32): uint32 =
   c = crc32Feed(c, data)
   result = not c
 
+const Adler32Mod = 65521'u32
+
+proc adler32*(data: openArray[byte]; start: uint32 = 1'u32): uint32 =
+  ## Compute the Adler-32 checksum (used by zlib streams).
+  var a = start and 0xffff'u32
+  var b = (start shr 16) and 0xffff'u32
+  var i = 0
+  while i < data.len:
+    # Process in blocks small enough to avoid 32-bit overflow before modulo.
+    let stop = min(i + 5552, data.len)
+    while i < stop:
+      a += uint32(data[i])
+      b += a
+      inc i
+    a = a mod Adler32Mod
+    b = b mod Adler32Mod
+  result = (b shl 16) or a
+
 proc crc32Update*(state: uint32; data: openArray[byte]): uint32 =
   ## Update a running CRC32 state (already finalized form) with more data.
   ## This allows chunked computation: `crc32Update(crc32(chunk1), chunk2)`.

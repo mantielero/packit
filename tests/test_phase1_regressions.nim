@@ -2,6 +2,7 @@ import std/unittest
 import std/os
 import std/sequtils
 import std/streams
+import std/times
 import packit
 
 proc bytes(s: string): seq[byte] =
@@ -336,3 +337,23 @@ suite "phase 1 regressions":
       raised = true
     check raised
     z.close()
+
+  test "extractAll restores modification times":
+    let zipPath = getTempDir() / "packit_mtime.zip"
+    let outDir = getTempDir() / "packit_mtime_out"
+    defer:
+      if fileExists(zipPath): removeFile(zipPath)
+      if fileExists(outDir / "t.txt"): removeFile(outDir / "t.txt")
+      if dirExists(outDir): removeDir(outDir)
+    let ts = dateTime(2020, mMay, 4, 3, 2, 10, 0, utc()).toTime
+
+    var w = newZipFileWriter(zipPath)
+    w.addEntry("t.txt", bytes("timestamped"), modified = someTime(ts))
+    w.close()
+
+    var z = openZipFile(zipPath)
+    z.extractAll(outDir)
+    z.close()
+
+    let got = getLastModificationTime(outDir / "t.txt")
+    check abs(got.toUnix - ts.toUnix) <= 2

@@ -5,12 +5,8 @@
 import std/[streams, times, strutils, tables, math]
 import ../types
 import ../errors
-import ../codecs/codec_base
-import ../codecs/store
-when defined(packitZippyDeflate):
-  import ../codecs/zippy_deflate
-else:
-  import ../codecs/deflate
+import ../codecs/registry
+export registry
 
 const
   SigLocalHeader* = 0x04034b50'u32
@@ -90,17 +86,6 @@ proc methodFromCodec*(kind: CodecKind): uint16 =
   of ccDeflate: ZipMethodDeflate
   else:
     raise packitUnsupported("Unsupported ZIP codec: " & $kind)
-
-proc makeCodec*(kind: CodecKind): Codec =
-  case kind
-  of ccStore: Codec(newStoreCodec())
-  of ccDeflate:
-    when defined(packitZippyDeflate):
-      Codec(newZippyDeflateCodec())
-    else:
-      Codec(newDeflateCodec())
-  else:
-    raise packitUnsupported("No codec implementation for: " & $kind)
 
 proc normalizeZipName*(name: string): string =
   ## Normalize an entry name for ZIP use.

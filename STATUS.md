@@ -12,7 +12,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 | 0. Foundation (packaging, CI, reproducible benchmarks) | Done |
 | 1. Correctness + cheap performance | Mostly done (see leftovers) |
 | 2. Architecture, streaming, ZIP64 | In progress |
-| 3. Compatibility (metadata, gzip/tar, encryption, zstd) | Not started |
+| 3. Compatibility (metadata, gzip/tar, encryption, zstd) | In progress |
 | 4. Parallelism / optional C backends | Not started |
 
 ## Phase 0 - foundation
@@ -66,6 +66,21 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 - [x] Extraction moved to `zip_extract.nim` (module size budget)
 - [x] `extractAll` streams stored entries chunk by chunk (constant memory)
 
+## Phase 3 - compatibility
+
+- [x] gzip (RFC 1952) single-stream wrapper
+- [x] zlib (RFC 1950) single-stream wrapper
+- [x] Interop fixtures generated with Python `gzip`/`zlib`
+- [x] Restore file modification times on extraction
+- [ ] tar / tar.gz container
+- [ ] CP437 filename decoding for legacy archives
+- [ ] append / raw-copy support
+- [ ] Unix permission/attribute restoration
+- [ ] symlink creation on extraction
+- [ ] encryption (ZipCrypto/AES) via vetted crypto libraries
+- [ ] zstd codec
+- [ ] gzip/zlib streaming APIs and multi-member gzip
+
 ## Known limitations
 
 - Deflate *write* streaming is buffered: payload is held in memory until
@@ -74,7 +89,10 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 - ZIP64 streaming sizes are implemented but not covered by a >4 GiB test.
 - Abandoning a streaming entry (`abortEntry`) leaves the archive inconsistent;
   callers should discard it.
-- No encryption, symlink creation, gzip/tar/zstd support yet.
+- Gzip supports single-member files only (no concatenated members) and is not
+  streamed yet.
+- Extracted Unix permissions/attributes are not restored (only mtimes).
+- No encryption, symlink creation, tar or zstd support yet.
 
 ## Test suites
 
@@ -87,6 +105,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
   entry read/write
 - `tests/test_fuzz_smoke.nim` - deterministic mutation/truncation/random-input
   smoke tests for the parser and inflate path
+- `tests/test_single_stream.nim` - gzip/zlib wrappers, interop fixtures, limits
 
 Run everything with:
 

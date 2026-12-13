@@ -11,7 +11,8 @@ import ./zip_reader
 export zip_reader
 
 proc extractEntryTo*(z: ZipArchive; name, outPath: string;
-                     overwrite: bool = false): uint64 =
+                     overwrite: bool = false;
+                     preserveTimestamp: bool = true): uint64 =
   ## Extract a single entry to `outPath` without buffering stored entries.
   ##
   ## The destination directory is created as needed. When `verifyCrc` is on,
@@ -36,6 +37,13 @@ proc extractEntryTo*(z: ZipArchive; name, outPath: string;
       discard
     raise err
   s.close()
+  if preserveTimestamp:
+    let idx = z.findEntryIndex(name)
+    if idx >= 0 and z.entries[idx].info.modified.hasValue:
+      try:
+        setLastModificationTime(outPath, z.entries[idx].info.modified.value)
+      except CatchableError:
+        discard
 
 proc isZipSymlink(rec: ZipEntryRecord): bool =
   ## Best-effort symlink detection from Unix external attributes.
@@ -113,6 +121,12 @@ proc extractAll*(z: ZipArchive; destDir: string; opts: ExtractOptions = defaultE
         discard
       raise err
     s.close()
+
+    if opts.preserveTimestamps and rec.info.modified.hasValue:
+      try:
+        setLastModificationTime(outPath, rec.info.modified.value)
+      except CatchableError:
+        discard
 
     total += written
     if z.opts.maxTotalDecompressed > 0'u64 and total > z.opts.maxTotalDecompressed:

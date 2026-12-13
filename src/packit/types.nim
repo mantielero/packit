@@ -85,6 +85,8 @@ type
     overwrite*: bool
     symlinkPolicy*: SymlinkPolicy
     maxPathDepth*: int
+    ## Restore the entry's modification time on extracted files.
+    preserveTimestamps*: bool
 
 const
   defaultCompressionLevel* = CompressionLevel(6)
@@ -135,5 +137,6 @@ proc defaultExtractOptions*(): ExtractOptions =
   ExtractOptions(
     overwrite: false,
     symlinkPolicy: spReject,
-    maxPathDepth: 64
+    maxPathDepth: 64,
+    preserveTimestamps: true
   )
