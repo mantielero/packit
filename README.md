@@ -43,6 +43,9 @@ Build a fast, safe, and extensible Nim archive library that:
     `readEntryRawTo`, `addRawEntry`, `copyEntriesTo`)
   - append by safe rewrite (`newZipRewriteWriter`, `openZipRewriteWriter`,
     `appendToZipFile`, `appendZipFile`)
+  - true in-place append by splicing at the central directory
+    (`openZipAppendWriter`, `appendInPlace`; existing local entries are
+    preserved byte-for-byte, not crash-safe)
 - **Compression methods**
   - `store` (no compression)
   - `deflate` (pure Nim implementation)

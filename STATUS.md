@@ -87,7 +87,9 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
       `copyEntriesTo`) for no-recompression copies (streaming payload copy path)
 - [x] Append-by-rewrite helpers (`newZipRewriteWriter`, `openZipRewriteWriter`,
       `appendToZipFile`, `appendZipFile`) that preserve existing entries via raw copy
-- [ ] True in-place ZIP append/update (splice without full rewrite)
+- [x] True in-place ZIP append (`openZipAppendWriter`, `appendInPlace`):
+      splices at the central-directory offset without rewriting existing
+      local entries; refuses non-clean layouts (junk before the CD)
 - [ ] encryption (ZipCrypto/AES) via vetted crypto libraries
 - [ ] zstd codec
 
@@ -100,9 +102,11 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
   chunks with a 32 KiB history window, although the compressed input
   is still read into memory.
 - ZIP64 streaming sizes are implemented but not covered by a >4 GiB test.
-- ZIP append is supported via safe rewrite+replace (raw-copied existing entries),
-  not true in-place splice/update of an existing archive. Raw-copy write also has
-  a stream overload to avoid holding compressed payloads in memory.
+- ZIP append comes in two forms: true in-place splice
+  (`openZipAppendWriter`/`appendInPlace`, existing locals untouched,
+  not crash-safe) and safe rewrite+replace (`appendZipFile`, raw-copied
+  entries via temp file). Raw-copy write also has a stream overload to
+  avoid holding compressed payloads in memory.
 - Abandoning a streaming entry (`abortEntry`) leaves the archive inconsistent;
   callers should discard it.
 - Gzip decompression supports concatenated members (pure-Nim deflate backend).
