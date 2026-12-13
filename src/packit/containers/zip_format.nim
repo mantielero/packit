@@ -23,6 +23,7 @@ const
   ZipVersionZip64* = 45'u16        # 4.5
   ZipMethodStore* = 0'u16
   ZipMethodDeflate* = 8'u16
+  ZipMethodZstd* = 93'u16          # Zstandard (requires -d:packitZstd)
 
   FlagUtf8* = 0x0800'u16           # Language encoding flag (UTF-8)
   FlagEncrypted* = 0x0001'u16
@@ -77,6 +78,7 @@ proc codecKindFromMethod*(methodId: uint16): CodecKind =
   case methodId
   of ZipMethodStore: ccStore
   of ZipMethodDeflate: ccDeflate
+  of ZipMethodZstd: ccZstd
   else: ccUnknown
 
 proc codecKindFromMethodStrict*(methodId: uint16): CodecKind =
@@ -89,6 +91,7 @@ proc methodFromCodec*(kind: CodecKind): uint16 =
   case kind
   of ccStore: ZipMethodStore
   of ccDeflate: ZipMethodDeflate
+  of ccZstd: ZipMethodZstd
   else:
     raise packitUnsupported("Unsupported ZIP codec: " & $kind)
 

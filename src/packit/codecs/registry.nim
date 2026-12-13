@@ -11,6 +11,8 @@ import ./store
 import ./deflate
 when defined(packitZippyDeflate):
   import ./zippy_deflate
+when defined(packitZstd):
+  import ./zstd_codec
 export codec_base
 
 proc makeCodec*(kind: CodecKind): Codec =
@@ -22,5 +24,10 @@ proc makeCodec*(kind: CodecKind): Codec =
       Codec(newZippyDeflateCodec())
     else:
       Codec(newDeflateCodec())
+  of ccZstd:
+    when defined(packitZstd):
+      Codec(newZstdCodec())
+    else:
+      raise packitUnsupported("No codec implementation for: ccZstd (rebuild with -d:packitZstd to enable libzstd)")
   else:
     raise packitUnsupported("No codec implementation for: " & $kind)
