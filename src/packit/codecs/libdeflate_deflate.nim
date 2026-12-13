@@ -69,7 +69,7 @@ proc toLibdeflateLevel(opts: CodecOptions): cint =
   let lvl = int(opts.level)
   cint(clamp(lvl, -1, 12))
 
-method name*(c: LibdeflateCodec): string =
+method name*(c: LibdeflateCodec): string {.gcsafe.} =
   "deflate+libdeflate"
 
 method compress*(c: LibdeflateCodec; input: openArray[byte];

@@ -13,7 +13,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 | 1. Correctness + cheap performance | Mostly done (see leftovers) |
 | 2. Architecture, streaming, ZIP64 | In progress |
 | 3. Compatibility (metadata, gzip/tar, encryption, zstd) | Mostly done |
-| 4. Parallelism / optional C backends | In progress (libdeflate done; parallelism pending) |
+| 4. Parallelism / optional C backends | Done (libdeflate + per-entry parallelism) |
 
 ## Phase 0 - foundation
 

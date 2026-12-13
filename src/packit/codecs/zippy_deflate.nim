@@ -23,7 +23,7 @@ proc toZippyLevel(opts: CodecOptions): int =
   if int(opts.level) == -1: -1
   else: clamp(int(opts.level), -1, 9)
 
-method name*(c: ZippyDeflateCodec): string =
+method name*(c: ZippyDeflateCodec): string {.gcsafe.} =
   "deflate+zippy"
 
 method compress*(c: ZippyDeflateCodec; input: openArray[byte];

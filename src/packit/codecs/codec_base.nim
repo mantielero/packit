@@ -15,26 +15,26 @@ type
     ## Abstract codec. Concrete codecs inherit from this.
     kind*: CodecKind
 
-method name*(c: Codec): string {.base.} =
+method name*(c: Codec): string {.base, gcsafe.} =
   ## Human-readable codec name.
   "unknown"
 
-method compress*(c: Codec; input: openArray[byte]; opts: CodecOptions = defaultCodecOptions()): seq[byte] {.base.} =
+method compress*(c: Codec; input: openArray[byte]; opts: CodecOptions = defaultCodecOptions()): seq[byte] {.base, gcsafe.} =
   ## Compress `input` and return compressed bytes.
   raise packitUnsupported("compress() not implemented for codec: " & c.name)
 
-method decompress*(c: Codec; input: openArray[byte]; opts: CodecOptions = defaultCodecOptions()): seq[byte] {.base.} =
+method decompress*(c: Codec; input: openArray[byte]; opts: CodecOptions = defaultCodecOptions()): seq[byte] {.base, gcsafe.} =
   ## Decompress `input` and return uncompressed bytes.
   raise packitUnsupported("decompress() not implemented for codec: " & c.name)
 
-method compressStream*(c: Codec; input, output: Stream; opts: CodecOptions = defaultCodecOptions()) {.base.} =
+method compressStream*(c: Codec; input, output: Stream; opts: CodecOptions = defaultCodecOptions()) {.base, gcsafe.} =
   ## Compress from `input` stream to `output` stream.
   ## Default implementation buffers the whole input (override for true streaming).
   let data = readAllBytes(input)
   let compressed = c.compress(data, opts)
   output.writeAllBytes(compressed)
 
-method decompressStream*(c: Codec; input, output: Stream; opts: CodecOptions = defaultCodecOptions()) {.base.} =
+method decompressStream*(c: Codec; input, output: Stream; opts: CodecOptions = defaultCodecOptions()) {.base, gcsafe.} =
   ## Decompress from `input` stream to `output` stream.
   ## Default implementation buffers the whole input (override for true streaming).
   let data = readAllBytes(input)

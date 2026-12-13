@@ -74,6 +74,10 @@ type
     ## Password for `encryption` (UTF-8 bytes). Ignored when
     ## `encryption == encNone`.
     password*: string
+    ## Parallel compression workers for batch writes
+    ## (`addEntriesParallel`). 0 (default) means sequential.
+    ## Values > 1 require `--threads:on`; otherwise treated as 1.
+    workers*: int
 
   ZipReadOptions* = object
     ## Options for reading/extracting zip containers.
@@ -88,6 +92,10 @@ type
     ## Password for encrypted entries (UTF-8 bytes). Required to read
     ## ZipCrypto/AES entries; empty means "no password supplied".
     password*: string
+    ## Parallel decompression workers for batch reads
+    ## (`extractAllParallel` / `readAllEntriesParallel`). 0 (default)
+    ## means sequential. Values > 1 require `--threads:on`.
+    workers*: int
     ## If true, ignore the "encrypted" flag bit when reading entries.
     ## Useful for archives that set the flag incorrectly.
     ignoreEncryptionFlag*: bool
@@ -142,7 +150,7 @@ proc defaultCodecOptions*(): CodecOptions =
 proc defaultZipWriteOptions*(): ZipWriteOptions =
   ## Default zip write options (deflate, level 6, no encryption).
   ZipWriteOptions(compression: ccDeflate, level: defaultCompressionLevel, comment: "",
-                  encryption: encNone, password: "")
+                  encryption: encNone, password: "", workers: 0)
 
 proc defaultZipReadOptions*(): ZipReadOptions =
   ## Default zip read options with CRC verification enabled.
@@ -154,6 +162,7 @@ proc defaultZipReadOptions*(): ZipReadOptions =
     maxCompressionRatio: 0'u32, # off by default (legit high-ratio data exists)
     verifyCrc: true,
     password: "",
+    workers: 0,
     ignoreEncryptionFlag: false,
     allowWeirdNames: true
   )

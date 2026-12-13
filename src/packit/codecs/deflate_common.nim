@@ -23,10 +23,10 @@ type
     bitBuf*: uint32
     bitCount*: int
 
-proc initBitReader*(data: seq[byte]): BitReader =
+proc initBitReader*(data: seq[byte]): BitReader {.gcsafe.} =
   BitReader(data: data, pos: 0, bitBuf: 0'u32, bitCount: 0)
 
-proc ensureBits*(br: var BitReader; n: int) =
+proc ensureBits*(br: var BitReader; n: int) {.gcsafe.} =
   ## Ensure at least `n` bits are in the buffer.
   while br.bitCount < n:
     if br.pos >= br.data.len:
@@ -36,12 +36,12 @@ proc ensureBits*(br: var BitReader; n: int) =
     inc br.pos
     inc br.bitCount, 8
 
-proc peekBits*(br: var BitReader; n: int): uint32 =
+proc peekBits*(br: var BitReader; n: int): uint32 {.gcsafe.} =
   if n == 0: return 0'u32
   br.ensureBits(n)
   br.bitBuf and ((1'u32 shl n) - 1'u32)
 
-proc dropBits*(br: var BitReader; n: int) =
+proc dropBits*(br: var BitReader; n: int) {.gcsafe.} =
   if n == 0: return
   # ensureBits may not have been called for n==0, but caller usually peeked
   if br.bitCount < n:
@@ -49,11 +49,11 @@ proc dropBits*(br: var BitReader; n: int) =
   br.bitBuf = br.bitBuf shr n
   br.bitCount -= n
 
-proc readBits*(br: var BitReader; n: int): uint32 =
+proc readBits*(br: var BitReader; n: int): uint32 {.gcsafe.} =
   result = br.peekBits(n)
   br.dropBits(n)
 
-proc alignToByte*(br: var BitReader) =
+proc alignToByte*(br: var BitReader) {.gcsafe.} =
   ## Discard remaining bits in current byte.
   let drop = br.bitCount mod 8
   if drop != 0:
@@ -74,11 +74,11 @@ type
     nodes*: seq[HuffNode]
     root*: int32
 
-proc newNode*(nodes: var seq[HuffNode]; sym: int32 = -1): int32 =
+proc newNode*(nodes: var seq[HuffNode]; sym: int32 = -1): int32 {.gcsafe.} =
   result = int32(nodes.len)
   nodes.add(HuffNode(sym: sym, left: -1, right: -1))
 
-proc addCode*(tree: var HuffTree; code: uint32; bitLen: int; sym: int32) =
+proc addCode*(tree: var HuffTree; code: uint32; bitLen: int; sym: int32) {.gcsafe.} =
   ## Add a symbol with reversed-bit Huffman code (RFC1951 bit order).
   var cur = tree.root
   # bits are read LSB-first; the first bit of the code is the least significant bit.
@@ -100,7 +100,7 @@ proc addCode*(tree: var HuffTree; code: uint32; bitLen: int; sym: int32) =
     raise packitCodec("Invalid Huffman tree: prefix conflict")
   tree.nodes[cur].sym = sym
 
-proc buildTree*(codeLengths: openArray[int]; maxBits: int): HuffTree =
+proc buildTree*(codeLengths: openArray[int]; maxBits: int): HuffTree {.gcsafe.} =
   ## Build a Huffman tree from code lengths (RFC1951 algorithm).
   ## Returns an empty tree if there are no codes.
   result.nodes = @[]
@@ -142,7 +142,7 @@ proc buildTree*(codeLengths: openArray[int]; maxBits: int): HuffTree =
       inc nextCode[l]
   result
 
-proc decodeSymbol*(br: var BitReader; tree: HuffTree): int =
+proc decodeSymbol*(br: var BitReader; tree: HuffTree): int {.gcsafe.} =
   ## Decode one symbol from the bitstream using the tree.
   var cur = tree.root
   if cur < 0 or (tree.nodes[cur].left < 0 and tree.nodes[cur].right < 0 and tree.nodes[cur].sym < 0):
@@ -167,7 +167,7 @@ proc decodeSymbol*(br: var BitReader; tree: HuffTree): int =
 # Fixed Huffman tables
 # -----------------------------
 
-proc buildFixedLitLenTree*(): HuffTree =
+proc buildFixedLitLenTree*(): HuffTree {.gcsafe.} =
   var lengths = newSeq[int](288)
   for i in 0 .. 143: lengths[i] = 8
   for i in 144 .. 255: lengths[i] = 9
@@ -175,13 +175,13 @@ proc buildFixedLitLenTree*(): HuffTree =
   for i in 280 .. 287: lengths[i] = 8
   buildTree(lengths, 15)
 
-proc buildFixedDistTree*(): HuffTree =
+proc buildFixedDistTree*(): HuffTree {.gcsafe.} =
   var lengths = newSeq[int](32)
   for i in 0 .. 31: lengths[i] = 5
   buildTree(lengths, 15)
 
-let FixedLitLenTree* = buildFixedLitLenTree()
-let FixedDistTree* = buildFixedDistTree()
+const FixedLitLenTree* = buildFixedLitLenTree()
+const FixedDistTree* = buildFixedDistTree()
 
 # -----------------------------
 
@@ -197,7 +197,7 @@ type
     baseDist*: int
     extraBits*: int
 
-proc makeLengthTable*(): array[29, LenExtra] =
+proc makeLengthTable*(): array[29, LenExtra] {.gcsafe.} =
   # Codes 257..285
   result[0] = LenExtra(baseLen: 3, extraBits: 0)    # 257
   result[1] = LenExtra(baseLen: 4, extraBits: 0)
@@ -229,7 +229,7 @@ proc makeLengthTable*(): array[29, LenExtra] =
   result[27] = LenExtra(baseLen: 227, extraBits: 5)
   result[28] = LenExtra(baseLen: 258, extraBits: 0) # 285
 
-proc makeDistTable*(): array[30, DistExtra] =
+proc makeDistTable*(): array[30, DistExtra] {.gcsafe.} =
   result[0] = DistExtra(baseDist: 1, extraBits: 0)
   result[1] = DistExtra(baseDist: 2, extraBits: 0)
   result[2] = DistExtra(baseDist: 3, extraBits: 0)
@@ -265,14 +265,14 @@ const
   LengthTable* = makeLengthTable()
   DistTable* = makeDistTable()
 
-proc lengthFromCode*(br: var BitReader; code: int): int =
+proc lengthFromCode*(br: var BitReader; code: int): int {.gcsafe.} =
   let idx = code - 257
   if idx < 0 or idx >= LengthTable.len:
     raise packitCodec("Invalid length code: " & $code)
   let e = LengthTable[idx]
   e.baseLen + int(readBits(br, e.extraBits))
 
-proc distFromCode*(br: var BitReader; code: int): int =
+proc distFromCode*(br: var BitReader; code: int): int {.gcsafe.} =
   if code < 0 or code >= DistTable.len:
     raise packitCodec("Invalid distance code: " & $code)
   let e = DistTable[code]

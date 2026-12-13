@@ -92,6 +92,8 @@ Build a fast, safe, and extensible Nim archive library that:
 - decompression limits (per-entry / total / compression ratio guards)
 - ZIP encryption: ZipCrypto (pure Nim) and WinZip AES (optional
   `-d:packitAes` + libcrypto) via `encryption`/`password` options
+- parallel per-entry batches (`addEntriesParallel` /
+  `readAllEntriesParallel`, `workers` option, `--threads:on`)
 - explicit unsupported-method/format errors for unsupported ZIP features
 - imported ZIP fixture corpus from `zip-rs/zip2` for interoperability/regression testing
 
@@ -101,7 +103,6 @@ Build a fast, safe, and extensible Nim archive library that:
   owner/group restoration, etc.)
 - note: incremental deflate streaming write applies to the pure-Nim
   backend (level > 0); other deflate backends buffer until `finishEntry`
-- parallel compression/extraction
 - additional containers (`7z`, ...)
 - tar features beyond USTAR: sparse files, GNU/PAX write metadata (read support
   for GNU `L` and pax `path` only)

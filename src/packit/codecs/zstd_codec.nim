@@ -117,7 +117,7 @@ type
 proc newZstdCodec*(): ZstdCodec =
   ZstdCodec(kind: ccZstd)
 
-method name*(c: ZstdCodec): string =
+method name*(c: ZstdCodec): string {.gcsafe.} =
   "zstd"
 
 method compress*(c: ZstdCodec; input: openArray[byte];

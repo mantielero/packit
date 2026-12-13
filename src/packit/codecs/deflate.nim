@@ -20,16 +20,16 @@ proc newDeflateCodec*(): DeflateCodec =
   ## Create a deflate codec.
   DeflateCodec(kind: ccDeflate)
 
-method name*(c: DeflateCodec): string = "deflate"
+method name*(c: DeflateCodec): string {.gcsafe.} = "deflate"
 
 method decompressToSink*(c: DeflateCodec; input: openArray[byte]; sink: DataSink;
                          opts: CodecOptions = defaultCodecOptions()): uint64 =
   inflateToSink(input, sink, opts.maxDecompressedSize)
 
-method compress*(c: DeflateCodec; input: openArray[byte]; opts: CodecOptions = defaultCodecOptions()): seq[byte] =
+method compress*(c: DeflateCodec; input: openArray[byte]; opts: CodecOptions = defaultCodecOptions()): seq[byte] {.gcsafe.} =
   let lvl = clampDeflateLevel(opts.level)
   deflateCompress(input, lvl)
 
-method decompress*(c: DeflateCodec; input: openArray[byte]; opts: CodecOptions = defaultCodecOptions()): seq[byte] =
+method decompress*(c: DeflateCodec; input: openArray[byte]; opts: CodecOptions = defaultCodecOptions()): seq[byte] {.gcsafe.} =
   result = inflate(input, opts.maxDecompressedSize)
   ensureWithinLimit(result.len, opts)

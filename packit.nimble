@@ -28,7 +28,8 @@ task test, "Run test suite (ORC)":
       "tests/test_fuzz_smoke.nim",
       "tests/test_zstd.nim",
       "tests/test_encryption.nim",
-      "tests/test_libdeflate.nim"
+      "tests/test_libdeflate.nim",
+      "tests/test_parallel.nim"
     ]:
       exec "nim c -r --mm:orc --path:src " & t
 

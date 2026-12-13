@@ -216,3 +216,40 @@ Notas:
 - Artefacto: `benchmarks/baseline_release_orc.csv` sigue siendo el
   baseline puro por defecto; estos números son comparación local, no
   un reemplazo del artefacto commiteado.
+
+## Paralelismo por entrada (`workers`, Fase 4)
+
+`addEntriesParallel` / `readAllEntriesParallel` comprimen/descomprimen
+entradas independientes en hilos (`workers` en `ZipWriteOptions` /
+`ZipReadOptions`; 0 = secuencial por defecto, requiere
+`--threads:on`). La escritura de headers/payloads sigue siendo
+secuencial y en orden en el hilo llamante, así que el archivo es
+idéntico al secuencial. Medido en esta máquina (16 cores,
+`-d:release --mm:orc --threads:on`, mediana de 5):
+
+```bash
+nim c -r -d:release --mm:orc --threads:on --path:src <bench>
+nim c -r -d:release --mm:orc --threads:on -d:packitLibdeflate --path:src <bench>
+```
+
+| Caso | Backend | write secuencial | write ×8 | read secuencial | read ×8 |
+|---|---|---:|---:|---:|---:|
+| mixed 64KiB×40 | puro | 44.97 ms | 3.97 ms (11×) | 73.28 ms | 0.68 ms (108×) |
+| random 256KiB×16 | puro | 124.78 ms | 8.44 ms (15×) | 209.77 ms | 0.93 ms (225×) |
+| text 1MiB×8 | puro | 34.27 ms | 9.01 ms (3.8×) | 23.19 ms | 1.50 ms (15×) |
+| mixed 64KiB×40 | libdeflate | 15.32 ms | 3.64 ms (4.2×) | 4.55 ms | 0.46 ms (10×) |
+| random 256KiB×16 | libdeflate | 41.16 ms | 7.65 ms (5.4×) | 3.52 ms | 0.95 ms (3.7×) |
+| text 1MiB×8 | libdeflate | 18.45 ms | 8.51 ms (2.2×) | 7.63 ms | 1.76 ms (4.3×) |
+
+Notas de implementación (verificadas con ASan):
+
+- Con ORC, los `ref`/`seq` normales no son compartibles: cada job usa
+  buffers `allocShared0` y metadatos escalares; el contexto del pool
+  también vive en heap compartido hasta `joinThread`.
+- Los `Thread` se crean directamente en slots estables de un array
+  pre-dimensionado: `createThread` captura `addr(t)`, y copiar un
+  `Thread` recién creado desde un temporal de bucle es
+  use-after-scope (detectado por ASan).
+- Los métodos del codec puro se marcaron `{.gcsafe.}` (incl. tablas
+  fijas como `const`); la ruta sink con closure queda fuera del
+  paralelismo por diseño.

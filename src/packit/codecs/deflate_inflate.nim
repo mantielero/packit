@@ -12,7 +12,7 @@ export deflate_common
 # Inflate (decompression)
 # -----------------------------
 
-proc copyMatch(outBuf: var seq[byte]; dist: int; length: int; maxOut: uint64) =
+proc copyMatch(outBuf: var seq[byte]; dist: int; length: int; maxOut: uint64) {.gcsafe.} =
   if dist <= 0 or dist > outBuf.len:
     raise packitCodec("Invalid back-reference distance")
   if maxOut > 0'u64 and uint64(outBuf.len) + uint64(length) > maxOut:
@@ -24,7 +24,7 @@ proc copyMatch(outBuf: var seq[byte]; dist: int; length: int; maxOut: uint64) =
     outBuf.add(outBuf[start + (i mod dist)])
     inc i
 
-proc inflateStored(br: var BitReader; outBuf: var seq[byte]; maxOut: uint64) =
+proc inflateStored(br: var BitReader; outBuf: var seq[byte]; maxOut: uint64) {.gcsafe.} =
   br.alignToByte()
   # Read LEN and NLEN directly from byte stream.
   if br.bitCount != 0:
@@ -48,7 +48,7 @@ proc inflateStored(br: var BitReader; outBuf: var seq[byte]; maxOut: uint64) =
     copyMem(addr outBuf[start], addr br.data[br.pos], len)
   br.pos += len
 
-proc decodeCodeLengths(br: var BitReader; nLitLen, nDist, nCodeLen: int): (HuffTree, HuffTree) =
+proc decodeCodeLengths(br: var BitReader; nLitLen, nDist, nCodeLen: int): (HuffTree, HuffTree) {.gcsafe.} =
   # Read code length alphabet in the prescribed order.
   const codeLenOrder = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
   var codeLenLengths = newSeq[int](19)
@@ -99,7 +99,7 @@ proc decodeCodeLengths(br: var BitReader; nLitLen, nDist, nCodeLen: int): (HuffT
   let distTree = buildTree(distLengths, 15)
   (litTree, distTree)
 
-proc inflateBlock(br: var BitReader; outBuf: var seq[byte]; maxOut: uint64; litTree, distTree: HuffTree) =
+proc inflateBlock(br: var BitReader; outBuf: var seq[byte]; maxOut: uint64; litTree, distTree: HuffTree) {.gcsafe.} =
   while true:
     let sym = decodeSymbol(br, litTree)
     if sym < 256:
@@ -114,7 +114,7 @@ proc inflateBlock(br: var BitReader; outBuf: var seq[byte]; maxOut: uint64; litT
       let dist = distFromCode(br, distCode)
       copyMatch(outBuf, dist, length, maxOut)
 
-proc inflateConsumed*(input: openArray[byte]; maxOut: uint64 = 0'u64): tuple[output: seq[byte], consumed: int] =
+proc inflateConsumed*(input: openArray[byte]; maxOut: uint64 = 0'u64): tuple[output: seq[byte], consumed: int] {.gcsafe.} =
   ## Decompress a raw DEFLATE stream and report how many input bytes were consumed.
   ##
   ## `consumed` is the number of bytes the deflate stream occupies (rounded up
@@ -149,7 +149,7 @@ proc inflateConsumed*(input: openArray[byte]; maxOut: uint64 = 0'u64): tuple[out
   let consumed = br.pos - (br.bitCount div 8)
   (outBuf, consumed)
 
-proc inflate*(input: openArray[byte]; maxOut: uint64 = 0'u64): seq[byte] =
+proc inflate*(input: openArray[byte]; maxOut: uint64 = 0'u64): seq[byte] {.gcsafe.} =
   ## Decompress a raw DEFLATE stream.
   inflateConsumed(input, maxOut).output
 
@@ -175,7 +175,7 @@ proc flushPending(st: var InflateState) =
     st.sink(st.pending)
     st.pending.setLen(0)
 
-proc trimWindow(st: var InflateState) =
+proc trimWindow(st: var InflateState) {.gcsafe.} =
   # Keep a generous amount before compacting so the copy is amortized.
   if st.window.len > InflateWindowSize * 8:
     st.window = st.window[st.window.len - InflateWindowSize ..< st.window.len]

@@ -23,10 +23,10 @@ type
     bitBuf*: uint32
     bitCount*: int
 
-proc initBitWriter*(): BitWriter =
+proc initBitWriter*(): BitWriter {.gcsafe.} =
   BitWriter(data: @[], bitBuf: 0'u32, bitCount: 0)
 
-proc writeBits*(bw: var BitWriter; value: uint32; count: int) =
+proc writeBits*(bw: var BitWriter; value: uint32; count: int) {.gcsafe.} =
   ## Write `count` low bits of `value` LSB-first.
   if count <= 0:
     return
@@ -37,7 +37,7 @@ proc writeBits*(bw: var BitWriter; value: uint32; count: int) =
     bw.bitBuf = bw.bitBuf shr 8
     bw.bitCount -= 8
 
-proc reverseBits*(code: uint32; count: int): uint32 =
+proc reverseBits*(code: uint32; count: int): uint32 {.gcsafe.} =
   ## Reverse `count` bits of `code` (bit 0 <-> bit count-1).
   var v = 0'u32
   for i in 0 ..< count:
@@ -45,23 +45,23 @@ proc reverseBits*(code: uint32; count: int): uint32 =
       v = v or (1'u32 shl i)
   v
 
-proc writeBitsReversed*(bw: var BitWriter; code: uint32; count: int) =
+proc writeBitsReversed*(bw: var BitWriter; code: uint32; count: int) {.gcsafe.} =
   ## Write a canonical Huffman code given as RFC bit-string integer.
   ## The stream must carry the bit string in left-to-right order, which means
   ## the reversed integer is emitted LSB-first.
   bw.writeBits(reverseBits(code, count), count)
 
-proc alignToByte*(bw: var BitWriter) =
+proc alignToByte*(bw: var BitWriter) {.gcsafe.} =
   if bw.bitCount > 0:
     bw.data.add(byte(bw.bitBuf and 0xff'u32))
     bw.bitBuf = 0
     bw.bitCount = 0
 
-proc finish*(bw: var BitWriter): seq[byte] =
+proc finish*(bw: var BitWriter): seq[byte] {.gcsafe.} =
   bw.alignToByte()
   bw.data
 
-proc resetBitWriter*(bw: var BitWriter) =
+proc resetBitWriter*(bw: var BitWriter) {.gcsafe.} =
   ## Drop already-emitted bytes, keeping any partial byte in the bit buffer.
   bw.data.setLen(0)
 
@@ -74,7 +74,7 @@ type
     code*: uint32
     len*: int
 
-proc fixedLitCode*(sym: int): HuffCode =
+proc fixedLitCode*(sym: int): HuffCode {.gcsafe.} =
   ## Return canonical Huffman code for literal/length symbol.
   if sym >= 0 and sym <= 143:
     HuffCode(code: uint32(0x30 + sym), len: 8)
@@ -87,12 +87,12 @@ proc fixedLitCode*(sym: int): HuffCode =
   else:
     raise packitCodec("Invalid literal/length symbol: " & $sym)
 
-proc fixedDistCode*(sym: int): HuffCode =
+proc fixedDistCode*(sym: int): HuffCode {.gcsafe.} =
   if sym < 0 or sym > 31:
     raise packitCodec("Invalid distance symbol: " & $sym)
   HuffCode(code: uint32(sym), len: 5)
 
-proc findLengthCode*(length: int): (int, int, int) =
+proc findLengthCode*(length: int): (int, int, int) {.gcsafe.} =
   ## Return (code, extraBits, extraValue) for a match length.
   if length < 3 or length > 258:
     raise packitCodec("Invalid match length: " & $length)
@@ -106,7 +106,7 @@ proc findLengthCode*(length: int): (int, int, int) =
       return (code, e.extraBits, extraVal)
   raise packitCodec("Could not encode length: " & $length)
 
-proc findDistCode*(dist: int): (int, int, int) =
+proc findDistCode*(dist: int): (int, int, int) {.gcsafe.} =
   ## Return (code, extraBits, extraValue) for a distance.
   if dist < 1 or dist > 32768:
     raise packitCodec("Invalid match distance: " & $dist)
@@ -118,15 +118,15 @@ proc findDistCode*(dist: int): (int, int, int) =
       return (code, e.extraBits, extraVal)
   raise packitCodec("Could not encode distance: " & $dist)
 
-proc emitLiteral*(bw: var BitWriter; b: byte) =
+proc emitLiteral*(bw: var BitWriter; b: byte) {.gcsafe.} =
   let hc = fixedLitCode(int(b))
   bw.writeBitsReversed(hc.code, hc.len)
 
-proc emitEndOfBlock*(bw: var BitWriter) =
+proc emitEndOfBlock*(bw: var BitWriter) {.gcsafe.} =
   let hc = fixedLitCode(256)
   bw.writeBitsReversed(hc.code, hc.len)
 
-proc emitLengthDistance*(bw: var BitWriter; length, dist: int) =
+proc emitLengthDistance*(bw: var BitWriter; length, dist: int) {.gcsafe.} =
   let (lcode, lExtraBits, lExtraVal) = findLengthCode(length)
   let lhc = fixedLitCode(lcode)
   bw.writeBitsReversed(lhc.code, lhc.len)
@@ -148,14 +148,14 @@ const
   MaxMatch* = 258
   HashSize* = 1 shl 15 # 32768
 
-proc hash3*(data: openArray[byte]; pos: int): int {.inline.} =
+proc hash3*(data: openArray[byte]; pos: int): int {.inline, gcsafe.} =
   if pos + 2 >= data.len:
     return 0
   let v = (uint32(data[pos]) shl 16) xor (uint32(data[pos + 1]) shl 8) xor uint32(data[pos + 2])
   # Use high bits of the Knuth multiplicative hash for better 3-byte mixing.
   int(((v * 2654435761'u32) shr 17) and uint32(HashSize - 1))
 
-proc maxChainForLevel(level: int): int =
+proc maxChainForLevel(level: int): int {.gcsafe.} =
   case level
   of 1: 4
   of 2: 8
@@ -167,7 +167,7 @@ proc maxChainForLevel(level: int): int =
   of 8: 1024
   else: 4096
 
-proc deflateStored*(input: openArray[byte]): seq[byte] =
+proc deflateStored*(input: openArray[byte]): seq[byte] {.gcsafe.} =
   ## Emit stored (BTYPE=00) deflate blocks.
   var bw = initBitWriter()
   var pos = 0
@@ -196,7 +196,7 @@ proc deflateStored*(input: openArray[byte]): seq[byte] =
     pos += chunk
   bw.finish()
 
-proc deflateFixed*(input: openArray[byte]; level: int): seq[byte] =
+proc deflateFixed*(input: openArray[byte]; level: int): seq[byte] {.gcsafe.} =
   ## Compress using fixed Huffman (BTYPE=01) with greedy LZ77.
   var bw = initBitWriter()
   # Single final fixed block for simplicity.
@@ -280,7 +280,7 @@ proc deflateFixed*(input: openArray[byte]; level: int): seq[byte] =
   emitEndOfBlock(bw)
   bw.finish()
 
-proc deflateCompress*(input: openArray[byte]; level: int = 6): seq[byte] =
+proc deflateCompress*(input: openArray[byte]; level: int = 6): seq[byte] {.gcsafe.} =
   ## Compress bytes into a raw deflate stream.
   let lvl = if level < 0: 0 elif level > 9: 9 else: level
   if lvl == 0:
@@ -311,7 +311,7 @@ type
     started: bool ## header of the first block already written
     finished: bool
 
-proc initDeflateCompressor*(level: int = 6): DeflateCompressor =
+proc initDeflateCompressor*(level: int = 6): DeflateCompressor {.gcsafe.} =
   ## Create an incremental compressor for `level` in 1..9. Level 0
   ## (stored) raises on use; prefer `deflateCompress` for one-shot data.
   let lvl = if level < 0: 0 elif level > 9: 9 else: level
@@ -329,22 +329,22 @@ proc initDeflateCompressor*(level: int = 6): DeflateCompressor =
   result.started = false
   result.finished = false
 
-proc windowByte(c: DeflateCompressor; absPos: uint64): byte =
+proc windowByte(c: DeflateCompressor; absPos: uint64): byte {.gcsafe.} =
   c.window[int(absPos and uint64(MaxWindow - 1))]
 
-proc hashAt(c: DeflateCompressor; absPos: uint64): int =
+proc hashAt(c: DeflateCompressor; absPos: uint64): int {.gcsafe.} =
   let b0 = uint32(c.windowByte(absPos))
   let b1 = uint32(c.windowByte(absPos + 1'u64))
   let b2 = uint32(c.windowByte(absPos + 2'u64))
   let v = (b0 shl 16) xor (b1 shl 8) xor b2
   int(((v * 2654435761'u32) shr 17) and uint32(HashSize - 1))
 
-proc insertPos(c: var DeflateCompressor; absPos: uint64) =
+proc insertPos(c: var DeflateCompressor; absPos: uint64) {.gcsafe.} =
   let h = c.hashAt(absPos)
   c.prev[int(absPos and uint64(MaxWindow - 1))] = c.head[h]
   c.head[h] = int(absPos)
 
-proc compressBlock(c: var DeflateCompressor; data: openArray[byte]; isFinal: bool) =
+proc compressBlock(c: var DeflateCompressor; data: openArray[byte]; isFinal: bool) {.gcsafe.} =
   ## Compress `data` as one fixed-Huffman block into `c.bw.data`.
   c.bw.writeBits(if isFinal: 1'u32 else: 0'u32, 1) # BFINAL
   c.bw.writeBits(1'u32, 2) # BTYPE=01 fixed
@@ -398,7 +398,7 @@ proc compressBlock(c: var DeflateCompressor; data: openArray[byte]; isFinal: boo
   # at the very end of the stream (in `finish`).
   c.totalIn = endPos
 
-proc compress*(c: var DeflateCompressor; data: openArray[byte]): seq[byte] =
+proc compress*(c: var DeflateCompressor; data: openArray[byte]): seq[byte] {.gcsafe.} =
   ## Compress one chunk, emitting a non-final fixed block. Returns the
   ## whole bytes completed by this chunk; a trailing partial byte stays
   ## in the bit buffer for the next block (blocks are bit-packed).
@@ -414,7 +414,7 @@ proc compress*(c: var DeflateCompressor; data: openArray[byte]): seq[byte] =
   result = c.bw.data[0 ..< emitLen]
   c.bw.resetBitWriter()
 
-proc finish*(c: var DeflateCompressor): seq[byte] =
+proc finish*(c: var DeflateCompressor): seq[byte] {.gcsafe.} =
   ## Emit the final (empty) fixed block and return the trailing bytes.
   if c.finished:
     raise packitCodec("DeflateCompressor is already finished")
