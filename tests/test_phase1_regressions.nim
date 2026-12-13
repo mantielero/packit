@@ -1,6 +1,7 @@
 import std/unittest
 import std/os
 import std/sequtils
+import std/streams
 import packit
 
 proc bytes(s: string): seq[byte] =
@@ -188,4 +189,29 @@ suite "phase 1 regressions":
     check z.entryCount() == 65540
     check asString(z.readEntryData("e0.txt")) == "x"
     check asString(z.readEntryData("e65539.txt")) == "x"
+    z.close()
+
+  test "addEntryFromStream store roundtrips without buffering whole payload in API":
+    let srcPath = getTempDir() / "packit_stream_src.bin"
+    let zipPath = getTempDir() / "packit_stream.zip"
+    defer:
+      if fileExists(srcPath): removeFile(srcPath)
+      if fileExists(zipPath): removeFile(zipPath)
+    var payload: seq[byte] = @[]
+    for i in 0 ..< 20000:
+      payload.add(byte(i mod 251))
+    writeFile(srcPath, cast[string](payload))
+
+    var w = newZipFileWriter(zipPath, ZipWriteOptions(compression: ccStore))
+    let ss = newFileStream(srcPath, fmRead)
+    check not ss.isNil
+    w.addEntryFromStream("big.bin", ss, uint64(payload.len), compression = ccStore)
+    ss.close()
+    w.close()
+
+    var z = openZipFile(zipPath)
+    let outp = z.readEntryData("big.bin")
+    check outp.len == payload.len
+    check outp[0] == payload[0]
+    check outp[^1] == payload[^1]
     z.close()
