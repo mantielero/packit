@@ -28,13 +28,11 @@ proc readEntryData*(z: ZipArchive; index: int): seq[byte] =
     if compSize <= 0:
       decryptEntryPayload(z, rec, [], checkByte)
     else:
-      case z.sourceKind
-      of zskBytes:
-        let ioff = int(off)
-        decryptEntryPayload(z, rec, z.data.toOpenArray(ioff, ioff + compSize - 1), checkByte)
-      of zskFile:
-        let payload = z.readArchiveRange(off, compSize)
-        decryptEntryPayload(z, rec, payload, checkByte)
+      let (owned, borrowedPtr, borrowedLen) = z.archivePayloadView(off, compSize)
+      if borrowedPtr != nil:
+        decryptEntryPayload(z, rec, cast[ptr UncheckedArray[byte]](borrowedPtr).toOpenArray(0, borrowedLen - 1), checkByte)
+      else:
+        decryptEntryPayload(z, rec, owned, checkByte)
   let outData = decompressEntryPayload(z, rec, plainPayload)
 
   if z.opts.verifyCrc and rec.methodId != ZipMethodAes:
@@ -81,15 +79,14 @@ proc readEntryTo*(z: ZipArchive; index: int; dest: Stream): uint64 =
     # Decrypt the whole compressed payload first (bounded by the
     # entry's compressed size), then decompress from memory. The
     # stored fast-path below only applies to plaintext entries.
-    let cipher =
-      if compSize <= 0: @[]
+    let (ownedCipher, borrowedPtr, borrowedLen) =
+      if compSize <= 0: (@[], nil, 0) else: z.archivePayloadView(off, compSize)
+    let plain =
+      if borrowedPtr != nil:
+        decryptEntryPayload(z, rec,
+          cast[ptr UncheckedArray[byte]](borrowedPtr).toOpenArray(0, borrowedLen - 1), checkByte)
       else:
-        case z.sourceKind
-        of zskBytes:
-          z.data.toOpenArray(int(off), int(off) + compSize - 1).toSeq()
-        of zskFile:
-          z.readArchiveRange(off, compSize)
-    let plain = decryptEntryPayload(z, rec, cipher, checkByte)
+        decryptEntryPayload(z, rec, ownedCipher, checkByte)
     let codec = makeCodec(effectiveCodec(rec))
     let opts = codecOptionsForEntry(z, rec)
     var crcState = crc32Init()
@@ -123,13 +120,12 @@ proc readEntryTo*(z: ZipArchive; index: int; dest: Stream): uint64 =
     if compSize <= 0:
       total = codec.decompressToSink([], sink, opts)
     else:
-      case z.sourceKind
-      of zskBytes:
-        let ioff = int(off)
-        total = codec.decompressToSink(z.data.toOpenArray(ioff, ioff + compSize - 1), sink, opts)
-      of zskFile:
-        let payload = z.readArchiveRange(off, compSize)
-        total = codec.decompressToSink(payload, sink, opts)
+      let (ownedPayload, borrowedPtr, borrowedLen) = z.archivePayloadView(off, compSize)
+      if borrowedPtr != nil:
+        total = codec.decompressToSink(
+          cast[ptr UncheckedArray[byte]](borrowedPtr).toOpenArray(0, borrowedLen - 1), sink, opts)
+      else:
+        total = codec.decompressToSink(ownedPayload, sink, opts)
     if z.opts.maxEntryDecompressed > 0'u64 and total > z.opts.maxEntryDecompressed:
       raise packitLimit("Decompressed size exceeds per-entry limit for entry: " & rec.info.name)
     if z.opts.verifyCrc and rec.methodId != ZipMethodAes and crc32Finish(crcState) != rec.info.crc32:

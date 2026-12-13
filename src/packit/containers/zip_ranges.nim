@@ -7,6 +7,7 @@ import std/os
 import std/streams
 import std/strutils
 import std/tables
+import std/memfiles
 import ../types
 import ../errors
 import ../io
@@ -64,6 +65,49 @@ proc archiveSize*(z: ZipArchive): int64 =
   of zskBytes: z.data.len.int64
   of zskFile: z.sourceSize
 
+proc readArchiveRange*(z: ZipArchive; offset: int64; nbytes: int): seq[byte]
+
+proc archiveRangePtr*(z: ZipArchive; offset: int64; nbytes: int): tuple[ptrArg: ptr byte, len: int, owned: bool] =
+  ## Zero-copy view of `[offset, offset+nbytes)` when the archive is
+  ## memory-backed or mmap-backed.
+  ##
+  ## Returns `(ptr, len, true)` for a borrowed view the caller must
+  ## not free (valid while `z` lives), or `(nil, 0, false)` when no
+  ## contiguous mapping exists (plain file handle without mmap) —
+  ## callers then fall back to `readArchiveRange` (one copy).
+  if nbytes < 0:
+    raise packitFormat("Invalid read range length")
+  if nbytes == 0:
+    return (nil, 0, true)
+  case z.sourceKind
+  of zskBytes:
+    let off = int(offset)
+    if off < 0 or off + nbytes > z.data.len:
+      raise packitFormat("Archive read range out of bounds")
+    (cast[ptr byte](unsafeAddr z.data[off]), nbytes, true)
+  of zskFile:
+    if offset < 0 or offset + nbytes.int64 > z.sourceSize:
+      raise packitFormat("Archive read range out of bounds")
+    if z.sourceMapped:
+      (cast[ptr byte](cast[uint](z.sourceMap.mem) + uint(offset)), nbytes, true)
+    else:
+      (nil, 0, false)
+
+proc archivePayloadView*(z: ZipArchive; offset: int64; nbytes: int): tuple[data: seq[byte], borrowed: ptr byte, borrowedLen: int] =
+  ## Payload bytes for `[offset, offset+nbytes)`.
+  ##
+  ## When a zero-copy view exists, returns `(empty, ptr, len)` with
+  ## `borrowed != nil`: the caller must consume synchronously while
+  ## `z` lives and must not free it. Otherwise returns
+  ## `(copy, nil, 0)` owning the bytes.
+  let (ptrArg, n, borrowed) = z.archiveRangePtr(offset, nbytes)
+  if borrowed and n > 0:
+    (@[], ptrArg, n)
+  elif borrowed:
+    (@[], nil, 0)
+  else:
+    (z.readArchiveRange(offset, nbytes), nil, 0)
+
 proc readArchiveRange*(z: ZipArchive; offset: int64; nbytes: int): seq[byte] =
   if nbytes < 0:
     raise packitFormat("Invalid read range length")
@@ -93,6 +137,9 @@ proc readArchiveRange*(z: ZipArchive; offset: int64; nbytes: int): seq[byte] =
 
 proc close*(z: var ZipArchive) =
   ## Close backing file handle if this archive was opened from disk.
+  if z.sourceMapped:
+    z.sourceMap.close()
+    z.sourceMapped = false
   if z.sourceHandle != nil:
     z.sourceHandle.close()
     z.sourceHandle = nil
@@ -390,7 +437,7 @@ proc openZipFileFast(path: string; opts: ZipReadOptions): ZipArchive =
     inc count
 
   own = false
-  ZipArchive(
+  var arc = ZipArchive(
     sourceKind: zskFile,
     data: @[],
     sourcePath: path,
@@ -403,6 +450,18 @@ proc openZipFileFast(path: string; opts: ZipReadOptions): ZipArchive =
     cdOffset: cdOffset,
     cdSize: cdSize
   )
+  # Zero-copy payload access via mmap when available; any failure
+  # (empty file, unsupported platform) keeps the stream-handle path.
+  if fileSize > 0:
+    try:
+      var mf = memfiles.open(path, fmRead)
+      discard mf.mapMem(fmRead, int(fileSize), 0)
+      if not mf.mem.isNil:
+        arc.sourceMap = mf
+        arc.sourceMapped = true
+    except CatchableError:
+      discard
+  arc
 
 proc openZipFile*(path: string; opts: ZipReadOptions = defaultZipReadOptions()): ZipArchive =
   ## Read and parse a ZIP archive from disk.

@@ -306,7 +306,8 @@ when compileOption("threads"):
           continue
         var cipher: seq[byte] = @[]
         if wk.compSize > 0:
-          if ctx.sourceKind == cint(ord(zskBytes)):
+          if ctx.dataPtr != nil:
+            # Bytes archive or mmap-backed file: shared read-only view.
             cipher.setLen(int(wk.compSize))
             copyMem(addr cipher[0], cast[pointer](cast[uint](ctx.dataPtr) + uint(wk.off)), int(wk.compSize))
           else:
@@ -425,6 +426,10 @@ proc readAllEntriesParallel*(z: ZipArchive): seq[seq[byte]] =
         # Share caller buffer read-only: no copy. Caller must keep
         # `z` alive for the call duration (it does: by-value param).
         ctx.dataPtr = unsafeAddr z.data[0]
+      elif z.sourceMapped:
+        # mmap-backed file: share the mapping read-only, no copies.
+        ctx.dataPtr = cast[ptr byte](z.sourceMap.mem)
+        ctx.dataLen = csize_t(z.sourceSize)
       ctx.nextIdx.store(0)
       var threads: seq[Thread[ptr ReadCtx]] = newSeq[Thread[ptr ReadCtx]](workers)
       for t in 0 ..< workers:

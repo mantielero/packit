@@ -2,7 +2,7 @@
 ##
 ## Internal module used by the ZIP container implementation.
 
-import std/[streams, times, tables, math]
+import std/[streams, times, tables, math, memfiles]
 import ../types
 import ../errors
 import ../names
@@ -57,6 +57,8 @@ type
     sourcePath*: string     # used for zskFile
     sourceSize*: int64
     sourceHandle*: Stream   # optional open handle for zskFile
+    sourceMap*: MemFile     # read-only mmap of sourcePath when available
+    sourceMapped*: bool     # true when sourceMap is live (zero-copy slices)
     entries*: seq[ZipEntryRecord]
     nameIndex*: Table[string, int]
     comment*: string
