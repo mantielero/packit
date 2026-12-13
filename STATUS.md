@@ -12,7 +12,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 | 0. Foundation (packaging, CI, reproducible benchmarks) | Done |
 | 1. Correctness + cheap performance | Mostly done (see leftovers) |
 | 2. Architecture, streaming, ZIP64 | In progress |
-| 3. Compatibility (metadata, gzip/tar, encryption, zstd) | In progress |
+| 3. Compatibility (metadata, gzip/tar, encryption, zstd) | Mostly done |
 | 4. Parallelism / optional C backends | Not started |
 
 ## Phase 0 - foundation
@@ -90,7 +90,8 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 - [x] True in-place ZIP append (`openZipAppendWriter`, `appendInPlace`):
       splices at the central-directory offset without rewriting existing
       local entries; refuses non-clean layouts (junk before the CD)
-- [ ] encryption (ZipCrypto/AES) via vetted crypto libraries
+- [x] encryption: ZipCrypto (pure Nim, default) + WinZip AES
+      (optional `-d:packitAes` + system libcrypto; method 99)
 - [x] zstd codec (optional, `-d:packitZstd` + system libzstd; ZIP method 93)
 
 ## Known limitations
@@ -117,8 +118,11 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
   assembled in memory and gzipped on `close`.
 - Unix permissions are restored only when `preservePermissions` is enabled; only
   the 0o777 bits are applied and setuid/setgid/sticky bits are never restored.
-- No encryption support yet. zstd requires `-d:packitZstd` and system
-  libzstd at build time; without the flag `ccZstd` raises unsupported.
+- zstd requires `-d:packitZstd` + system libzstd; WinZip AES requires
+  `-d:packitAes` + system libcrypto. Without those flags the features
+  raise unsupported. ZipCrypto is pure Nim but weak (interop only).
+  Encrypted streaming/raw-copy paths buffer the payload (no
+  incremental cipher streaming yet).
 - ZIP names/comments without the UTF-8 flag are decoded as CP437 per the
   specification. Archives that store UTF-8 names but leave the flag unset will
   expose mojibake names.
@@ -141,6 +145,8 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
   (reject/skip/create), escaping-target rejection, symlink writers
 - `tests/test_cp437.nim` - CP437 decoder vectors, legacy fixture names,
   UTF-8 passthrough, patched CP437 archive extraction
+- `tests/test_encryption.nim` - ZipCrypto round-trip/wrong-password,
+  WinZip AES round-trip (with `-d:packitAes`)
 
 Run everything with:
 

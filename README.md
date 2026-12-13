@@ -90,12 +90,13 @@ Build a fast, safe, and extensible Nim archive library that:
   (absolute and escaping targets are rejected)
 - opt-in Unix permission restoration (setuid/setgid/sticky bits never restored)
 - decompression limits (per-entry / total / compression ratio guards)
+- ZIP encryption: ZipCrypto (pure Nim) and WinZip AES (optional
+  `-d:packitAes` + libcrypto) via `encryption`/`password` options
 - explicit unsupported-method/format errors for unsupported ZIP features
 - imported ZIP fixture corpus from `zip-rs/zip2` for interoperability/regression testing
 
 ## Not implemented yet
 
-- ZIP encryption (ZipCrypto / AES)
 - full ZIP feature coverage (all extra fields, all timestamp variants, Unix
   owner/group restoration, etc.)
 - note: incremental deflate streaming write applies to the pure-Nim
