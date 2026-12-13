@@ -61,7 +61,8 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
       `finishEntry`, data descriptor)
 - [x] ZIP64 data descriptors in streaming write (64-bit descriptor and
       central-directory extra; not exercised at >4 GiB in CI)
-- [ ] Extraction moved out of `zip_reader.nim` (module size budget)
+- [x] Extraction moved to `zip_extract.nim` (module size budget)
+- [x] `extractAll` streams stored entries chunk by chunk (constant memory)
 
 ## Known limitations
 
@@ -82,6 +83,8 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 - `tests/test_zip2_fixtures.nim` - external/malformed fixtures
 - `tests/test_phase1_regressions.nim` - Phase 1 regressions, ZIP64, streaming
   entry read/write
+- `tests/test_fuzz_smoke.nim` - deterministic mutation/truncation/random-input
+  smoke tests for the parser and inflate path
 
 Run everything with:
 

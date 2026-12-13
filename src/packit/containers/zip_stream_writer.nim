@@ -9,7 +9,6 @@
 ## `finishEntry` because the pure-Nim deflate codec is not incremental yet.
 
 import std/streams
-import std/strutils
 import ../types
 import ../errors
 import ../io

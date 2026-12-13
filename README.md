@@ -32,6 +32,7 @@ Build a fast, safe, and extensible Nim archive library that:
   - list entries
   - read/extract entries
   - extract all entries to disk
+  - `extractAll` copies stored entries in chunks (constant memory)
   - stream a single entry to a destination stream (`readEntryTo`) or file
     (`extractEntryTo`)
   - stream an entry from a source stream when writing (`addEntryFromStream`)
@@ -164,6 +165,11 @@ src/
     ├── io.nim
     ├── codecs/
     ├── containers/
+    │   ├── zip_format.nim
+    │   ├── zip_reader.nim
+    │   ├── zip_extract.nim
+    │   ├── zip_writer.nim
+    │   └── zip_stream_writer.nim
     └── backends/
 tests/
 ├── data/                    # fixtures (organized by container/source)
