@@ -305,6 +305,37 @@ suite "phase 1 regressions":
     check asString(z.readEntryData("streamed-deflate.bin")) == asString(payload)
     z.close()
 
+  test "incremental deflate streaming handles tiny chunks and >32KiB payloads":
+    let zipPath = getTempDir() / "packit_stream_deflate_incr.zip"
+    defer:
+      if fileExists(zipPath): removeFile(zipPath)
+
+    # Repetitive payload: matches must be found across chunk boundaries
+    # and after the 32 KiB window wraps.
+    var payload: seq[byte] = @[]
+    for i in 0 ..< 200_000:
+      payload.add(byte((i * 31 + i div 997) and 0xff))
+
+    var w = newZipFileWriter(zipPath)
+    let e = w.startEntry("incr.bin", compression = ccDeflate)
+    var off = 0
+    while off < payload.len:
+      let n = min(37, payload.len - off)
+      e.writeEntry(payload.toOpenArray(off, off + n - 1))
+      inc off, n
+    check e.finishEntry() == uint64(payload.len)
+    check e.compressedSize > 0'u64
+    check e.compressedSize < e.uncompressedSize
+
+    let emptyEntry = w.startEntry("empty.bin", compression = ccDeflate)
+    check emptyEntry.finishEntry() == 0'u64
+    w.close()
+
+    var z = openZipFile(zipPath)
+    check z.readEntryData("incr.bin") == payload
+    check z.readEntryData("empty.bin").len == 0
+    z.close()
+
   test "decompressToSink matches decompress":
     let codec = newDeflateCodec()
     for n in [0, 1, 100, 1000, 70000]:

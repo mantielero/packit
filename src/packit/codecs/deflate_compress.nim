@@ -1,7 +1,11 @@
 ## Pure Nim DEFLATE (RFC 1951) compression.
 ##
 ## LZ77 greedy matching with fixed Huffman codes (BTYPE=01), plus stored
-## blocks for level 0.
+## blocks for level 0. `DeflateCompressor` compresses incrementally:
+## each `compress` call emits one non-final fixed block, and `finish`
+## emits the final block. Only a 32 KiB sliding window plus hash tables
+## are retained between calls, so streaming writers never buffer the
+## whole entry.
 
 import ../types
 import ../errors
@@ -9,19 +13,20 @@ import ./codec_base
 import ./deflate_common
 export deflate_common
 
+# -----------------------------
 # Bit writer (LSB-first)
 # -----------------------------
 
 type
-  BitWriter = object
-    data: seq[byte]
-    bitBuf: uint32
-    bitCount: int
+  BitWriter* = object
+    data*: seq[byte]
+    bitBuf*: uint32
+    bitCount*: int
 
-proc initBitWriter(): BitWriter =
+proc initBitWriter*(): BitWriter =
   BitWriter(data: @[], bitBuf: 0'u32, bitCount: 0)
 
-proc writeBits(bw: var BitWriter; value: uint32; count: int) =
+proc writeBits*(bw: var BitWriter; value: uint32; count: int) =
   ## Write `count` low bits of `value` LSB-first.
   if count <= 0:
     return
@@ -32,7 +37,7 @@ proc writeBits(bw: var BitWriter; value: uint32; count: int) =
     bw.bitBuf = bw.bitBuf shr 8
     bw.bitCount -= 8
 
-proc reverseBits(code: uint32; count: int): uint32 =
+proc reverseBits*(code: uint32; count: int): uint32 =
   ## Reverse `count` bits of `code` (bit 0 <-> bit count-1).
   var v = 0'u32
   for i in 0 ..< count:
@@ -40,33 +45,36 @@ proc reverseBits(code: uint32; count: int): uint32 =
       v = v or (1'u32 shl i)
   v
 
-proc writeBitsReversed(bw: var BitWriter; code: uint32; count: int) =
+proc writeBitsReversed*(bw: var BitWriter; code: uint32; count: int) =
   ## Write a canonical Huffman code given as RFC bit-string integer.
   ## The stream must carry the bit string in left-to-right order, which means
   ## the reversed integer is emitted LSB-first.
   bw.writeBits(reverseBits(code, count), count)
 
-proc alignToByte(bw: var BitWriter) =
+proc alignToByte*(bw: var BitWriter) =
   if bw.bitCount > 0:
     bw.data.add(byte(bw.bitBuf and 0xff'u32))
     bw.bitBuf = 0
     bw.bitCount = 0
 
-proc finish(bw: var BitWriter): seq[byte] =
+proc finish*(bw: var BitWriter): seq[byte] =
   bw.alignToByte()
   bw.data
 
-# -----------------------------
+proc resetBitWriter*(bw: var BitWriter) =
+  ## Drop already-emitted bytes, keeping any partial byte in the bit buffer.
+  bw.data.setLen(0)
 
+# -----------------------------
 # Fixed Huffman encoding tables
 # -----------------------------
 
 type
-  HuffCode = object
-    code: uint32
-    len: int
+  HuffCode* = object
+    code*: uint32
+    len*: int
 
-proc fixedLitCode(sym: int): HuffCode =
+proc fixedLitCode*(sym: int): HuffCode =
   ## Return canonical Huffman code for literal/length symbol.
   if sym >= 0 and sym <= 143:
     HuffCode(code: uint32(0x30 + sym), len: 8)
@@ -79,12 +87,12 @@ proc fixedLitCode(sym: int): HuffCode =
   else:
     raise packitCodec("Invalid literal/length symbol: " & $sym)
 
-proc fixedDistCode(sym: int): HuffCode =
+proc fixedDistCode*(sym: int): HuffCode =
   if sym < 0 or sym > 31:
     raise packitCodec("Invalid distance symbol: " & $sym)
   HuffCode(code: uint32(sym), len: 5)
 
-proc findLengthCode(length: int): (int, int, int) =
+proc findLengthCode*(length: int): (int, int, int) =
   ## Return (code, extraBits, extraValue) for a match length.
   if length < 3 or length > 258:
     raise packitCodec("Invalid match length: " & $length)
@@ -98,7 +106,7 @@ proc findLengthCode(length: int): (int, int, int) =
       return (code, e.extraBits, extraVal)
   raise packitCodec("Could not encode length: " & $length)
 
-proc findDistCode(dist: int): (int, int, int) =
+proc findDistCode*(dist: int): (int, int, int) =
   ## Return (code, extraBits, extraValue) for a distance.
   if dist < 1 or dist > 32768:
     raise packitCodec("Invalid match distance: " & $dist)
@@ -110,15 +118,15 @@ proc findDistCode(dist: int): (int, int, int) =
       return (code, e.extraBits, extraVal)
   raise packitCodec("Could not encode distance: " & $dist)
 
-proc emitLiteral(bw: var BitWriter; b: byte) =
+proc emitLiteral*(bw: var BitWriter; b: byte) =
   let hc = fixedLitCode(int(b))
   bw.writeBitsReversed(hc.code, hc.len)
 
-proc emitEndOfBlock(bw: var BitWriter) =
+proc emitEndOfBlock*(bw: var BitWriter) =
   let hc = fixedLitCode(256)
   bw.writeBitsReversed(hc.code, hc.len)
 
-proc emitLengthDistance(bw: var BitWriter; length, dist: int) =
+proc emitLengthDistance*(bw: var BitWriter; length, dist: int) =
   let (lcode, lExtraBits, lExtraVal) = findLengthCode(length)
   let lhc = fixedLitCode(lcode)
   bw.writeBitsReversed(lhc.code, lhc.len)
@@ -131,24 +139,35 @@ proc emitLengthDistance(bw: var BitWriter; length, dist: int) =
     bw.writeBits(uint32(dExtraVal), dExtraBits)
 
 # -----------------------------
-
 # LZ77 compressor (greedy, hash chains)
 # -----------------------------
 
 const
-  MaxWindow = 32768
-  MinMatch = 3
-  MaxMatch = 258
-  HashSize = 1 shl 15 # 32768
+  MaxWindow* = 32768
+  MinMatch* = 3
+  MaxMatch* = 258
+  HashSize* = 1 shl 15 # 32768
 
-proc hash3(data: openArray[byte]; pos: int): int {.inline.} =
+proc hash3*(data: openArray[byte]; pos: int): int {.inline.} =
   if pos + 2 >= data.len:
     return 0
   let v = (uint32(data[pos]) shl 16) xor (uint32(data[pos + 1]) shl 8) xor uint32(data[pos + 2])
   # Use high bits of the Knuth multiplicative hash for better 3-byte mixing.
   int(((v * 2654435761'u32) shr 17) and uint32(HashSize - 1))
 
-proc deflateStored(input: openArray[byte]): seq[byte] =
+proc maxChainForLevel(level: int): int =
+  case level
+  of 1: 4
+  of 2: 8
+  of 3: 16
+  of 4: 32
+  of 5: 64
+  of 6: 128
+  of 7: 256
+  of 8: 1024
+  else: 4096
+
+proc deflateStored*(input: openArray[byte]): seq[byte] =
   ## Emit stored (BTYPE=00) deflate blocks.
   var bw = initBitWriter()
   var pos = 0
@@ -177,7 +196,7 @@ proc deflateStored(input: openArray[byte]): seq[byte] =
     pos += chunk
   bw.finish()
 
-proc deflateFixed(input: openArray[byte]; level: int): seq[byte] =
+proc deflateFixed*(input: openArray[byte]; level: int): seq[byte] =
   ## Compress using fixed Huffman (BTYPE=01) with greedy LZ77.
   var bw = initBitWriter()
   # Single final fixed block for simplicity.
@@ -188,16 +207,7 @@ proc deflateFixed(input: openArray[byte]; level: int): seq[byte] =
     emitEndOfBlock(bw)
     return bw.finish()
 
-  let maxChain = case level
-    of 1: 4
-    of 2: 8
-    of 3: 16
-    of 4: 32
-    of 5: 64
-    of 6: 128
-    of 7: 256
-    of 8: 1024
-    else: 4096
+  let maxChain = maxChainForLevel(level)
 
   # Hash table: head[hash] = latest pos, prev[pos & windowMask] = previous
   var head = newSeq[int](HashSize)
@@ -278,3 +288,151 @@ proc deflateCompress*(input: openArray[byte]; level: int = 6): seq[byte] =
   deflateFixed(input, lvl)
 
 # -----------------------------
+# Incremental compressor
+# -----------------------------
+#
+# Emits one fixed-Huffman block per `compress` call (BFINAL=0) and a
+# final block in `finish`. Matches may reference the previous 32 KiB of
+# uncompressed input, retained in a circular window. Hash chains store
+# absolute positions; bytes are addressed through the circular window,
+# so memory stays bounded regardless of the total input size.
+
+type
+  DeflateCompressor* = object
+    ## Incremental deflate compressor state. Keep in a `var` and pass by
+    ## `var` to `compress`/`finish`.
+    level: int
+    maxChain: int
+    bw: BitWriter
+    window: seq[byte] ## circular buffer holding the last MaxWindow input bytes
+    head: seq[int] ## hash -> latest absolute position (-1 if none)
+    prev: seq[int] ## absolute position -> previous absolute position
+    totalIn: uint64 ## absolute position of the next input byte
+    started: bool ## header of the first block already written
+    finished: bool
+
+proc initDeflateCompressor*(level: int = 6): DeflateCompressor =
+  ## Create an incremental compressor for `level` in 1..9. Level 0
+  ## (stored) raises on use; prefer `deflateCompress` for one-shot data.
+  let lvl = if level < 0: 0 elif level > 9: 9 else: level
+  result.level = lvl
+  result.maxChain = maxChainForLevel(lvl)
+  result.bw = initBitWriter()
+  result.window = newSeq[byte](MaxWindow)
+  result.head = newSeq[int](HashSize)
+  result.prev = newSeq[int](MaxWindow)
+  for i in 0 ..< result.head.len:
+    result.head[i] = -1
+  for i in 0 ..< result.prev.len:
+    result.prev[i] = -1
+  result.totalIn = 0'u64
+  result.started = false
+  result.finished = false
+
+proc windowByte(c: DeflateCompressor; absPos: uint64): byte =
+  c.window[int(absPos and uint64(MaxWindow - 1))]
+
+proc hashAt(c: DeflateCompressor; absPos: uint64): int =
+  let b0 = uint32(c.windowByte(absPos))
+  let b1 = uint32(c.windowByte(absPos + 1'u64))
+  let b2 = uint32(c.windowByte(absPos + 2'u64))
+  let v = (b0 shl 16) xor (b1 shl 8) xor b2
+  int(((v * 2654435761'u32) shr 17) and uint32(HashSize - 1))
+
+proc insertPos(c: var DeflateCompressor; absPos: uint64) =
+  let h = c.hashAt(absPos)
+  c.prev[int(absPos and uint64(MaxWindow - 1))] = c.head[h]
+  c.head[h] = int(absPos)
+
+proc compressBlock(c: var DeflateCompressor; data: openArray[byte]; isFinal: bool) =
+  ## Compress `data` as one fixed-Huffman block into `c.bw.data`.
+  c.bw.writeBits(if isFinal: 1'u32 else: 0'u32, 1) # BFINAL
+  c.bw.writeBits(1'u32, 2) # BTYPE=01 fixed
+  c.started = true
+
+  # Stage the chunk into the circular window first so matches can
+  # reference both earlier chunks and this chunk's own prefix.
+  let base = c.totalIn
+  for i in 0 ..< data.len:
+    c.window[int((base + uint64(i)) and uint64(MaxWindow - 1))] = data[i]
+
+  var pos = base
+  let endPos = base + uint64(data.len)
+  while pos < endPos:
+    var bestLen = 0
+    var bestDist = 0
+    if pos + uint64(MinMatch) <= endPos:
+      let h = c.hashAt(pos)
+      var candidate = c.head[h]
+      c.prev[int(pos and uint64(MaxWindow - 1))] = candidate
+      c.head[h] = int(pos)
+
+      var tries = 0
+      let maxM = int(min(uint64(MaxMatch), endPos - pos))
+      while candidate >= 0 and (pos - uint64(candidate)) <= uint64(MaxWindow) and tries < c.maxChain:
+        let dist = int(pos - uint64(candidate))
+        var m = 0
+        while m < maxM and c.windowByte(uint64(candidate) + uint64(m)) == c.windowByte(pos + uint64(m)):
+          inc m
+        if m > bestLen:
+          bestLen = m
+          bestDist = dist
+          if bestLen == MaxMatch:
+            break
+        candidate = c.prev[int(uint64(candidate) and uint64(MaxWindow - 1))]
+        inc tries
+
+    if bestLen >= MinMatch and bestDist > 0:
+      emitLengthDistance(c.bw, bestLen, bestDist)
+      var i = 1
+      while i < bestLen and pos + uint64(i) + uint64(MinMatch) <= endPos:
+        c.insertPos(pos + uint64(i))
+        inc i
+      pos += uint64(bestLen)
+    else:
+      emitLiteral(c.bw, c.windowByte(pos))
+      inc pos
+
+  emitEndOfBlock(c.bw)
+  # Blocks are packed bit-sequentially: never align between blocks, only
+  # at the very end of the stream (in `finish`).
+  c.totalIn = endPos
+
+proc compress*(c: var DeflateCompressor; data: openArray[byte]): seq[byte] =
+  ## Compress one chunk, emitting a non-final fixed block. Returns the
+  ## whole bytes completed by this chunk; a trailing partial byte stays
+  ## in the bit buffer for the next block (blocks are bit-packed).
+  if c.finished:
+    raise packitCodec("DeflateCompressor is already finished")
+  if data.len == 0:
+    return @[]
+  if c.level == 0:
+    raise packitCodec("Level 0 (stored) compression is not incremental; use deflateCompress")
+  c.compressBlock(data, isFinal = false)
+  # Emit all complete bytes; keep the partial byte (bitCount < 8) buffered.
+  let emitLen = c.bw.data.len
+  result = c.bw.data[0 ..< emitLen]
+  c.bw.resetBitWriter()
+
+proc finish*(c: var DeflateCompressor): seq[byte] =
+  ## Emit the final (empty) fixed block and return the trailing bytes.
+  if c.finished:
+    raise packitCodec("DeflateCompressor is already finished")
+  c.finished = true
+  if c.level == 0:
+    raise packitCodec("Level 0 (stored) compression is not incremental; use deflateCompress")
+  if not c.started:
+    # No data was ever written: emit a single final empty block.
+    c.bw.writeBits(1'u32, 1) # BFINAL
+    c.bw.writeBits(1'u32, 2) # BTYPE=01 fixed
+    c.started = true
+    emitEndOfBlock(c.bw)
+    result = c.bw.finish()
+  else:
+    let before = c.bw.data.len
+    c.bw.writeBits(1'u32, 1) # BFINAL
+    c.bw.writeBits(1'u32, 2) # BTYPE=01 fixed
+    emitEndOfBlock(c.bw)
+    c.bw.alignToByte()
+    result = c.bw.data[before ..< c.bw.data.len]
+  c.bw.resetBitWriter()

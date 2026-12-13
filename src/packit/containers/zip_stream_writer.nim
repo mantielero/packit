@@ -5,14 +5,18 @@
 ## are written in a data descriptor after the payload and in the central
 ## directory.
 ##
-## Store entries are truly streamed. Deflate entries are buffered until
-## `finishEntry` because the pure-Nim deflate codec is not incremental yet.
+## Store entries are copied through. Deflate entries produced by the
+## pure-Nim backend (level > 0) are compressed incrementally with
+## bounded memory (32 KiB window). Other deflate backends, which do not
+## expose an incremental API yet, fall back to buffering until
+## `finishEntry`.
 
 import std/streams
 import ../types
 import ../errors
 import ../io
 import ../codecs/codec_base
+import ../codecs/deflate as deflate_codec
 import ./zip_format
 import ./zip_writer
 
@@ -34,7 +38,13 @@ type
     codec: Codec
     cOpts: CodecOptions
     buffer: seq[byte]
+    deflater: deflate_codec.DeflateCompressor
+    streamingDeflate: bool
     finished: bool
+
+proc streamingDeflateActive(e: ZipEntryWriter): bool {.inline.} =
+  ## True when this entry streams through the incremental compressor.
+  e.streamingDeflate
 
 proc writeDataDescriptor(s: Stream; crc: uint32; comp, uncomp: uint64) =
   let zip64 = comp >= uint64(Zip64Sentinel32) or uncomp >= uint64(Zip64Sentinel32)
@@ -79,8 +89,16 @@ proc startEntry*(w: ZipWriter; name: string;
   var cOpts = defaultCodecOptions()
   cOpts.level = level
 
+  let codec = makeCodec(compression)
+  # The pure-Nim deflate backend compresses incrementally; other
+  # backends (e.g. zippy) and level 0 keep the buffered path.
+  let useStreaming =
+    compression == ccDeflate and
+    codec of deflate_codec.DeflateCodec and
+    clampDeflateLevel(level) > 0
+
   w.inEntry = true
-  ZipEntryWriter(
+  result = ZipEntryWriter(
     w: w,
     name: normalized,
     methodId: methodId,
@@ -93,11 +111,15 @@ proc startEntry*(w: ZipWriter; name: string;
     comment: comment,
     modified: modified,
     unixMode: unixMode,
-    codec: makeCodec(compression),
+    codec: codec,
     cOpts: cOpts,
     buffer: @[],
+    streamingDeflate: useStreaming,
     finished: false
   )
+  if useStreaming:
+    result.deflater = deflate_codec.initDeflateCompressor(
+      clampDeflateLevel(level))
 
 proc writeEntry*(e: ZipEntryWriter; data: openArray[byte]) =
   ## Append a chunk of uncompressed data to the streaming entry.
@@ -112,8 +134,13 @@ proc writeEntry*(e: ZipEntryWriter; data: openArray[byte]) =
   if e.methodId == ZipMethodStore:
     e.w.stream.writeAllBytes(data)
     inc e.compressedSize, uint64(data.len)
+  elif e.streamingDeflateActive():
+    let compressed = e.deflater.compress(data)
+    if compressed.len > 0:
+      e.w.stream.writeAllBytes(compressed)
+    inc e.compressedSize, uint64(compressed.len)
   else:
-    # Deflate is not incremental yet; buffer until finishEntry.
+    # Non-incremental deflate backend (or level 0): buffer until finishEntry.
     e.buffer.add(data)
 
 proc writeEntry*(e: ZipEntryWriter; data: string) =
@@ -132,10 +159,16 @@ proc finishEntry*(e: ZipEntryWriter): uint64 =
 
   let crc = crc32Finish(e.crcState)
   if e.methodId != ZipMethodStore:
-    let compressed = e.codec.compress(e.buffer, e.cOpts)
-    if compressed.len > 0:
-      e.w.stream.writeAllBytes(compressed)
-    inc e.compressedSize, uint64(compressed.len)
+    if e.streamingDeflateActive():
+      let tail = e.deflater.finish()
+      if tail.len > 0:
+        e.w.stream.writeAllBytes(tail)
+      inc e.compressedSize, uint64(tail.len)
+    else:
+      let compressed = e.codec.compress(e.buffer, e.cOpts)
+      if compressed.len > 0:
+        e.w.stream.writeAllBytes(compressed)
+      inc e.compressedSize, uint64(compressed.len)
 
   writeDataDescriptor(e.w.stream, crc, e.compressedSize, e.uncompressedSize)
 
@@ -185,7 +218,8 @@ proc addEntryFromStream*(w: ZipWriter; name: string; src: Stream; size: uint64;
   ## Add an entry by reading exactly `size` bytes from `src`.
   ##
   ## Works on non-seekable output streams thanks to the data descriptor.
-  ## Store entries are copied in chunks; deflate input is buffered internally.
+  ## Store entries are copied in chunks; pure-Nim deflate entries are
+  ## compressed incrementally, other deflate backends buffer internally.
   if src.isNil:
     raise packitIO("Source stream is nil")
   let e = w.startEntry(name, compression = compression, level = level,
