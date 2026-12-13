@@ -179,3 +179,40 @@ mediana de 7 repeticiones):
 El coste (~15-20%) se debe al copiado por bloques; a cambio, extraer entradas
 grandes ya no requiere materializar la salida completa en memoria. El input
 comprimido sí se mantiene en memoria (se lee del archivo por rango).
+
+## Backend opcional: libdeflate (`-d:packitLibdeflate`)
+
+Mismo benchmark oficial, comparando el deflate puro Nim (default) contra
+libdeflate del sistema. Medido en esta máquina (`-d:release --mm:orc`,
+mediana de 3):
+
+```bash
+# puro (default)
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_baseline.nim --runs:3
+# libdeflate
+nim c -r -d:release --mm:orc -d:packitLibdeflate --path:src benchmarks/bench_baseline.nim --runs:3
+```
+
+| Caso | Métrica | Puro Nim | libdeflate | Mejora |
+|---|---|---:|---:|---:|
+| text 1MiB deflate | write | 4.39 ms | 2.46 ms | 1.8× |
+| text 1MiB deflate | read/extract | 2.99 ms | 0.97 ms | 3.1× |
+| text 1MiB deflate | archive | 11,866 B | 3,793 B | −68% |
+| zeros 1MiB deflate | archive | 9,263 B | 1,184 B | −87% |
+| random 256KiB×4 deflate | write | 31.48 ms | 10.25 ms | 3.1× |
+| random 256KiB×4 deflate | read/extract | 55.49 ms | 1.02 ms | 54× |
+| mixed 64KiB×20 deflate | write | 22.44 ms | 7.55 ms | 3.0× |
+| mixed 64KiB×20 deflate | read/extract | 37.55 ms | 2.27 ms | 17× |
+
+Notas:
+
+- Precedencia si se combinan flags: libdeflate > zippy > puro Nim
+  (explicitado en `registry.makeCodec`).
+- La descompresión one-shot de libdeflate necesita tamaño: el adapter
+  estima desde el input y crece por duplicado ante
+  `LIBDEFLATE_INSUFFICIENT_SPACE` (=3), recreando el decompressor en
+  cada retry. Nunca asigna el límite `maxDecompressedSize` (1 GiB en
+  ZIP por defecto) como buffer inicial.
+- Artefacto: `benchmarks/baseline_release_orc.csv` sigue siendo el
+  baseline puro por defecto; estos números son comparación local, no
+  un reemplazo del artefacto commiteado.
