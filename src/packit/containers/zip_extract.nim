@@ -6,17 +6,26 @@ import std/os
 import std/streams
 import ../types
 import ../errors
+import ../io
 import ../names
+import ../fsutil
 import ./zip_reader
 export zip_reader
 
 proc extractEntryTo*(z: ZipArchive; name, outPath: string;
                      overwrite: bool = false;
-                     preserveTimestamp: bool = true): uint64 =
+                     preserveTimestamp: bool = true;
+                     preservePermissions: bool = false): uint64 =
   ## Extract a single entry to `outPath` without buffering stored entries.
   ##
   ## The destination directory is created as needed. When `verifyCrc` is on,
   ## the file may be written before a checksum error is reported.
+  ## Symlink entries are not followed: use `extractAll` with `spCreate`.
+  let idx = z.findEntryIndex(name)
+  if idx < 0:
+    raise packitFormat("ZIP entry not found: " & name)
+  if unixModeIsSymlink(z.entries[idx].info.unixMode):
+    raise packitUnsupported("Refusing to extract symlink entry as a file: " & name)
   if not overwrite and fileExists(outPath):
     raise packitIO("Refusing to overwrite existing file: " & outPath)
   let parent = parentDir(outPath)
@@ -38,18 +47,17 @@ proc extractEntryTo*(z: ZipArchive; name, outPath: string;
     raise err
   s.close()
   if preserveTimestamp:
-    let idx = z.findEntryIndex(name)
-    if idx >= 0 and z.entries[idx].info.modified.hasValue:
+    if z.entries[idx].info.modified.hasValue:
       try:
         setLastModificationTime(outPath, z.entries[idx].info.modified.value)
       except CatchableError:
         discard
+  if preservePermissions:
+    applyUnixPermissions(outPath, z.entries[idx].info.unixMode)
 
-proc isZipSymlink(rec: ZipEntryRecord): bool =
-  ## Best-effort symlink detection from Unix external attributes.
-  let mode = (rec.externalAttrs shr 16) and 0xffff'u32
-  # S_IFLNK = 0120000 (octal)
-  (mode and 0o170000'u32) == 0o120000'u32
+proc zipLinkTarget(z: ZipArchive; index: int): string =
+  ## Read a symlink entry's target (stored as the entry payload).
+  toString(z.readEntryData(index))
 
 proc extractAll*(z: ZipArchive; destDir: string; opts: ExtractOptions = defaultExtractOptions()) =
   ## Extract all entries into `destDir`.
@@ -63,13 +71,28 @@ proc extractAll*(z: ZipArchive; destDir: string; opts: ExtractOptions = defaultE
 
     if rec.info.kind == ekDirectory:
       createDir(outPath)
+      if opts.preservePermissions:
+        applyUnixPermissions(outPath, rec.info.unixMode)
       continue
 
-    if isZipSymlink(rec):
+    if unixModeIsSymlink(rec.info.unixMode):
       case opts.symlinkPolicy
       of spReject:
         raise packitUnsupported("Refusing to extract symlink entry: " & name)
       of spSkip:
+        continue
+      of spCreate:
+        let target = zipLinkTarget(z, i)
+        safeSymlinkTarget(destDir, outPath, target)
+        let parent = parentDir(outPath)
+        if parent.len > 0:
+          createDir(parent)
+        if not opts.overwrite and (fileExists(outPath) or symlinkExists(outPath)):
+          raise packitIO("Refusing to overwrite existing path: " & outPath)
+        try:
+          createSymlink(target, outPath)
+        except CatchableError:
+          raise packitUnsupported("Cannot create symlink: " & outPath)
         continue
 
     let parent = parentDir(outPath)
@@ -100,6 +123,9 @@ proc extractAll*(z: ZipArchive; destDir: string; opts: ExtractOptions = defaultE
         setLastModificationTime(outPath, rec.info.modified.value)
       except CatchableError:
         discard
+
+    if opts.preservePermissions:
+      applyUnixPermissions(outPath, rec.info.unixMode)
 
     total += written
     if z.opts.maxTotalDecompressed > 0'u64 and total > z.opts.maxTotalDecompressed:

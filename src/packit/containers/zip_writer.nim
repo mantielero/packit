@@ -64,7 +64,8 @@ proc addEntry*(w: ZipWriter; name: string; data: openArray[byte];
                compression: CodecKind = w.opts.compression;
                level: CompressionLevel = w.opts.level;
                modified: OptionTime = noneTime();
-               comment: string = "") =
+               comment: string = "";
+               unixMode: uint32 = 0'u32) =
   ## Add an entry to the ZIP archive.
   ensureOpen(w)
   let normalized = normalizeZipName(name)
@@ -115,17 +116,29 @@ proc addEntry*(w: ZipWriter; name: string; data: openArray[byte];
       crc32: crc,
       modified: if modified.hasValue: modified else: noneTime(),
       codec: compression,
-      comment: comment
+      comment: comment,
+      unixMode: unixMode
     ),
     methodId: methodId,
     flags: flags,
     versionNeeded: versionNeeded,
     localHeaderOffset: localOffset,
-    externalAttrs: 0'u32,
+    externalAttrs: (unixMode and 0xffff'u32) shl 16,
     extra: centralExtra
   ))
 
-proc addDir*(w: ZipWriter; name: string; modified: OptionTime = noneTime(); comment: string = "") =
+proc addSymlink*(w: ZipWriter; name, target: string;
+                 modified: OptionTime = noneTime();
+                 mode: uint32 = 0o120777'u32) =
+  ## Add a symlink entry whose payload is `target`, storing Unix mode bits.
+  if target.len == 0:
+    raise packitFormat("Symlink target cannot be empty")
+  w.addEntry(name, target.toOpenArrayByte(0, target.len - 1),
+             compression = ccStore, modified = modified,
+             unixMode = mode or 0o120000'u32)
+
+proc addDir*(w: ZipWriter; name: string; modified: OptionTime = noneTime(); comment: string = "";
+             unixMode: uint32 = 0'u32) =
   ## Add a directory entry to the ZIP archive.
   ensureOpen(w)
   var n = name.replace('\\', '/')
@@ -163,13 +176,14 @@ proc addDir*(w: ZipWriter; name: string; modified: OptionTime = noneTime(); comm
       crc32: 0'u32,
       modified: if modified.hasValue: modified else: noneTime(),
       codec: ccStore,
-      comment: comment
+      comment: comment,
+      unixMode: unixMode
     ),
     methodId: methodId,
     flags: flags,
     versionNeeded: versionNeeded,
     localHeaderOffset: localOffset,
-    externalAttrs: 0'u32,
+    externalAttrs: (unixMode and 0xffff'u32) shl 16,
     extra: centralExtra
   ))
 

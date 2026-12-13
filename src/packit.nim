@@ -18,6 +18,7 @@ import ./packit/errors
 import ./packit/types
 import ./packit/io
 import ./packit/names
+import ./packit/fsutil
 import ./packit/codecs/codec_base
 import ./packit/codecs/store
 import ./packit/codecs/deflate
@@ -32,6 +33,7 @@ export errors
 export types
 export io
 export names
+export fsutil
 export codec_base
 export store
 export deflate

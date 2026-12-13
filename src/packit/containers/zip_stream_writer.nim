@@ -30,6 +30,7 @@ type
     compressedSize*: uint64
     comment: string
     modified: OptionTime
+    unixMode: uint32
     codec: Codec
     cOpts: CodecOptions
     buffer: seq[byte]
@@ -52,7 +53,8 @@ proc startEntry*(w: ZipWriter; name: string;
                  compression: CodecKind = w.opts.compression;
                  level: CompressionLevel = w.opts.level;
                  modified: OptionTime = noneTime();
-                 comment: string = ""): ZipEntryWriter =
+                 comment: string = "";
+                 unixMode: uint32 = 0'u32): ZipEntryWriter =
   ## Begin streaming a new file entry. Call `writeEntry`/`write` for each
   ## chunk and `finishEntry` once done.
   ensureOpen(w)
@@ -90,6 +92,7 @@ proc startEntry*(w: ZipWriter; name: string;
     compressedSize: 0'u64,
     comment: comment,
     modified: modified,
+    unixMode: unixMode,
     codec: makeCodec(compression),
     cOpts: cOpts,
     buffer: @[],
@@ -152,13 +155,14 @@ proc finishEntry*(e: ZipEntryWriter): uint64 =
       crc32: crc,
       modified: if e.modified.hasValue: e.modified else: noneTime(),
       codec: codecKindFromMethod(e.methodId),
-      comment: e.comment
+      comment: e.comment,
+      unixMode: e.unixMode
     ),
     methodId: e.methodId,
     flags: e.flags,
     versionNeeded: versionNeeded,
     localHeaderOffset: e.localOffset,
-    externalAttrs: 0'u32,
+    externalAttrs: (e.unixMode and 0xffff'u32) shl 16,
     extra: centralExtra
   ))
 

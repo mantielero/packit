@@ -40,6 +40,8 @@ type
     modified*: OptionTime      ## Optional modification time.
     codec*: CodecKind          ## Codec used for this entry's payload.
     comment*: string           ## Optional entry comment (zip).
+    unixMode*: uint32          ## Unix mode bits (type + permissions), 0 if unknown.
+    linkTarget*: string        ## Symlink/hardlink target when known.
 
   OptionTime* = object
     ## Lightweight optional time to avoid pulling extra deps into the API.
@@ -77,8 +79,10 @@ type
 
   SymlinkPolicy* = enum
     ## Policy for symbolic links during extraction.
-    spReject
-    spSkip
+    spReject   ## Refuse to extract the archive if it contains a symlink.
+    spSkip     ## Silently skip symlink entries.
+    spCreate   ## Recreate relative symlinks (targets escaping the output dir
+               ## are rejected).
 
   ExtractOptions* = object
     ## Options controlling extraction to the filesystem.
@@ -87,6 +91,9 @@ type
     maxPathDepth*: int
     ## Restore the entry's modification time on extracted files.
     preserveTimestamps*: bool
+    ## Restore Unix permission bits (never setuid/setgid/sticky) on files and
+    ## directories. Off by default.
+    preservePermissions*: bool
 
 const
   defaultCompressionLevel* = CompressionLevel(6)
@@ -138,5 +145,6 @@ proc defaultExtractOptions*(): ExtractOptions =
     overwrite: false,
     symlinkPolicy: spReject,
     maxPathDepth: 64,
-    preserveTimestamps: true
+    preserveTimestamps: true,
+    preservePermissions: false
   )

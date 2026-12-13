@@ -105,7 +105,8 @@ proc readCentralDirEntry(cr: var ByteReader): ZipEntryRecord =
       crc32: crc,
       modified: fromDosDateTime(mtime, mdate),
       codec: codecKind,
-      comment: entryComment
+      comment: entryComment,
+      unixMode: (externalAttrs shr 16) and 0xffff'u32
     ),
     methodId: methodId,
     flags: flags,

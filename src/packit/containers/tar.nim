@@ -10,6 +10,7 @@ import ../types
 import ../errors
 import ../io
 import ../names
+import ../fsutil
 import ./gzip
 
 const
@@ -159,6 +160,14 @@ proc parseTarHeader(header: openArray[byte]): TarEntryRecord =
   let size = if kind == ekDirectory: 0'u64 else: parseOctal(header, 124, 12)
   let mtime = parseOctal(header, 136, 12)
   let mode = uint32(parseOctal(header, 100, 8))
+  let linkName = fieldString(header, 157, 100)
+  # The tar mode field normally stores permission bits only; add the Unix
+  # file-type bits used by link detection.
+  var unixMode = mode
+  case typeflag
+  of '2': unixMode = unixMode or 0o120000'u32
+  of '5': unixMode = unixMode or 0o040000'u32
+  else: unixMode = unixMode or 0o100000'u32
   result = TarEntryRecord(
     info: EntryInfo(
       name: name,
@@ -168,12 +177,14 @@ proc parseTarHeader(header: openArray[byte]): TarEntryRecord =
       crc32: 0'u32,
       modified: someTime(fromUnix(int64(mtime))),
       codec: ccStore,
-      comment: ""
+      comment: "",
+      unixMode: unixMode,
+      linkTarget: linkName
     ),
     dataOffset: 0'u64,
     typeflag: typeflag,
     mode: mode,
-    linkName: fieldString(header, 157, 100)
+    linkName: linkName
   )
 
 # -----------------------------
@@ -337,6 +348,8 @@ proc extractAll*(t: TarArchive; destDir: string;
     let outPath = safeOutputPath(destDir, rec.info.name, opts)
     if rec.info.kind == ekDirectory:
       createDir(outPath)
+      if opts.preservePermissions:
+        applyUnixPermissions(outPath, rec.mode)
       continue
     if rec.typeflag == '2' or rec.typeflag == '1':
       case opts.symlinkPolicy
@@ -344,18 +357,40 @@ proc extractAll*(t: TarArchive; destDir: string;
         raise packitUnsupported("Refusing to extract link entry: " & rec.info.name)
       of spSkip:
         continue
+      of spCreate:
+        let parent = parentDir(outPath)
+        if parent.len > 0:
+          createDir(parent)
+        if not opts.overwrite and (fileExists(outPath) or symlinkExists(outPath)):
+          raise packitIO("Refusing to overwrite existing path: " & outPath)
+        try:
+          if rec.typeflag == '2':
+            safeSymlinkTarget(destDir, outPath, rec.linkName)
+            createSymlink(rec.linkName, outPath)
+          else:
+            # Hardlink targets are relative to the archive root.
+            safeSymlinkTarget(destDir, destDir / rec.info.name, rec.linkName)
+            let src = destDir / rec.linkName.replace('\\', '/').replace('/', DirSep)
+            createHardlink(src, outPath)
+        except PackitError:
+          raise
+        except CatchableError:
+          raise packitUnsupported("Cannot create link entry: " & rec.info.name)
+        continue
     let parent = parentDir(outPath)
     if parent.len > 0:
       createDir(parent)
     if not opts.overwrite and fileExists(outPath):
       raise packitIO("Refusing to overwrite existing file: " & outPath)
     let data = readEntryData(t, i)
-    writeFile(outPath, cast[string](data))
+    writeFile(outPath, toString(data))
     if opts.preserveTimestamps and rec.info.modified.hasValue:
       try:
         setLastModificationTime(outPath, rec.info.modified.value)
       except CatchableError:
         discard
+    if opts.preservePermissions:
+      applyUnixPermissions(outPath, rec.mode)
 
 # -----------------------------
 # Writing
@@ -466,6 +501,17 @@ proc addDir*(w: TarWriter; name: string; modified: OptionTime = noneTime();
   let header = buildHeader(normalized, ekDirectory, 0'u64, modified, mode, '5')
   w.stream.writeData(unsafeAddr header[0], TarBlockSize)
 
+proc addSymlink*(w: TarWriter; name, target: string;
+                 modified: OptionTime = noneTime();
+                 mode: uint32 = 0o777'u32) =
+  ## Add a symbolic link entry pointing at `target`.
+  ensureOpen(w)
+  let normalized = normalizeEntryName(name)
+  if target.len == 0:
+    raise packitFormat("Symlink target cannot be empty")
+  let header = buildHeader(normalized, ekFile, 0'u64, modified, mode, '2', target)
+  w.stream.writeData(unsafeAddr header[0], TarBlockSize)
+
 proc addFile*(w: TarWriter; srcPath: string; archiveName: string = "") =
   ## Add a file from disk.
   ensureOpen(w)
@@ -502,7 +548,7 @@ proc close*(w: TarWriter) =
     let compressed =
       if raw.len == 0: gzipCompress([])
       else: gzipCompress(raw.toOpenArrayByte(0, raw.len - 1), CompressionLevel(w.gzipLevel))
-    writeFile(w.gzipPath, cast[string](compressed))
+    writeFile(w.gzipPath, toString(compressed))
   if w.ownsStream:
     w.stream.close()
   w.closed = true

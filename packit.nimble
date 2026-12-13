@@ -21,6 +21,7 @@ task test, "Run test suite (ORC)":
       "tests/test_zip2_fixtures.nim",
       "tests/test_single_stream.nim",
       "tests/test_tar.nim",
+      "tests/test_metadata.nim",
       "tests/test_edge_cases.nim",
       "tests/test_phase1_regressions.nim",
       "tests/test_fuzz_smoke.nim"

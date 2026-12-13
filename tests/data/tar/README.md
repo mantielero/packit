@@ -9,3 +9,8 @@ Generated locally with Python 3 `tarfile` from deterministic inputs
 - `python_ustar.tar.gz`: gzip-wrapped copy of `python_ustar.tar`.
 
 Long-name payload is `long name payload`.
+
+Additional symlink/permission fixtures (`python_meta.tar`,
+`python_escape.tar`) are generated with Python `tarfile` (`mtime=1600000000`):
+regular files at modes 0640/0755, a symlink to `target.txt`, and a symlink
+whose target `../escape.txt` escapes the extraction directory.

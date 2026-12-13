@@ -76,7 +76,9 @@ Build a fast, safe, and extensible Nim archive library that:
 ### Safety/robustness
 
 - path traversal / absolute path / drive-prefix rejection for extraction
-- symlink extraction policy (`reject` by default)
+- symlink extraction policy: `reject` (default), `skip`, or `create`
+  (absolute and escaping targets are rejected)
+- opt-in Unix permission restoration (setuid/setgid/sticky bits never restored)
 - decompression limits (per-entry / total / compression ratio guards)
 - explicit unsupported-method/format errors for unsupported ZIP features
 - imported ZIP fixture corpus from `zip-rs/zip2` for interoperability/regression testing
@@ -86,13 +88,14 @@ Build a fast, safe, and extensible Nim archive library that:
 - incremental deflate compression on write (deflate write payloads are
   buffered until `finishEntry`; read/extract output is chunked)
 - ZIP encryption (ZipCrypto / AES)
-- full ZIP feature coverage (all extra fields, all timestamp variants, Unix attrs restoration, etc.)
+- full ZIP feature coverage (all extra fields, all timestamp variants, Unix
+  owner/group restoration, etc.)
 - streaming ZIP writer optimized for very large deflate outputs (deflate is
   buffered until `finishEntry`)
 - parallel compression/extraction
 - additional containers (`7z`, ...)
-- tar features beyond USTAR: sparse files, hardlinks/symlink creation,
-  GNU/PAX write metadata (read support for GNU `L` and pax `path` only)
+- tar features beyond USTAR: sparse files, GNU/PAX write metadata (read support
+  for GNU `L` and pax `path` only)
 - gzip/zlib streaming APIs and concatenated gzip members
 - additional codecs (`zstd`, `lzma`, `lz4`, etc.)
 - production-grade DEFLATE performance parity with mature implementations (the built-in deflate codec is currently an MVP)
@@ -204,6 +207,7 @@ src/
     ├── types.nim
     ├── io.nim
     ├── names.nim
+    ├── fsutil.nim
     ├── codecs/
     │   ├── codec_base.nim
     │   ├── registry.nim
