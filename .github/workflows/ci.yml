@@ -33,7 +33,32 @@ jobs:
         shell: bash
         run: |
           set -e
-          for t in tests/test_zip_roundtrip.nim tests/test_zip_edge_cases.nim tests/test_limits.nim tests/test_zip2_fixtures.nim tests/test_phase1_regressions.nim; do
+          for t in tests/test_zip_roundtrip.nim tests/test_zip_edge_cases.nim tests/test_limits.nim tests/test_zip2_fixtures.nim tests/test_single_stream.nim tests/test_tar.nim tests/test_metadata.nim tests/test_cp437.nim tests/test_edge_cases.nim tests/test_phase1_regressions.nim tests/test_fuzz_smoke.nim; do
             echo "==> $t (${{ matrix.mm }})"
             nim c -r --mm:${{ matrix.mm }} --path:src "$t"
+          done
+
+  test-zippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Nim
+        uses: jiro4989/setup-nim-action@v2
+        with:
+          nim-version: '2.2.4'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Fetch zippy
+        run: nimble install -y zippy
+
+      - name: Run tests with zippy deflate backend
+        shell: bash
+        run: |
+          set -e
+          ZIPPY=$(nimble path zippy | head -n1)
+          echo "zippy: $ZIPPY"
+          for t in tests/test_phase1_regressions.nim tests/test_single_stream.nim tests/test_zip_roundtrip.nim; do
+            echo "==> $t (packitZippyDeflate)"
+            nim c -r --mm:orc -d:packitZippyDeflate --path:src --path:"$ZIPPY" "$t"
           done
