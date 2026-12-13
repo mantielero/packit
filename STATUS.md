@@ -57,18 +57,20 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
       extraction (`extractEntryTo`)
 - [ ] True incremental deflate decompression/compression (streams currently
       buffer for deflate entries)
-- [ ] Streaming write with unknown size (data descriptor, `startEntry` /
-      `write` / `finishEntry`)
-- [ ] ZIP64 streaming write (unknown sizes, data descriptor)
+- [x] Streaming write with unknown size (`startEntry` / `writeEntry` /
+      `finishEntry`, data descriptor)
+- [x] ZIP64 data descriptors in streaming write (64-bit descriptor and
+      central-directory extra; not exercised at >4 GiB in CI)
 - [ ] Extraction moved out of `zip_reader.nim` (module size budget)
 
 ## Known limitations
 
 - Deflate streaming is buffered: only `store` entries are copied chunk by
-  chunk today.
-- `addEntryFromStream` requires a seekable destination stream (it patches the
-  local header CRC after the payload is written).
-- ZIP64 write is implemented with known sizes; ZIP64 *streaming* write is not.
+  chunk today. Streaming deflate can write to non-seekable destinations
+  (data descriptor), but the payload is held in memory until `finishEntry`.
+- ZIP64 streaming sizes are implemented but not covered by a >4 GiB test.
+- Abandoning a streaming entry (`abortEntry`) leaves the archive inconsistent;
+  callers should discard it.
 - No encryption, symlink creation, gzip/tar/zstd support yet.
 
 ## Test suites

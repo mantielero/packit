@@ -6,6 +6,8 @@
 import ./zip_format
 import ./zip_reader
 import ./zip_writer
+import ./zip_stream_writer
 export zip_format
 export zip_reader
 export zip_writer
+export zip_stream_writer

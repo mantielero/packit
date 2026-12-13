@@ -24,13 +24,15 @@ proc newZipFileWriter*(path: string; opts: ZipWriteOptions = defaultZipWriteOpti
     raise packitIO("Cannot open ZIP file for writing: " & path)
   newZipWriter(s, opts, ownsStream = true, path = path)
 
-proc ensureOpen(w: ZipWriter) =
+proc ensureOpen*(w: ZipWriter) =
   if w.isNil:
     raise packitIO("ZIP writer is nil")
   if w.closed:
     raise packitIO("ZIP writer is already closed")
+  if w.inEntry:
+    raise packitIO("Cannot start another entry while a streaming entry is open")
 
-proc writeLocalHeader(s: Stream; name: string; flags, methodId: uint16;
+proc writeLocalHeader*(s: Stream; name: string; flags, methodId: uint16;
                       dosTime, dosDate: uint16; crc32v: uint32;
                       compSize, uncompSize: uint64; versionNeeded: uint16; extra: seq[byte] = @[]) =
   var h = initByteWriter(30 + name.len + extra.len)
@@ -52,7 +54,7 @@ proc writeLocalHeader(s: Stream; name: string; flags, methodId: uint16;
     h.writeBytes(extra)
   s.writeAllBytes(h.data)
 
-proc hasEntryName(w: ZipWriter; name: string): bool =
+proc hasEntryName*(w: ZipWriter; name: string): bool =
   for e in w.entries:
     if e.info.name == name:
       return true
@@ -192,96 +194,6 @@ proc addFile*(w: ZipWriter; srcPath: string; archiveName: string = "";
     w.addEntry(name, data, compression = compression, level = level, modified = mtime)
   finally:
     s.close()
-
-proc addEntryFromStream*(w: ZipWriter; name: string; src: Stream; size: uint64;
-                         modified: OptionTime = noneTime();
-                         comment: string = ""; compression: CodecKind = ccStore;
-                         level: CompressionLevel = w.opts.level) =
-  ## Add an entry from a stream.
-  ## Streaming (no full in-memory payload) is currently supported for Store only.
-  ## For Deflate, the input is buffered.
-  ensureOpen(w)
-  if src.isNil:
-    raise packitIO("Source stream is nil")
-  if compression != ccStore:
-    # Fallback: buffer then compress (deflate codec is not streaming yet).
-    var data = readAllBytes(src)
-    if uint64(data.len) != size:
-      # trust actual bytes read
-      discard
-    w.addEntry(name, data, compression = compression, level = level, modified = modified, comment = comment)
-    return
-
-  let normalized = normalizeZipName(name)
-  if isDirName(normalized):
-    raise packitFormat("Stream entry cannot be a directory name: " & name)
-  if w.hasEntryName(normalized):
-    raise packitFormat("Duplicate ZIP entry name: " & normalized)
-
-  let methodId = ZipMethodStore
-  var versionNeeded = ZipVersionStore
-  let (dosTime, dosDate) =
-    if modified.hasValue: toDosDateTime(modified.value) else: defaultDosDateTime()
-  let flags = FlagUtf8
-  let localOffset = uint64(w.stream.getPosition())
-
-  var localExtra: seq[byte] = @[]
-  var centralExtra: seq[byte] = @[]
-  let needs64 = needsZip64(size, size, localOffset)
-  if needs64:
-    versionNeeded = ZipVersionZip64
-    localExtra = buildZip64Extra(size, size, localOffset, includeOffset = false)
-    centralExtra = buildZip64Extra(size, size, localOffset, includeOffset = true)
-
-  # Write header with placeholder CRC/sizes (known size).
-  writeLocalHeader(w.stream, normalized, flags, methodId, dosTime, dosDate, 0'u32, size, size, versionNeeded, localExtra)
-
-  # Stream copy payload and compute CRC32.
-  var crcState = crc32Init()
-  var remaining = size
-  var buf {.noinit.}: array[64 * 1024, byte]
-  while remaining > 0'u64:
-    let want = int(min(remaining, uint64(buf.len)))
-    let got = src.readData(addr buf[0], want)
-    if got <= 0:
-      raise packitIO("Unexpected end of source stream while adding ZIP entry: " & normalized)
-    crcState = crc32Feed(crcState, buf.toOpenArray(0, got - 1))
-    w.stream.writeData(addr buf[0], got)
-    remaining -= uint64(got)
-  let crc = crc32Finish(crcState)
-
-  # Patch local header CRC and sizes (sizes already known; CRC was unknown).
-  let payloadEnd = w.stream.getPosition()
-  # Local header layout: sig(4)+ver(2)+flags(2)+method(2)+time(2)+date(2)+crc(4)+comp(4)+uncomp(4)+namelen(2)+xlen(2)+name+extra
-  let crcPos = int(localOffset) + 14
-  w.stream.setPosition(crcPos)
-  var patch = initByteWriter(12)
-  patch.writeU32LE(crc)
-  let comp32 = if size > uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(size)
-  let uncomp32 = comp32
-  patch.writeU32LE(comp32)
-  patch.writeU32LE(uncomp32)
-  w.stream.writeAllBytes(patch.data)
-  w.stream.setPosition(payloadEnd)
-
-  w.entries.add(ZipEntryRecord(
-    info: EntryInfo(
-      name: normalized,
-      kind: ekFile,
-      size: size,
-      compressedSize: size,
-      crc32: crc,
-      modified: if modified.hasValue: modified else: noneTime(),
-      codec: ccStore,
-      comment: comment
-    ),
-    methodId: methodId,
-    flags: flags,
-    versionNeeded: versionNeeded,
-    localHeaderOffset: localOffset,
-    externalAttrs: 0'u32,
-    extra: centralExtra
-  ))
 
 proc close*(w: ZipWriter) =
   ## Finalize the ZIP archive (write central directory and EOCD/ZIP64 EOCD).

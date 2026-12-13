@@ -1,0 +1,203 @@
+## Streaming ZIP entry writer.
+##
+## Writes an entry without knowing its size up front by setting the data
+## descriptor flag. The local header stores zeroed CRC/sizes; the real values
+## are written in a data descriptor after the payload and in the central
+## directory.
+##
+## Store entries are truly streamed. Deflate entries are buffered until
+## `finishEntry` because the pure-Nim deflate codec is not incremental yet.
+
+import std/streams
+import std/strutils
+import ../types
+import ../errors
+import ../io
+import ../codecs/codec_base
+import ./zip_format
+import ./zip_writer
+
+type
+  ZipEntryWriter* = ref object
+    ## Handle for an in-progress streaming entry.
+    w: ZipWriter
+    name: string
+    methodId: uint16
+    flags: uint16
+    versionNeeded: uint16
+    localOffset: uint64
+    crcState: uint32
+    uncompressedSize*: uint64
+    compressedSize*: uint64
+    comment: string
+    modified: OptionTime
+    codec: Codec
+    cOpts: CodecOptions
+    buffer: seq[byte]
+    finished: bool
+
+proc writeDataDescriptor(s: Stream; crc: uint32; comp, uncomp: uint64) =
+  let zip64 = comp > uint64(high(uint32)) or uncomp > uint64(high(uint32))
+  var d = initByteWriter(if zip64: 24 else: 16)
+  d.writeU32LE(SigDataDescriptor)
+  d.writeU32LE(crc)
+  if zip64:
+    d.writeU64LE(comp)
+    d.writeU64LE(uncomp)
+  else:
+    d.writeU32LE(uint32(comp))
+    d.writeU32LE(uint32(uncomp))
+  s.writeAllBytes(d.data)
+
+proc startEntry*(w: ZipWriter; name: string;
+                 compression: CodecKind = w.opts.compression;
+                 level: CompressionLevel = w.opts.level;
+                 modified: OptionTime = noneTime();
+                 comment: string = ""): ZipEntryWriter =
+  ## Begin streaming a new file entry. Call `writeEntry`/`write` for each
+  ## chunk and `finishEntry` once done.
+  ensureOpen(w)
+  let normalized = normalizeZipName(name)
+  if isDirName(normalized):
+    raise packitFormat("Streaming entry cannot be a directory name: " & name)
+  if w.hasEntryName(normalized):
+    raise packitFormat("Duplicate ZIP entry name: " & normalized)
+
+  let methodId = methodFromCodec(compression)
+  let versionNeeded =
+    if compression == ccDeflate: ZipVersionDefault else: ZipVersionStore
+  let (dosTime, dosDate) =
+    if modified.hasValue: toDosDateTime(modified.value) else: defaultDosDateTime()
+  # CRC/sizes are unknown now; the data descriptor carries the real values.
+  let flags = FlagUtf8 or FlagDataDescriptor
+  let localOffset = uint64(w.stream.getPosition())
+
+  writeLocalHeader(w.stream, normalized, flags, methodId, dosTime, dosDate,
+                   0'u32, 0'u64, 0'u64, versionNeeded)
+
+  var cOpts = defaultCodecOptions()
+  cOpts.level = level
+
+  w.inEntry = true
+  ZipEntryWriter(
+    w: w,
+    name: normalized,
+    methodId: methodId,
+    flags: flags,
+    versionNeeded: versionNeeded,
+    localOffset: localOffset,
+    crcState: crc32Init(),
+    uncompressedSize: 0'u64,
+    compressedSize: 0'u64,
+    comment: comment,
+    modified: modified,
+    codec: makeCodec(compression),
+    cOpts: cOpts,
+    buffer: @[],
+    finished: false
+  )
+
+proc writeEntry*(e: ZipEntryWriter; data: openArray[byte]) =
+  ## Append a chunk of uncompressed data to the streaming entry.
+  if e.isNil:
+    raise packitIO("ZIP entry writer is nil")
+  if e.finished:
+    raise packitIO("ZIP entry is already finished")
+  if data.len == 0:
+    return
+  e.crcState = crc32Feed(e.crcState, data)
+  inc e.uncompressedSize, uint64(data.len)
+  if e.methodId == ZipMethodStore:
+    e.w.stream.writeAllBytes(data)
+    inc e.compressedSize, uint64(data.len)
+  else:
+    # Deflate is not incremental yet; buffer until finishEntry.
+    e.buffer.add(data)
+
+proc writeEntry*(e: ZipEntryWriter; data: string) =
+  ## Append a string chunk to the streaming entry.
+  if data.len == 0:
+    return
+  e.writeEntry(data.toOpenArrayByte(0, data.len - 1))
+
+proc finishEntry*(e: ZipEntryWriter): uint64 =
+  ## Finalize the streaming entry (payload + data descriptor + central dir
+  ## record). Returns the number of uncompressed bytes written.
+  if e.isNil:
+    raise packitIO("ZIP entry writer is nil")
+  if e.finished:
+    raise packitIO("ZIP entry is already finished")
+
+  let crc = crc32Finish(e.crcState)
+  if e.methodId != ZipMethodStore:
+    let compressed = e.codec.compress(e.buffer, e.cOpts)
+    if compressed.len > 0:
+      e.w.stream.writeAllBytes(compressed)
+    inc e.compressedSize, uint64(compressed.len)
+
+  writeDataDescriptor(e.w.stream, crc, e.compressedSize, e.uncompressedSize)
+
+  var versionNeeded = e.versionNeeded
+  var centralExtra: seq[byte] = @[]
+  if needsZip64(e.uncompressedSize, e.compressedSize, e.localOffset):
+    versionNeeded = ZipVersionZip64
+    centralExtra = buildZip64Extra(e.uncompressedSize, e.compressedSize,
+                                   e.localOffset, includeOffset = true)
+
+  e.w.entries.add(ZipEntryRecord(
+    info: EntryInfo(
+      name: e.name,
+      kind: ekFile,
+      size: e.uncompressedSize,
+      compressedSize: e.compressedSize,
+      crc32: crc,
+      modified: if e.modified.hasValue: e.modified else: noneTime(),
+      codec: codecKindFromMethod(e.methodId),
+      comment: e.comment
+    ),
+    methodId: e.methodId,
+    flags: e.flags,
+    versionNeeded: versionNeeded,
+    localHeaderOffset: e.localOffset,
+    externalAttrs: 0'u32,
+    extra: centralExtra
+  ))
+
+  e.finished = true
+  e.w.inEntry = false
+  result = e.uncompressedSize
+
+proc abortEntry*(e: ZipEntryWriter) =
+  ## Abandon an in-progress entry. The archive is left inconsistent; callers
+  ## should stop writing and discard it.
+  if e.isNil or e.finished:
+    return
+  e.finished = true
+  e.w.inEntry = false
+
+proc addEntryFromStream*(w: ZipWriter; name: string; src: Stream; size: uint64;
+                         modified: OptionTime = noneTime();
+                         comment: string = ""; compression: CodecKind = ccStore;
+                         level: CompressionLevel = w.opts.level) =
+  ## Add an entry by reading exactly `size` bytes from `src`.
+  ##
+  ## Works on non-seekable output streams thanks to the data descriptor.
+  ## Store entries are copied in chunks; deflate input is buffered internally.
+  if src.isNil:
+    raise packitIO("Source stream is nil")
+  let e = w.startEntry(name, compression = compression, level = level,
+                       modified = modified, comment = comment)
+  try:
+    var remaining = size
+    var buf {.noinit.}: array[64 * 1024, byte]
+    while remaining > 0'u64:
+      let want = int(min(remaining, uint64(buf.len)))
+      let got = src.readData(addr buf[0], want)
+      if got <= 0:
+        raise packitIO("Unexpected end of source stream while adding ZIP entry: " & e.name)
+      e.writeEntry(buf.toOpenArray(0, got - 1))
+      remaining -= uint64(got)
+    discard e.finishEntry()
+  except CatchableError:
+    e.abortEntry()
+    raise

@@ -262,3 +262,42 @@ suite "phase 1 regressions":
       raised = true
     check raised
     z.close()
+
+  test "startEntry/writeEntry/finishEntry streams store and deflate entries":
+    let zipPath = getTempDir() / "packit_stream_entry_api.zip"
+    defer:
+      if fileExists(zipPath): removeFile(zipPath)
+    var payload: seq[byte] = @[]
+    for i in 0 ..< 40000:
+      payload.add(byte((i * 13) mod 256))
+
+    var w = newZipFileWriter(zipPath)
+    let storeEntry = w.startEntry("streamed-store.bin", compression = ccStore)
+    storeEntry.writeEntry(payload.toOpenArray(0, 999))
+    storeEntry.writeEntry(payload.toOpenArray(1000, payload.len - 1))
+    check storeEntry.finishEntry() == uint64(payload.len)
+
+    let deflateEntry = w.startEntry("streamed-deflate.bin", compression = ccDeflate)
+    var off = 0
+    while off < payload.len:
+      let n = min(4096, payload.len - off)
+      deflateEntry.writeEntry(payload.toOpenArray(off, off + n - 1))
+      inc off, n
+    check deflateEntry.finishEntry() == uint64(payload.len)
+
+    # A writer with an open streaming entry cannot be closed.
+    let stillOpen = w.startEntry("open.bin")
+    var closeRaised = false
+    try:
+      w.close()
+    except PackitIOError:
+      closeRaised = true
+    check closeRaised
+    discard stillOpen.finishEntry()
+
+    w.close()
+
+    var z = openZipFile(zipPath)
+    check asString(z.readEntryData("streamed-store.bin")) == asString(payload)
+    check asString(z.readEntryData("streamed-deflate.bin")) == asString(payload)
+    z.close()

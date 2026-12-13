@@ -70,6 +70,7 @@ type
     opts*: ZipWriteOptions
     entries*: seq[ZipEntryRecord]
     closed*: bool
+    inEntry*: bool       # true while a streaming entry is open
 
 proc codecKindFromMethod*(methodId: uint16): CodecKind =
   case methodId
