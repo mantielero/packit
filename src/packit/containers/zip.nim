@@ -8,8 +8,10 @@ import ./zip_reader
 import ./zip_extract
 import ./zip_writer
 import ./zip_stream_writer
+import ./zip_append
 export zip_format
 export zip_reader
 export zip_extract
 export zip_writer
 export zip_stream_writer
+export zip_append

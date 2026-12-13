@@ -6,6 +6,7 @@ import std/strutils
 import ../types
 import ../errors
 import ../io
+import ../fsutil
 import ../codecs/codec_base
 import ./zip_format
 export zip_format
@@ -475,6 +476,11 @@ proc close*(w: ZipWriter) =
   w.stream.writeAllBytes(eocd.data)
 
   w.stream.flush()
+  let finalPos = w.stream.getPosition()
   if w.ownsStream:
     w.stream.close()
   w.closed = true
+  if w.appendMode and w.path.len > 0:
+    # In-place append overwrote the old central directory; drop any
+    # stale tail beyond the new EOCD.
+    truncateFileTo(w.path, int64(finalPos))

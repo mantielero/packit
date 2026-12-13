@@ -563,3 +563,103 @@ suite "phase 1 regressions":
     check asString(z.readEntryData("a.txt")) == "A"
     check asString(z.readEntryData("b.txt")) == "B"
     z.close()
+
+  test "in-place append splices without rewriting existing entries":
+    let zipPath = getTempDir() / "packit_splice.zip"
+    defer:
+      if fileExists(zipPath): removeFile(zipPath)
+
+    var w = newZipFileWriter(zipPath,
+      ZipWriteOptions(compression: ccDeflate, level: CompressionLevel(6), comment: "keep me"))
+    w.addEntry("a.txt", bytes("hello splice"), compression = ccDeflate)
+    w.addDir("docs/")
+    w.addEntry("docs/b.txt", bytes("second"), compression = ccStore)
+    w.close()
+
+    let origBytes = readFileBytes(zipPath)
+    var probe = openZipFile(zipPath)
+    let cdOff = probe.cdOffset
+    let oldInfo = probe.getEntry("a.txt")
+    probe.close()
+
+    var aw = openZipAppendWriter(zipPath)
+    check aw.entries.len == 3
+    aw.addEntry("c.txt", bytes("appended entry"), compression = ccDeflate)
+    let streamed = aw.startEntry("streamed.txt", compression = ccDeflate)
+    streamed.writeEntry(bytes("chunk1-"))
+    streamed.writeEntry(bytes("chunk2"))
+    discard streamed.finishEntry()
+    aw.close()
+
+    let newBytes = readFileBytes(zipPath)
+    check newBytes.len > origBytes.len
+    # Existing local data (everything before the old CD) is preserved
+    # byte-for-byte: the splice never rewrites it.
+    check newBytes[0 ..< int(cdOff)] == origBytes[0 ..< int(cdOff)]
+
+    var z = openZipFile(zipPath)
+    check z.entryCount() == 5
+    check z.comment == "keep me"
+    check z.getEntry("a.txt") == oldInfo
+    check asString(z.readEntryData("a.txt")) == "hello splice"
+    check asString(z.readEntryData("docs/b.txt")) == "second"
+    check asString(z.readEntryData("c.txt")) == "appended entry"
+    check asString(z.readEntryData("streamed.txt")) == "chunk1-chunk2"
+    z.close()
+
+  test "appendInPlace appends via callback":
+    let zipPath = getTempDir() / "packit_splice_cb.zip"
+    defer:
+      if fileExists(zipPath): removeFile(zipPath)
+
+    var w = newZipFileWriter(zipPath)
+    w.addEntry("one.txt", bytes("1"))
+    w.close()
+
+    appendInPlace(zipPath, proc(x: ZipWriter) =
+      x.addEntry("two.txt", bytes("2"))
+    )
+
+    var z = openZipFile(zipPath)
+    check z.entryCount() == 2
+    check asString(z.readEntryData("one.txt")) == "1"
+    check asString(z.readEntryData("two.txt")) == "2"
+    z.close()
+
+  test "in-place append rejects archives with junk between locals and CD":
+    let zipPath = getTempDir() / "packit_splice_junk.zip"
+    defer:
+      if fileExists(zipPath): removeFile(zipPath)
+
+    var w = newZipFileWriter(zipPath)
+    w.addEntry("a.txt", bytes("A"))
+    w.close()
+
+    # Insert junk bytes between the last local entry and the CD, then
+    # fix the EOCD cdOffset so the archive still parses. The splice
+    # must refuse because cdOffset no longer follows the local data.
+    let orig = readFileBytes(zipPath)
+    var junked: seq[byte] = @[]
+    var probe = openZipFile(zipPath)
+    let cdOff = int(probe.cdOffset)
+    probe.close()
+    junked.add(orig[0 ..< cdOff])
+    junked.add(bytes("JUNKJUNK"))
+    junked.add(orig[cdOff ..< orig.len])
+    # Patch EOCD cdOffset (+8) and, if present, ZIP64 locator/record offsets.
+    var eocdPos = junked.len - 22 - 15 # "archive comment" absent; EOCD is last 22 bytes here
+    if junked.len >= 22:
+      eocdPos = junked.len - 22
+      let newOff = uint32(cdOff + 8)
+      junked[eocdPos + 16] = byte(newOff and 0xff)
+      junked[eocdPos + 17] = byte((newOff shr 8) and 0xff)
+      junked[eocdPos + 18] = byte((newOff shr 16) and 0xff)
+      junked[eocdPos + 19] = byte((newOff shr 24) and 0xff)
+    writeFile(zipPath, cast[string](junked))
+
+    var raised = false
+    try:
+      discard openZipAppendWriter(zipPath)
+    except PackitFormatError:
+      raised = true
+    check raised

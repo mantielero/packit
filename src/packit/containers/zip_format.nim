@@ -71,6 +71,7 @@ type
     entries*: seq[ZipEntryRecord]
     closed*: bool
     inEntry*: bool       # true while a streaming entry is open
+    appendMode*: bool    # true for in-place append: close truncates the stale tail
 
 proc codecKindFromMethod*(methodId: uint16): CodecKind =
   case methodId

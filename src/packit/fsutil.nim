@@ -37,6 +37,35 @@ proc applyUnixPermissions*(path: string; mode: uint32) =
   except CatchableError:
     discard
 
+when defined(windows):
+  proc cChsizeS(fd: cint; length: int64): cint {.importc: "_chsize_s", header: "<io.h>".}
+else:
+  proc cFtruncate(fd: cint; length: int64): cint {.importc: "ftruncate", header: "<unistd.h>".}
+
+proc truncateFileTo*(path: string; size: int64)
+  {.raises: [PackitIOError].} =
+  ## Truncate `path` to exactly `size` bytes.
+  ##
+  ## Used by in-place ZIP append to drop the old central directory and
+  ## EOCD after new entries have been written. Raises `PackitIOError`
+  ## if the file cannot be opened or resized.
+  if size < 0:
+    raise packitIO("Negative truncate size for file: " & path)
+  var f: File
+  try:
+    f = open(path, fmReadWriteExisting)
+  except CatchableError as e:
+    raise packitIO("Cannot open file for truncation: " & path & " (" & e.msg & ")")
+  try:
+    when defined(windows):
+      let rc = cChsizeS(cint(f.getFileHandle()), size)
+    else:
+      let rc = cFtruncate(cint(f.getFileHandle()), size)
+    if rc != 0:
+      raise packitIO("Failed to truncate file to " & $size & " bytes: " & path)
+  finally:
+    f.close()
+
 proc safeSymlinkTarget*(destDir, linkPath, target: string) =
   ## Validate that a link `target` stays within `destDir`.
   ##
