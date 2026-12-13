@@ -350,48 +350,52 @@ proc compressBlock(c: var DeflateCompressor; data: openArray[byte]; isFinal: boo
   c.bw.writeBits(1'u32, 2) # BTYPE=01 fixed
   c.started = true
 
-  # Stage the chunk into the circular window first so matches can
-  # reference both earlier chunks and this chunk's own prefix.
+  # Stage and compress in segments of at most MaxWindow bytes.
+  # Staging a whole chunk larger than the window would overwrite
+  # candidate bytes still reachable via hash chains before they
+  # are evaluated, corrupting matches (verified at >32 KiB).
+  # Per-segment staging keeps every live candidate intact.
   let base = c.totalIn
-  for i in 0 ..< data.len:
-    c.window[int((base + uint64(i)) and uint64(MaxWindow - 1))] = data[i]
-
-  var pos = base
   let endPos = base + uint64(data.len)
+  var segFrom = base # absolute position of the next segment to stage
+  var pos = base
   while pos < endPos:
-    var bestLen = 0
-    var bestDist = 0
-    if pos + uint64(MinMatch) <= endPos:
-      let h = c.hashAt(pos)
-      var candidate = c.head[h]
-      c.prev[int(pos and uint64(MaxWindow - 1))] = candidate
-      c.head[h] = int(pos)
-
-      var tries = 0
-      let maxM = int(min(uint64(MaxMatch), endPos - pos))
-      while candidate >= 0 and (pos - uint64(candidate)) <= uint64(MaxWindow) and tries < c.maxChain:
-        let dist = int(pos - uint64(candidate))
-        var m = 0
-        while m < maxM and c.windowByte(uint64(candidate) + uint64(m)) == c.windowByte(pos + uint64(m)):
-          inc m
-        if m > bestLen:
-          bestLen = m
-          bestDist = dist
-          if bestLen == MaxMatch:
-            break
-        candidate = c.prev[int(uint64(candidate) and uint64(MaxWindow - 1))]
-        inc tries
-
-    if bestLen >= MinMatch and bestDist > 0:
-      emitLengthDistance(c.bw, bestLen, bestDist)
-      var i = 1
-      while i < bestLen and pos + uint64(i) + uint64(MinMatch) <= endPos:
-        c.insertPos(pos + uint64(i))
-        inc i
-      pos += uint64(bestLen)
-    else:
-      emitLiteral(c.bw, c.windowByte(pos))
-      inc pos
+    let segEnd = min(endPos, segFrom + uint64(MaxWindow))
+    for absP in segFrom ..< segEnd:
+      c.window[int(absP and uint64(MaxWindow - 1))] = data[int(absP - base)]
+    while pos < segEnd:
+      var bestLen = 0
+      var bestDist = 0
+      if pos + uint64(MinMatch) <= endPos:
+        let h = c.hashAt(pos)
+        var candidate = c.head[h]
+        c.prev[int(pos and uint64(MaxWindow - 1))] = candidate
+        c.head[h] = int(pos)
+        var tries = 0
+        let maxM = int(min(uint64(MaxMatch), endPos - pos))
+        while candidate >= 0 and (pos - uint64(candidate)) <= uint64(MaxWindow) and tries < c.maxChain:
+          let dist = int(pos - uint64(candidate))
+          var m = 0
+          while m < maxM and c.windowByte(uint64(candidate) + uint64(m)) == c.windowByte(pos + uint64(m)):
+            inc m
+          if m > bestLen:
+            bestLen = m
+            bestDist = dist
+            if bestLen == MaxMatch:
+              break
+          candidate = c.prev[int(uint64(candidate) and uint64(MaxWindow - 1))]
+          inc tries
+      if bestLen >= MinMatch and bestDist > 0:
+        emitLengthDistance(c.bw, bestLen, bestDist)
+        var i = 1
+        while i < bestLen and pos + uint64(i) + uint64(MinMatch) <= endPos:
+          c.insertPos(pos + uint64(i))
+          inc i
+        pos += uint64(bestLen)
+      else:
+        emitLiteral(c.bw, c.windowByte(pos))
+        inc pos
+    segFrom = segEnd
 
   emitEndOfBlock(c.bw)
   # Blocks are packed bit-sequentially: never align between blocks, only

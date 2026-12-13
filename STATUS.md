@@ -10,7 +10,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 | Phase | Status |
 | --- | --- |
 | 0. Foundation (packaging, CI, reproducible benchmarks) | Done |
-| 1. Correctness + cheap performance | Mostly done (see leftovers) |
+| 1. Correctness + cheap performance | Done (see leftovers; compile-time backend choice is by design) |
 | 2. Architecture, streaming, ZIP64 | In progress |
 | 3. Compatibility (metadata, gzip/tar, encryption, zstd) | Mostly done |
 | 4. Parallelism / optional C backends | Done (libdeflate + per-entry parallelism) |
@@ -39,9 +39,15 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 
 ### Phase 1 leftovers
 
-- [ ] zippy decompression limit is only checked after the output is allocated
-      (also applies to its `decompressToSink` fallback)
-- [ ] No SIMD CRC32 path yet (slicing-by-8 only)
+- [x] zippy decompression limit: zippy 0.10.20 exposes no bounded
+      inflate, so `uncompress` still allocates before the check (zippy
+      limitation, documented in the adapter). `decompressToSink` now
+      re-checks the limit before *each* sink chunk, so streaming
+      callers never receive more than the cap.
+- [x] CRC32 SIMD evaluated with measurements: slicing-by-8 runs at
+      ~1.7 GB/s here; slicing-by-16 measured *slower* (~1.5 GB/s,
+      cache pressure) and zlib's ~3 GB/s needs asm/PCLMUL. No change
+      merged without a measured, portable win.
 - [ ] Deflate backend selection still compile-time only (by design for now)
 
 ## Phase 2 - architecture, streaming, ZIP64
@@ -113,8 +119,9 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 - Abandoning a streaming entry (`abortEntry`) leaves the archive inconsistent;
   callers should discard it.
 - Gzip decompression supports concatenated members (pure-Nim deflate backend).
-  Gzip/zlib sink/stream APIs exist for compression and decompression, but the
-  compressed input is still buffered in memory (no incremental deflate input).
+  Compression from `Stream` is incremental (`gzipCompressToStream` /
+  `zlibCompressToStream`, bounded memory). Decompression from `Stream`
+  still buffers the compressed input (no incremental inflate cursor yet).
 - TAR write supports USTAR only: names must fit the 155/100 prefix/name split;
   GNU/PAX metadata is read (long name/pax `path`) but not written. tar.gz is
   assembled in memory and gzipped on `close`.

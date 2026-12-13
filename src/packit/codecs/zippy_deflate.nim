@@ -53,9 +53,26 @@ method decompress*(c: ZippyDeflateCodec; input: openArray[byte];
 
 method decompressToSink*(c: ZippyDeflateCodec; input: openArray[byte]; sink: DataSink;
                          opts: CodecOptions = defaultCodecOptions()): uint64 =
-  ## zippy does not expose a streaming inflate API; enforce the limit after
-  ## decompression (known limitation) and then emit the result as one chunk.
+  ## zippy exposes no bounded/streaming inflate API (`uncompress`
+  ## inflates without a ceiling), so the output buffer is allocated
+  ## by zippy before our limit check can run — that peak allocation
+  ## is a zippy limitation, documented here and in STATUS.md.
+  ##
+  ## What packit controls is sink delivery: chunks are emitted
+  ## incrementally and the limit is re-checked *before* each chunk
+  ## reaches the sink, so a caller streaming to disk never receives
+  ## more than `maxDecompressedSize` bytes even though the
+  ## temporary buffer existed.
   let data = c.decompress(input, opts)
-  if data.len > 0:
-    sink(data)
-  uint64(data.len)
+  const Chunk = 64 * 1024
+  var off = 0
+  var total: uint64 = 0
+  while off < data.len:
+    let n = min(Chunk, data.len - off)
+    inc total, uint64(n)
+    if opts.maxDecompressedSize > 0'u64 and total > opts.maxDecompressedSize:
+      raise packitLimit("Decompressed size exceeds limit (" &
+        $opts.maxDecompressedSize & " bytes)")
+    sink(data.toOpenArray(off, off + n - 1))
+    inc off, n
+  total

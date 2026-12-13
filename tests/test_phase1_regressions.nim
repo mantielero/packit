@@ -374,6 +374,23 @@ suite "phase 1 regressions":
     check z.readEntryData("empty.bin").len == 0
     z.close()
 
+  test "incremental compressor handles single chunks larger than the window":
+    # Regression: staging a >32 KiB chunk wholesale overwrote live
+    # hash-chain candidates in the circular window and corrupted
+    # matches. Segment staging (<= MaxWindow) must round-trip at
+    # every size, including one giant compress() call.
+    let codec = newDeflateCodec()
+    for n in [40000, 70000, 200000]:
+      var payload = newSeq[byte](n)
+      for i in 0 ..< n:
+        payload[i] = byte("abc123-"[i mod 7])
+      var comp = initDeflateCompressor(6)
+      var compressed: seq[byte] = @[]
+      compressed.add(comp.compress(payload))
+      compressed.add(comp.finish())
+      check inflate(compressed) == payload
+      check codec.decompress(compressed) == payload
+
   test "decompressToSink matches decompress":
     let codec = newDeflateCodec()
     for n in [0, 1, 100, 1000, 70000]:

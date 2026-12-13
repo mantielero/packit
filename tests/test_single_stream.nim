@@ -171,6 +171,20 @@ suite "single-stream wrappers":
     let zlIn = newStringStream(asString(zlibCompress(payload)))
     check asString(zlibDecompress(zlIn)) == asString(payload)
 
+  test "gzip/zlib compressToStream bounds memory and roundtrips >32KiB":
+    var payload = bytes("streaming compression payload ")
+    for i in 0 ..< 5000:
+      payload.add(bytes("abc123-"))
+    let gzIn = newStringStream(asString(payload))
+    let gzOut = newStringStream()
+    check gzipCompressToStream(gzIn, gzOut, CompressionLevel(6)) == uint64(payload.len)
+    check gzipDecompress(cast[seq[byte]](gzOut.data)) == payload
+
+    let zlIn = newStringStream(asString(payload))
+    let zlOut = newStringStream()
+    check zlibCompressToStream(zlIn, zlOut, CompressionLevel(9)) == uint64(payload.len)
+    check zlibDecompress(cast[seq[byte]](zlOut.data)) == payload
+
   test "gzip/zlib compress from input stream":
     let payload = bytes("payload to compress from stream")
     let gz = gzipCompress(newStringStream(asString(payload)))

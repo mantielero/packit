@@ -9,6 +9,7 @@ import ../types
 import ../errors
 import ../io
 import ../codecs/registry
+import ../codecs/deflate as deflate_codec
 
 const
   ZlibMethodDeflate* = 8'u8
@@ -46,14 +47,11 @@ proc zlibCompress*(input: Stream;
                    level: CompressionLevel = CompressionLevel(6)): seq[byte] =
   ## Compress bytes read from `input` into a zlib stream.
   ##
-  ## The input is buffered in memory (codec compression is not incremental yet).
+  ## NOTE: this overload still buffers the whole input; use
+  ## `zlibCompressToStream` for bounded-memory streaming.
   if input.isNil:
     raise packitIO("Input stream is nil")
   zlibCompress(readAllBytes(input), level)
-
-proc readU32BEAt(data: openArray[byte]; pos: int): uint32 =
-  (uint32(data[pos]) shl 24) or (uint32(data[pos + 1]) shl 16) or
-    (uint32(data[pos + 2]) shl 8) or uint32(data[pos + 3])
 
 const Adler32Mod = 65521'u32
 
@@ -70,6 +68,67 @@ proc adler32Feed(state: uint32; data: openArray[byte]): uint32 =
     a = a mod Adler32Mod
     b = b mod Adler32Mod
   (b shl 16) or a
+
+
+proc zlibCompressToStream*(input, output: Stream;
+                           level: CompressionLevel = CompressionLevel(6)): uint64 =
+  ## Compress from `input` to `output` with bounded memory.
+  ##
+  ## Mirrors `gzipCompressToStream`: incremental pure-Nim deflate
+  ## (level > 0) between the 2-byte header and the Adler-32 trailer,
+  ## checking the running Adler per chunk.
+  if input.isNil:
+    raise packitIO("Input stream is nil")
+  if output.isNil:
+    raise packitIO("Output stream is nil")
+  let cmf = ZlibDefaultCmf
+  var flg =
+    if int(level) <= 1: 0'u8
+    elif int(level) <= 5: 0x40'u8
+    elif int(level) <= 6: 0x80'u8
+    else: 0xc0'u8
+  let check = uint32(cmf) * 256'u32 + uint32(flg)
+  flg = flg or uint8((31'u32 - (check mod 31'u32)) mod 31'u32)
+  output.writeAllBytes(@[cmf, flg])
+
+  var adler: uint32 = 1'u32
+  var total: uint64 = 0'u64
+  var buf {.noinit.}: array[64 * 1024, byte]
+  let lvl = int(level)
+  if lvl <= 0:
+    let data = readAllBytes(input)
+    adler = adler32Feed(adler, data)
+    total = uint64(data.len)
+    var opts = defaultCodecOptions()
+    opts.level = level
+    let payload = makeCodec(ccDeflate).compress(data, opts)
+    if payload.len > 0:
+      output.writeAllBytes(payload)
+  else:
+    var comp = deflate_codec.initDeflateCompressor(lvl)
+    while true:
+      let n = input.readData(addr buf[0], buf.len)
+      if n <= 0:
+        break
+      adler = adler32Feed(adler, buf.toOpenArray(0, n - 1))
+      inc total, uint64(n)
+      let outBytes = comp.compress(buf.toOpenArray(0, n - 1))
+      if outBytes.len > 0:
+        output.writeAllBytes(outBytes)
+    let tail = comp.finish()
+    if tail.len > 0:
+      output.writeAllBytes(tail)
+
+  output.writeAllBytes(@[
+    byte((adler shr 24) and 0xff'u32),
+    byte((adler shr 16) and 0xff'u32),
+    byte((adler shr 8) and 0xff'u32),
+    byte(adler and 0xff'u32)])
+  total
+
+proc readU32BEAt(data: openArray[byte]; pos: int): uint32 =
+  (uint32(data[pos]) shl 24) or (uint32(data[pos + 1]) shl 16) or
+    (uint32(data[pos + 2]) shl 8) or uint32(data[pos + 3])
 
 proc zlibDecompressToSink*(data: openArray[byte]; sink: DataSink;
                            maxDecompressed: uint64 = 0'u64): uint64 =
