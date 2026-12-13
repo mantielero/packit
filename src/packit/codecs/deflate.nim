@@ -385,15 +385,19 @@ proc inflateBlock(br: var BitReader; outBuf: var seq[byte]; maxOut: uint64; litT
       let dist = distFromCode(br, distCode)
       copyMatch(outBuf, dist, length, maxOut)
 
-proc inflate*(input: openArray[byte]; maxOut: uint64 = 0'u64): seq[byte] =
-  ## Decompress a raw DEFLATE stream.
+proc inflateConsumed*(input: openArray[byte]; maxOut: uint64 = 0'u64): tuple[output: seq[byte], consumed: int] =
+  ## Decompress a raw DEFLATE stream and report how many input bytes were consumed.
+  ##
+  ## `consumed` is the number of bytes the deflate stream occupies (rounded up
+  ## to a whole byte when the stream ends mid-byte). This supports concatenated
+  ## stream containers such as gzip.
   if input.len == 0:
-    return @[]
+    return (@[], 0)
   var data = newSeq[byte](input.len)
   if input.len > 0:
     copyMem(addr data[0], unsafeAddr input[0], input.len)
   var br = initBitReader(data)
-  result = @[]
+  var outBuf: seq[byte] = @[]
   var finalBlock = false
   while not finalBlock:
     let bfinal = readBits(br, 1)
@@ -401,18 +405,24 @@ proc inflate*(input: openArray[byte]; maxOut: uint64 = 0'u64): seq[byte] =
     finalBlock = (bfinal == 1'u32)
     case btype
     of 0'u32:
-      inflateStored(br, result, maxOut)
+      inflateStored(br, outBuf, maxOut)
     of 1'u32:
-      inflateBlock(br, result, maxOut, FixedLitLenTree, FixedDistTree)
+      inflateBlock(br, outBuf, maxOut, FixedLitLenTree, FixedDistTree)
     of 2'u32:
       let hlit = int(readBits(br, 5)) + 257
       let hdist = int(readBits(br, 5)) + 1
       let hclen = int(readBits(br, 4)) + 4
       let (litTree, distTree) = decodeCodeLengths(br, hlit, hdist, hclen)
-      inflateBlock(br, result, maxOut, litTree, distTree)
+      inflateBlock(br, outBuf, maxOut, litTree, distTree)
     else:
       raise packitCodec("Invalid deflate block type")
-  # ignore any trailing bits/bytes
+  # Bytes consumed = bytes advanced minus whole bytes still buffered as unread bits.
+  let consumed = br.pos - (br.bitCount div 8)
+  (outBuf, consumed)
+
+proc inflate*(input: openArray[byte]; maxOut: uint64 = 0'u64): seq[byte] =
+  ## Decompress a raw DEFLATE stream.
+  inflateConsumed(input, maxOut).output
 
 # -----------------------------
 # Inflate to sink (bounded output memory)
@@ -509,14 +519,13 @@ proc inflateBlockToSink(br: var BitReader; st: var InflateState;
       let dist = distFromCode(br, distCode)
       st.copyMatchToSink(dist, length)
 
-proc inflateToSink*(input: openArray[byte]; sink: DataSink;
-                    maxOut: uint64 = 0'u64): uint64 =
-  ## Decompress a raw DEFLATE stream, emitting output chunks to `sink`.
+proc inflateToSinkConsumed*(input: openArray[byte]; sink: DataSink;
+                            maxOut: uint64 = 0'u64): tuple[written: uint64, consumed: int] =
+  ## Decompress a raw DEFLATE stream to `sink` and report bytes consumed.
   ##
-  ## Unlike `inflate`, the full output is never held in memory: only a 32 KiB
-  ## back-reference window and a small flush buffer are kept.
+  ## Only a 32 KiB back-reference window and a small flush buffer are kept.
   if input.len == 0:
-    return 0'u64
+    return (0'u64, 0)
   var data = newSeq[byte](input.len)
   copyMem(addr data[0], unsafeAddr input[0], input.len)
   var br = initBitReader(data)
@@ -540,7 +549,16 @@ proc inflateToSink*(input: openArray[byte]; sink: DataSink;
     else:
       raise packitCodec("Invalid deflate block type")
   st.flushPending()
-  result = st.total
+  let consumed = br.pos - (br.bitCount div 8)
+  (st.total, consumed)
+
+proc inflateToSink*(input: openArray[byte]; sink: DataSink;
+                    maxOut: uint64 = 0'u64): uint64 =
+  ## Decompress a raw DEFLATE stream, emitting output chunks to `sink`.
+  ##
+  ## Unlike `inflate`, the full output is never held in memory: only a 32 KiB
+  ## back-reference window and a small flush buffer are kept.
+  inflateToSinkConsumed(input, sink, maxOut).written
 
 method decompressToSink*(c: DeflateCodec; input: openArray[byte]; sink: DataSink;
                          opts: CodecOptions = defaultCodecOptions()): uint64 =

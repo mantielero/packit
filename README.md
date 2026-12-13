@@ -39,12 +39,17 @@ Build a fast, safe, and extensible Nim archive library that:
   - stream an entry from a source stream when writing (`addEntryFromStream`)
   - stream an entry of unknown size with `startEntry` / `writeEntry` /
     `finishEntry` (data descriptor; works on non-seekable output streams)
+  - raw-copy entries between ZIPs without recompressing (`readEntryRaw`,
+    `readEntryRawTo`, `addRawEntry`, `copyEntriesTo`)
+  - append by safe rewrite (`newZipRewriteWriter`, `openZipRewriteWriter`,
+    `appendToZipFile`, `appendZipFile`)
 - **Compression methods**
   - `store` (no compression)
   - `deflate` (pure Nim implementation)
 - **Single-stream wrappers**
   - gzip (`gzipCompress`/`gzipDecompress`), CRC32 + ISIZE verified
   - zlib (`zlibCompress`/`zlibDecompress`), Adler-32 verified
+  - gzip supports concatenated members; gzip/zlib provide sink/stream helpers and `Stream` overloads for compression/decompression (compressed input buffered)
 - **TAR container (read/write)**
   - create and read uncompressed tar archives (`newTarWriter`,
     `openTarBytes`/`openTarFile`)
@@ -97,7 +102,8 @@ Build a fast, safe, and extensible Nim archive library that:
 - additional containers (`7z`, ...)
 - tar features beyond USTAR: sparse files, GNU/PAX write metadata (read support
   for GNU `L` and pax `path` only)
-- gzip/zlib streaming APIs and concatenated gzip members
+- gzip/zlib streaming compression APIs (decompression has sink/stream helpers;
+  compressed input is still buffered)
 - additional codecs (`zstd`, `lzma`, `lz4`, etc.)
 - production-grade DEFLATE performance parity with mature implementations (the built-in deflate codec is currently an MVP)
 

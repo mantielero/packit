@@ -40,6 +40,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 ### Phase 1 leftovers
 
 - [ ] zippy decompression limit is only checked after the output is allocated
+      (also applies to its `decompressToSink` fallback)
 - [ ] No SIMD CRC32 path yet (slicing-by-8 only)
 - [ ] Deflate backend selection still compile-time only (by design for now)
 
@@ -79,10 +80,16 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 - [x] tar / tar.gz container (USTAR read/write, GNU `L` and pax `path` read,
       tar.gz helpers) + Python fixtures and interop check
 - [x] CP437 filename decoding for legacy archives (UTF-8 flag respected)
-- [ ] append / raw-copy support
+- [x] gzip concatenated-member decompression (RFC 1952, pure-Nim deflate path)
+- [x] gzip/zlib streaming-style APIs (`*ToSink` / `*ToStream` / from `Stream` for
+      compression and decompression; compressed input still buffered)
+- [x] ZIP raw-copy helpers (`readEntryRaw`, `readEntryRawTo`, `addRawEntry`,
+      `copyEntriesTo`) for no-recompression copies (streaming payload copy path)
+- [x] Append-by-rewrite helpers (`newZipRewriteWriter`, `openZipRewriteWriter`,
+      `appendToZipFile`, `appendZipFile`) that preserve existing entries via raw copy
+- [ ] True in-place ZIP append/update (splice without full rewrite)
 - [ ] encryption (ZipCrypto/AES) via vetted crypto libraries
 - [ ] zstd codec
-- [ ] gzip/zlib streaming APIs and multi-member gzip
 
 ## Known limitations
 
@@ -90,10 +97,14 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
   `finishEntry`. Read/extract streams deflate output in chunks with a 32 KiB
   history window, although the compressed input is still read into memory.
 - ZIP64 streaming sizes are implemented but not covered by a >4 GiB test.
+- ZIP append is supported via safe rewrite+replace (raw-copied existing entries),
+  not true in-place splice/update of an existing archive. Raw-copy write also has
+  a stream overload to avoid holding compressed payloads in memory.
 - Abandoning a streaming entry (`abortEntry`) leaves the archive inconsistent;
   callers should discard it.
-- Gzip supports single-member files only (no concatenated members) and is not
-  streamed yet.
+- Gzip decompression supports concatenated members (pure-Nim deflate backend).
+  Gzip/zlib sink/stream APIs exist for compression and decompression, but the
+  compressed input is still buffered in memory (no incremental deflate input).
 - TAR write supports USTAR only: names must fit the 155/100 prefix/name split;
   GNU/PAX metadata is read (long name/pax `path`) but not written. tar.gz is
   assembled in memory and gzipped on `close`.

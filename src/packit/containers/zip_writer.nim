@@ -209,6 +209,180 @@ proc addFile*(w: ZipWriter; srcPath: string; archiveName: string = "";
   finally:
     s.close()
 
+proc addRawEntry*(w: ZipWriter; name: string; payload: openArray[byte];
+                  methodId: uint16; uncompSize: uint64; crc32v: uint32;
+                  modified: OptionTime = noneTime();
+                  comment: string = "";
+                  unixMode: uint32 = 0'u32) =
+  ## Add an entry whose payload is already compressed (raw-copy).
+  ##
+  ## The caller is responsible for supplying a payload/method/CRC/size that are
+  ## consistent with each other. This is useful for copying entries from another
+  ## ZIP without recompressing.
+  ensureOpen(w)
+  let normalized = normalizeZipName(name)
+  if isDirName(normalized):
+    raise packitFormat("Raw entry cannot be a directory name: " & name)
+  if w.hasEntryName(normalized):
+    raise packitFormat("Duplicate ZIP entry name: " & normalized)
+
+  let compSize = uint64(payload.len)
+  let (dosTime, dosDate) =
+    if modified.hasValue: toDosDateTime(modified.value) else: defaultDosDateTime()
+  let flags = FlagUtf8
+  let localOffset = uint64(w.stream.getPosition())
+  let versionNeeded = if needsZip64(uncompSize, compSize, localOffset): ZipVersionZip64
+                      elif methodId == ZipMethodDeflate: ZipVersionDefault
+                      else: ZipVersionStore
+
+  var localExtra: seq[byte] = @[]
+  var centralExtra: seq[byte] = @[]
+  if needsZip64(uncompSize, compSize, localOffset):
+    localExtra = buildZip64Extra(uncompSize, compSize, localOffset, includeOffset = false)
+    centralExtra = buildZip64Extra(uncompSize, compSize, localOffset, includeOffset = true)
+
+  writeLocalHeader(w.stream, normalized, flags, methodId, dosTime, dosDate,
+                   crc32v, compSize, uncompSize, versionNeeded, localExtra)
+  if payload.len > 0:
+    w.stream.writeAllBytes(payload)
+
+  w.entries.add(ZipEntryRecord(
+    info: EntryInfo(
+      name: normalized,
+      kind: ekFile,
+      size: uncompSize,
+      compressedSize: compSize,
+      crc32: crc32v,
+      modified: if modified.hasValue: modified else: noneTime(),
+      codec: codecKindFromMethod(methodId),
+      comment: comment,
+      unixMode: unixMode
+    ),
+    methodId: methodId,
+    flags: flags,
+    versionNeeded: versionNeeded,
+    localHeaderOffset: localOffset,
+    externalAttrs: (unixMode and 0xffff'u32) shl 16,
+    extra: centralExtra
+  ))
+
+proc addRawEntry*(w: ZipWriter; name: string; payload: Stream; compSize: uint64;
+                  methodId: uint16; uncompSize: uint64; crc32v: uint32;
+                  modified: OptionTime = noneTime();
+                  comment: string = "";
+                  unixMode: uint32 = 0'u32) =
+  ## Add a raw (already-compressed) entry by streaming `compSize` bytes from `payload`.
+  ##
+  ## This avoids buffering the compressed payload in memory.
+  ensureOpen(w)
+  if payload.isNil:
+    raise packitIO("Raw payload stream is nil")
+  let normalized = normalizeZipName(name)
+  if isDirName(normalized):
+    raise packitFormat("Raw entry cannot be a directory name: " & name)
+  if w.hasEntryName(normalized):
+    raise packitFormat("Duplicate ZIP entry name: " & normalized)
+
+  let (dosTime, dosDate) =
+    if modified.hasValue: toDosDateTime(modified.value) else: defaultDosDateTime()
+  let flags = FlagUtf8
+  let localOffset = uint64(w.stream.getPosition())
+  let versionNeeded = if needsZip64(uncompSize, compSize, localOffset): ZipVersionZip64
+                      elif methodId == ZipMethodDeflate: ZipVersionDefault
+                      else: ZipVersionStore
+
+  var localExtra: seq[byte] = @[]
+  var centralExtra: seq[byte] = @[]
+  if needsZip64(uncompSize, compSize, localOffset):
+    localExtra = buildZip64Extra(uncompSize, compSize, localOffset, includeOffset = false)
+    centralExtra = buildZip64Extra(uncompSize, compSize, localOffset, includeOffset = true)
+
+  writeLocalHeader(w.stream, normalized, flags, methodId, dosTime, dosDate,
+                   crc32v, compSize, uncompSize, versionNeeded, localExtra)
+
+  var remaining = compSize
+  var buf {.noinit.}: array[64 * 1024, byte]
+  while remaining > 0'u64:
+    let want = int(min(remaining, uint64(buf.len)))
+    let got = payload.readData(addr buf[0], want)
+    if got <= 0:
+      raise packitIO("Unexpected end of raw payload stream while copying ZIP entry: " & normalized)
+    w.stream.writeData(addr buf[0], got)
+    remaining -= uint64(got)
+
+  w.entries.add(ZipEntryRecord(
+    info: EntryInfo(
+      name: normalized,
+      kind: ekFile,
+      size: uncompSize,
+      compressedSize: compSize,
+      crc32: crc32v,
+      modified: if modified.hasValue: modified else: noneTime(),
+      codec: codecKindFromMethod(methodId),
+      comment: comment,
+      unixMode: unixMode
+    ),
+    methodId: methodId,
+    flags: flags,
+    versionNeeded: versionNeeded,
+    localHeaderOffset: localOffset,
+    externalAttrs: (unixMode and 0xffff'u32) shl 16,
+    extra: centralExtra
+  ))
+
+proc addRawEntry*(w: ZipWriter; rec: ZipEntryRecord; payload: openArray[byte];
+                  name: string = "") =
+  ## Add an existing ZIP record as a raw-copied entry.
+  ##
+  ## Preserves method, CRC, sizes, timestamps, comment, and Unix mode. If
+  ## `name` is non-empty it replaces the entry name.
+  ensureOpen(w)
+  let targetName = if name.len > 0: normalizeZipName(name) else: rec.info.name
+  if w.hasEntryName(targetName):
+    raise packitFormat("Duplicate ZIP entry name: " & targetName)
+  let isDir = isDirName(targetName) or rec.info.kind == ekDirectory
+  let normalized = if isDir and not targetName.endsWith("/"): targetName & "/" else: targetName
+
+  let compSize = uint64(payload.len)
+  let uncompSize = rec.info.size
+  let crc32v = rec.info.crc32
+  let (dosTime, dosDate) =
+    if rec.info.modified.hasValue: toDosDateTime(rec.info.modified.value) else: defaultDosDateTime()
+  let flags = rec.flags or FlagUtf8
+  let localOffset = uint64(w.stream.getPosition())
+  let versionNeeded = if needsZip64(uncompSize, compSize, localOffset): ZipVersionZip64 else: rec.versionNeeded
+
+  var localExtra: seq[byte] = @[]
+  var centralExtra: seq[byte] = @[]
+  if needsZip64(uncompSize, compSize, localOffset):
+    localExtra = buildZip64Extra(uncompSize, compSize, localOffset, includeOffset = false)
+    centralExtra = buildZip64Extra(uncompSize, compSize, localOffset, includeOffset = true)
+
+  writeLocalHeader(w.stream, normalized, flags, rec.methodId, dosTime, dosDate,
+                   crc32v, compSize, uncompSize, versionNeeded, localExtra)
+  if payload.len > 0:
+    w.stream.writeAllBytes(payload)
+
+  w.entries.add(ZipEntryRecord(
+    info: EntryInfo(
+      name: normalized,
+      kind: if isDir: ekDirectory else: ekFile,
+      size: if isDir: 0'u64 else: uncompSize,
+      compressedSize: if isDir: 0'u64 else: compSize,
+      crc32: if isDir: 0'u32 else: crc32v,
+      modified: rec.info.modified,
+      codec: codecKindFromMethod(rec.methodId),
+      comment: rec.info.comment,
+      unixMode: rec.info.unixMode
+    ),
+    methodId: if isDir: ZipMethodStore else: rec.methodId,
+    flags: flags,
+    versionNeeded: versionNeeded,
+    localHeaderOffset: localOffset,
+    externalAttrs: rec.externalAttrs,
+    extra: centralExtra
+  ))
+
 proc close*(w: ZipWriter) =
   ## Finalize the ZIP archive (write central directory and EOCD/ZIP64 EOCD).
   ensureOpen(w)

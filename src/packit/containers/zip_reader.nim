@@ -8,8 +8,10 @@ import ../types
 import ../errors
 import ../io
 import ../cp437
+import ../fsutil
 import ../codecs/codec_base
 import ./zip_format
+import ./zip_writer
 export zip_format
 
 # -----------------------------
@@ -267,7 +269,7 @@ proc parseCentralDirectory(data: seq[byte]; opts: ZipReadOptions): ZipArchive =
     entries.add(readCentralDirEntry(cr))
     inc count
 
-  ZipArchive(sourceKind: zskBytes, data: data, sourcePath: "", sourceSize: int64(data.len), entries: entries, nameIndex: buildNameIndex(entries), comment: comment, opts: opts)
+  ZipArchive(sourceKind: zskBytes, data: data, sourcePath: "", sourceSize: int64(data.len), entries: entries, nameIndex: buildNameIndex(entries), comment: comment, opts: opts, cdOffset: actualCdOffset, cdSize: cdSize)
 
 proc openZipBytes*(data: seq[byte]; opts: ZipReadOptions = defaultZipReadOptions()): ZipArchive =
   ## Parse a ZIP archive from in-memory bytes.
@@ -399,7 +401,9 @@ proc openZipFileFast(path: string; opts: ZipReadOptions): ZipArchive =
     entries: entries,
     nameIndex: buildNameIndex(entries),
     comment: comment,
-    opts: opts
+    opts: opts,
+    cdOffset: cdOffset,
+    cdSize: cdSize
   )
 
 proc openZipFile*(path: string; opts: ZipReadOptions = defaultZipReadOptions()): ZipArchive =
@@ -735,3 +739,172 @@ proc readEntryTo*(z: ZipArchive; name: string; dest: Stream): uint64 =
   if idx < 0:
     raise packitFormat("ZIP entry not found: " & name)
   readEntryTo(z, idx, dest)
+
+proc readEntryRaw*(z: ZipArchive; index: int): seq[byte] =
+  ## Read an entry's compressed payload bytes without decompressing.
+  ##
+  ## Useful for raw-copying entries into another archive.
+  if index < 0 or index >= z.entries.len:
+    raise packitFormat("ZIP entry index out of range: " & $index)
+  let rec = z.entries[index]
+  if rec.info.kind == ekDirectory:
+    return @[]
+  let (off, compSize) = readLocalPayloadRange(z, rec)
+  if compSize <= 0:
+    return @[]
+  z.readArchiveRange(off, compSize)
+
+proc readEntryRaw*(z: ZipArchive; name: string): seq[byte] =
+  ## Read an entry's compressed payload bytes without decompressing.
+  let idx = z.findEntryIndex(name)
+  if idx < 0:
+    raise packitFormat("ZIP entry not found: " & name)
+  readEntryRaw(z, idx)
+
+proc readEntryRawTo*(z: ZipArchive; index: int; dest: Stream): uint64 =
+  ## Stream an entry's compressed payload bytes to `dest` without decompressing.
+  ##
+  ## Returns the number of compressed bytes written.
+  if dest.isNil:
+    raise packitIO("Destination stream is nil")
+  if index < 0 or index >= z.entries.len:
+    raise packitFormat("ZIP entry index out of range: " & $index)
+  let rec = z.entries[index]
+  if rec.info.kind == ekDirectory:
+    return 0'u64
+  let (off, compSize) = readLocalPayloadRange(z, rec)
+  if compSize <= 0:
+    return 0'u64
+  var remaining = compSize
+  var pos = off
+  var buf {.noinit.}: array[64 * 1024, byte]
+  while remaining > 0:
+    let want = min(remaining, buf.len)
+    let chunk = z.readArchiveRange(pos, want)
+    if chunk.len <= 0:
+      raise packitIO("Unexpected end of archive while reading raw entry")
+    dest.writeData(unsafeAddr chunk[0], chunk.len)
+    inc result, uint64(chunk.len)
+    inc pos, int64(chunk.len)
+    dec remaining, chunk.len
+
+proc readEntryRawTo*(z: ZipArchive; name: string; dest: Stream): uint64 =
+  ## Stream an entry's compressed payload bytes to `dest` without decompressing.
+  let idx = z.findEntryIndex(name)
+  if idx < 0:
+    raise packitFormat("ZIP entry not found: " & name)
+  readEntryRawTo(z, idx, dest)
+
+proc copyEntriesTo*(z: ZipArchive; w: ZipWriter; names: openArray[string] = []) =
+  ## Append entries from `z` into `w` using raw-copy (no recompression).
+  ##
+  ## If `names` is empty, copies all entries. This is an in-memory/raw-copy
+  ## helper (not a streaming splice) and requires the target writer to be open.
+  if w.isNil:
+    raise packitIO("ZIP writer is nil")
+  if w.closed:
+    raise packitIO("ZIP writer is already closed")
+  var includeAll = names.len == 0
+  for i, rec in z.entries:
+    if not includeAll:
+      var wanted = false
+      for n in names:
+        let needle = try: normalizeZipName(n) except PackitFormatError: n
+        if rec.info.name == needle or rec.info.name == n:
+          wanted = true
+          break
+      if not wanted:
+        continue
+    if rec.info.kind == ekDirectory:
+      w.addDir(rec.info.name, modified = rec.info.modified, comment = rec.info.comment,
+               unixMode = rec.info.unixMode)
+    elif unixModeIsSymlink(rec.info.unixMode):
+      let target = toString(z.readEntryData(i))
+      w.addSymlink(rec.info.name, target, modified = rec.info.modified, mode = rec.info.unixMode)
+    else:
+      # Stream the compressed payload directly to the destination writer.
+      let (off, compSize) = readLocalPayloadRange(z, rec)
+      let normalized = rec.info.name
+      if w.hasEntryName(normalized):
+        raise packitFormat("Duplicate ZIP entry name: " & normalized)
+      let uncompSize = rec.info.size
+      let compSizeU = uint64(compSize)
+      let crc32v = rec.info.crc32
+      let (dosTime, dosDate) =
+        if rec.info.modified.hasValue: toDosDateTime(rec.info.modified.value) else: defaultDosDateTime()
+      let flags = rec.flags or FlagUtf8
+      let localOffset = uint64(w.stream.getPosition())
+      let versionNeeded = if needsZip64(uncompSize, compSizeU, localOffset): ZipVersionZip64 else: rec.versionNeeded
+      var localExtra: seq[byte] = @[]
+      var centralExtra: seq[byte] = @[]
+      if needsZip64(uncompSize, compSizeU, localOffset):
+        localExtra = buildZip64Extra(uncompSize, compSizeU, localOffset, includeOffset = false)
+        centralExtra = buildZip64Extra(uncompSize, compSizeU, localOffset, includeOffset = true)
+      writeLocalHeader(w.stream, normalized, flags, rec.methodId, dosTime, dosDate,
+                       crc32v, compSizeU, uncompSize, versionNeeded, localExtra)
+      var remaining = compSize
+      var pos = off
+      var buf {.noinit.}: array[64 * 1024, byte]
+      while remaining > 0:
+        let want = min(remaining, buf.len)
+        let chunk = z.readArchiveRange(pos, want)
+        if chunk.len <= 0:
+          raise packitIO("Unexpected end of archive while raw-copying ZIP entry")
+        w.stream.writeData(unsafeAddr chunk[0], chunk.len)
+        inc pos, int64(chunk.len)
+        dec remaining, chunk.len
+      w.entries.add(ZipEntryRecord(
+        info: EntryInfo(
+          name: normalized,
+          kind: ekFile,
+          size: uncompSize,
+          compressedSize: compSizeU,
+          crc32: crc32v,
+          modified: rec.info.modified,
+          codec: codecKindFromMethod(rec.methodId),
+          comment: rec.info.comment,
+          unixMode: rec.info.unixMode
+        ),
+        methodId: rec.methodId,
+        flags: flags,
+        versionNeeded: versionNeeded,
+        localHeaderOffset: localOffset,
+        externalAttrs: rec.externalAttrs,
+        extra: centralExtra
+      ))
+
+proc newZipRewriteWriter*(src: ZipArchive; destPath: string;
+                          opts: ZipWriteOptions = defaultZipWriteOptions()): ZipWriter =
+  ## Create a writer for `destPath` preloaded with raw-copied entries from `src`.
+  ##
+  ## This enables safe "append by rewrite": copy existing entries without
+  ## recompression, then add new entries, then close. It does not modify
+  ## `src` in place.
+  result = newZipFileWriter(destPath, opts)
+  try:
+    src.copyEntriesTo(result)
+  except CatchableError:
+    let err = getCurrentException()
+    if not result.isNil and not result.closed:
+      try:
+        result.stream.flush()
+        if result.ownsStream:
+          result.stream.close()
+        result.closed = true
+      except CatchableError:
+        discard
+    raise err
+
+proc openZipRewriteWriter*(srcPath, destPath: string;
+                           readOpts: ZipReadOptions = defaultZipReadOptions();
+                           writeOpts: ZipWriteOptions = defaultZipWriteOptions()): ZipWriter =
+  ## Open `srcPath` and create a rewrite writer for `destPath`.
+  ##
+  ## Existing entries are raw-copied into the writer (no recompression). The
+  ## caller can then add entries and `close()` the writer. The source archive is
+  ## closed before returning. This is a portable append-by-rewrite path.
+  var src = openZipFile(srcPath, readOpts)
+  try:
+    result = newZipRewriteWriter(src, destPath, writeOpts)
+  finally:
+    close(src)

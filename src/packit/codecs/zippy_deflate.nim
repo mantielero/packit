@@ -50,3 +50,12 @@ method decompress*(c: ZippyDeflateCodec; input: openArray[byte];
   except CatchableError as e:
     raise packitCodec("zippy deflate decompress failed: " & e.msg)
   ensureWithinLimit(result.len, opts)
+
+method decompressToSink*(c: ZippyDeflateCodec; input: openArray[byte]; sink: DataSink;
+                         opts: CodecOptions = defaultCodecOptions()): uint64 =
+  ## zippy does not expose a streaming inflate API; enforce the limit after
+  ## decompression (known limitation) and then emit the result as one chunk.
+  let data = c.decompress(input, opts)
+  if data.len > 0:
+    sink(data)
+  uint64(data.len)

@@ -14,6 +14,7 @@
 
 import std/os
 import std/strutils
+import std/streams
 import ./packit/errors
 import ./packit/types
 import ./packit/io
@@ -79,3 +80,51 @@ proc extractZipFile*(zipPath: string; destDir: string;
   ## Extract a ZIP file to `destDir`.
   let z = openZipFile(zipPath, opts)
   extractAll(z, destDir)
+
+proc appendToZipFile*(srcPath, destPath: string;
+                      add: proc(w: ZipWriter);
+                      readOpts: ZipReadOptions = defaultZipReadOptions();
+                      writeOpts: ZipWriteOptions = defaultZipWriteOptions()) =
+  ## Append entries to a ZIP by rewriting it to `destPath`.
+  ##
+  ## Existing entries are raw-copied (no recompression). The callback `add`
+  ## receives the open writer and may add new entries before it is closed.
+  ## The source file is never modified in place.
+  var w = openZipRewriteWriter(srcPath, destPath, readOpts, writeOpts)
+  var ok = false
+  try:
+    add(w)
+    w.close()
+    ok = true
+  finally:
+    if not ok and not w.isNil and not w.closed:
+      try:
+        w.stream.flush()
+        if w.ownsStream:
+          w.stream.close()
+        w.closed = true
+      except CatchableError:
+        discard
+
+proc appendZipFile*(path: string;
+                    add: proc(w: ZipWriter);
+                    readOpts: ZipReadOptions = defaultZipReadOptions();
+                    writeOpts: ZipWriteOptions = defaultZipWriteOptions()) =
+  ## Append entries to an existing ZIP by rewriting it safely.
+  ##
+  ## The archive is rewritten to a temporary file next to `path` and then
+  ## replaces it. Existing entries are raw-copied (no recompression).
+  let tmp = path & ".packit.tmp"
+  var ok = false
+  try:
+    appendToZipFile(path, tmp, add, readOpts, writeOpts)
+    if fileExists(path):
+      removeFile(path)
+    moveFile(tmp, path)
+    ok = true
+  finally:
+    if not ok and fileExists(tmp):
+      try:
+        removeFile(tmp)
+      except CatchableError:
+        discard

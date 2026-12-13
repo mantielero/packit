@@ -4,6 +4,8 @@ import std/sequtils
 import std/streams
 import std/times
 import packit
+import packit/containers/zip_reader
+import packit/containers/zip_writer
 
 proc bytes(s: string): seq[byte] =
   result = newSeq[byte](s.len)
@@ -357,3 +359,176 @@ suite "phase 1 regressions":
 
     let got = getLastModificationTime(outDir / "t.txt")
     check abs(got.toUnix - ts.toUnix) <= 2
+
+  test "raw-copy preserves compressed payload and metadata":
+    let srcZip = getTempDir() / "packit_raw_src.zip"
+    let dstZip = getTempDir() / "packit_raw_dst.zip"
+    defer:
+      if fileExists(srcZip): removeFile(srcZip)
+      if fileExists(dstZip): removeFile(dstZip)
+
+    let payload = bytes("raw copy payload\n")
+    var w = newZipFileWriter(srcZip, ZipWriteOptions(compression: ccDeflate, level: CompressionLevel(6), comment: ""))
+    w.addEntry("a.txt", payload, compression = ccDeflate)
+    w.close()
+
+    var src = openZipFile(srcZip)
+    let raw = src.readEntryRaw("a.txt")
+    let info = src.getEntry("a.txt")
+    check raw.len > 0
+    check uint64(raw.len) == info.compressedSize
+
+    var outW = newZipFileWriter(dstZip)
+    outW.addRawEntry("copied.txt", raw, ZipMethodDeflate, info.size, info.crc32,
+                     modified = info.modified, unixMode = info.unixMode)
+    outW.close()
+    src.close()
+
+    var dst = openZipFile(dstZip)
+    check asString(dst.readEntryData("copied.txt")) == "raw copy payload\n"
+    check dst.getEntry("copied.txt").codec == ccDeflate
+    check dst.getEntry("copied.txt").crc32 == info.crc32
+    dst.close()
+
+  test "copyEntriesTo raw-copies selected entries":
+    let srcZip = getTempDir() / "packit_copy_src.zip"
+    let dstZip = getTempDir() / "packit_copy_dst.zip"
+    defer:
+      if fileExists(srcZip): removeFile(srcZip)
+      if fileExists(dstZip): removeFile(dstZip)
+
+    let payload = bytes("copy me")
+    var w = newZipFileWriter(srcZip, ZipWriteOptions(compression: ccDeflate, level: CompressionLevel(6), comment: ""))
+    w.addEntry("keep.txt", payload, compression = ccDeflate)
+    w.addEntry("skip.txt", bytes("nope"), compression = ccStore)
+    w.close()
+
+    var src = openZipFile(srcZip)
+    var outW = newZipFileWriter(dstZip)
+    src.copyEntriesTo(outW, ["keep.txt"])
+    outW.close()
+    src.close()
+
+    var dst = openZipFile(dstZip)
+    check dst.entryCount() == 1
+    check asString(dst.readEntryData("keep.txt")) == "copy me"
+    check dst.getEntry("keep.txt").codec == ccDeflate
+    dst.close()
+
+  test "readEntryRawTo and addRawEntry(stream) copy payloads":
+    let srcZip = getTempDir() / "packit_rawstream_src.zip"
+    let dstZip = getTempDir() / "packit_rawstream_dst.zip"
+    defer:
+      if fileExists(srcZip): removeFile(srcZip)
+      if fileExists(dstZip): removeFile(dstZip)
+
+    let payload = bytes("streamed raw copy")
+    var w = newZipFileWriter(srcZip, ZipWriteOptions(compression: ccDeflate, level: CompressionLevel(6), comment: ""))
+    w.addEntry("a.txt", payload, compression = ccDeflate)
+    w.close()
+
+    var src = openZipFile(srcZip)
+    let info = src.getEntry("a.txt")
+    let rawBuf = newStringStream()
+    let n = src.readEntryRawTo("a.txt", rawBuf)
+    check n == info.compressedSize
+    rawBuf.setPosition(0)
+
+    var outW = newZipFileWriter(dstZip)
+    outW.addRawEntry("b.txt", rawBuf, info.compressedSize, ZipMethodDeflate,
+                     info.size, info.crc32, modified = info.modified)
+    outW.close()
+    src.close()
+
+    var dst = openZipFile(dstZip)
+    check asString(dst.readEntryData("b.txt")) == "streamed raw copy"
+    dst.close()
+
+  test "rewrite writer appends by copying existing entries":
+    let srcZip = getTempDir() / "packit_rewrite_src.zip"
+    let dstZip = getTempDir() / "packit_rewrite_dst.zip"
+    defer:
+      if fileExists(srcZip): removeFile(srcZip)
+      if fileExists(dstZip): removeFile(dstZip)
+
+    var w = newZipFileWriter(srcZip, ZipWriteOptions(compression: ccDeflate, level: CompressionLevel(6), comment: ""))
+    w.addEntry("old.txt", bytes("old"), compression = ccDeflate)
+    w.close()
+
+    var src = openZipFile(srcZip)
+    var rw = newZipRewriteWriter(src, dstZip)
+    rw.addEntry("new.txt", bytes("new"), compression = ccStore)
+    rw.close()
+    src.close()
+
+    var dst = openZipFile(dstZip)
+    check dst.entryCount() == 2
+    check asString(dst.readEntryData("old.txt")) == "old"
+    check asString(dst.readEntryData("new.txt")) == "new"
+    check dst.getEntry("old.txt").codec == ccDeflate
+    dst.close()
+
+  test "openZipRewriteWriter copies and appends":
+    let srcZip = getTempDir() / "packit_rewrite2_src.zip"
+    let dstZip = getTempDir() / "packit_rewrite2_dst.zip"
+    defer:
+      if fileExists(srcZip): removeFile(srcZip)
+      if fileExists(dstZip): removeFile(dstZip)
+
+    var w = newZipFileWriter(srcZip)
+    w.addEntry("a.txt", bytes("A"))
+    w.close()
+
+    var rw = openZipRewriteWriter(srcZip, dstZip)
+    rw.addEntry("b.txt", bytes("B"))
+    rw.close()
+
+    var z = openZipFile(dstZip)
+    check z.entryCount() == 2
+    check asString(z.readEntryData("a.txt")) == "A"
+    check asString(z.readEntryData("b.txt")) == "B"
+    z.close()
+
+  test "appendToZipFile rewrites without touching source":
+    let srcZip = getTempDir() / "packit_append_src.zip"
+    let dstZip = getTempDir() / "packit_append_dst.zip"
+    defer:
+      if fileExists(srcZip): removeFile(srcZip)
+      if fileExists(dstZip): removeFile(dstZip)
+
+    var w = newZipFileWriter(srcZip)
+    w.addEntry("a.txt", bytes("A"))
+    w.close()
+
+    appendToZipFile(srcZip, dstZip, proc(x: ZipWriter) =
+      x.addEntry("b.txt", bytes("B"))
+    )
+
+    var src = openZipFile(srcZip)
+    check src.entryCount() == 1
+    src.close()
+
+    var dst = openZipFile(dstZip)
+    check dst.entryCount() == 2
+    check asString(dst.readEntryData("a.txt")) == "A"
+    check asString(dst.readEntryData("b.txt")) == "B"
+    dst.close()
+
+  test "appendZipFile rewrites file in place safely":
+    let zipPath = getTempDir() / "packit_append_inplace.zip"
+    defer:
+      if fileExists(zipPath): removeFile(zipPath)
+
+    var w = newZipFileWriter(zipPath)
+    w.addEntry("a.txt", bytes("A"))
+    w.close()
+
+    appendZipFile(zipPath, proc(x: ZipWriter) =
+      x.addEntry("b.txt", bytes("B"))
+    )
+
+    var z = openZipFile(zipPath)
+    check z.entryCount() == 2
+    check asString(z.readEntryData("a.txt")) == "A"
+    check asString(z.readEntryData("b.txt")) == "B"
+    z.close()

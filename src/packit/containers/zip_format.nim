@@ -59,6 +59,8 @@ type
     nameIndex*: Table[string, int]
     comment*: string
     opts*: ZipReadOptions
+    cdOffset*: uint64
+    cdSize*: uint64
 
   ZipWriter* = ref object
     ## Streaming/buffered ZIP writer.

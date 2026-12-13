@@ -1,13 +1,15 @@
 ## Gzip (RFC 1952) single-stream wrapper around the deflate codec.
 ##
 ## This is a container layer: it adds the gzip header/footer around a raw
-## DEFLATE stream. Only single-member files are supported.
+## DEFLATE stream. Decompression supports concatenated members (RFC 1952).
 
 import std/sequtils
+import std/streams
 import ../types
 import ../errors
 import ../io
 import ../codecs/registry
+import ../codecs/deflate as deflate_codec
 
 const
   GzipMagic0* = 0x1f'u8
@@ -45,56 +47,172 @@ proc gzipCompress*(data: openArray[byte];
   for shift in [0, 8, 16, 24]:
     result.add(byte((isize shr shift) and 0xff'u32))
 
+proc gzipCompress*(input: Stream;
+                   level: CompressionLevel = CompressionLevel(6)): seq[byte] =
+  ## Compress bytes read from `input` into a single-member gzip stream.
+  ##
+  ## The input is buffered in memory (codec compression is not incremental yet).
+  if input.isNil:
+    raise packitIO("Input stream is nil")
+  gzipCompress(readAllBytes(input), level)
+
 proc readU32LEAt(data: openArray[byte]; pos: int): uint32 =
   uint32(data[pos]) or (uint32(data[pos + 1]) shl 8) or
     (uint32(data[pos + 2]) shl 16) or (uint32(data[pos + 3]) shl 24)
 
-proc gzipDecompress*(data: openArray[byte];
-                     maxDecompressed: uint64 = 0'u64): seq[byte] =
-  ## Decompress a single-member gzip stream.
-  ##
-  ## Verifies the gzip CRC32 and ISIZE fields. Raises `PackitFormatError` for
-  ## malformed headers/trailers and `PackitCodecError` for deflate failures.
-  if data.len < 18:
-    raise packitFormat("Gzip data too small")
-  if data[0] != GzipMagic0 or data[1] != GzipMagic1:
+proc skipGzipHeader(data: openArray[byte]; start: int): int =
+  ## Return the offset of the deflate payload for the gzip member at `start`.
+  if start + 10 > data.len:
+    raise packitFormat("Truncated gzip header")
+  if data[start] != GzipMagic0 or data[start + 1] != GzipMagic1:
     raise packitFormat("Invalid gzip magic")
-  if data[2] != GzipMethodDeflate:
-    raise packitFormat("Unsupported gzip compression method: " & $data[2])
-  let flags = data[3]
-  var pos = 10
+  if data[start + 2] != GzipMethodDeflate:
+    raise packitFormat("Unsupported gzip compression method: " & $data[start + 2])
+  let flags = data[start + 3]
+  var pos = start + 10
   if (flags and GzipFlagExtra) != 0'u8:
-    if pos + 2 > data.len - 8:
+    if pos + 2 > data.len:
       raise packitFormat("Truncated gzip extra field")
     let xlen = int(data[pos]) or (int(data[pos + 1]) shl 8)
-    pos += 2 + xlen
+    pos += 2
+    if pos + xlen > data.len:
+      raise packitFormat("Truncated gzip extra field")
+    pos += xlen
   if (flags and GzipFlagName) != 0'u8:
-    while pos < data.len - 8 and data[pos] != 0'u8:
+    while pos < data.len and data[pos] != 0'u8:
       inc pos
+    if pos >= data.len:
+      raise packitFormat("Truncated gzip name")
     inc pos # NUL terminator
   if (flags and GzipFlagComment) != 0'u8:
-    while pos < data.len - 8 and data[pos] != 0'u8:
+    while pos < data.len and data[pos] != 0'u8:
       inc pos
+    if pos >= data.len:
+      raise packitFormat("Truncated gzip comment")
     inc pos
   if (flags and GzipFlagHeaderCrc) != 0'u8:
+    if pos + 2 > data.len:
+      raise packitFormat("Truncated gzip header CRC")
     pos += 2
-
-  if pos > data.len - 8:
+  if pos > data.len:
     raise packitFormat("Truncated gzip header")
+  pos
 
-  let payloadEnd = data.len - 8
+proc gzipDecompressToSink*(data: openArray[byte]; sink: DataSink;
+                           maxDecompressed: uint64 = 0'u64): uint64 =
+  ## Decompress a gzip stream and emit output chunks to `sink`.
+  ##
+  ## Supports concatenated members (RFC 1952). With the pure-Nim deflate
+  ## backend, output is streamed with a 32 KiB history window instead of
+  ## materializing each member as a whole buffer.
+  if data.len < 18:
+    raise packitFormat("Gzip data too small")
+
   let codec = makeCodec(ccDeflate)
-  var opts = defaultCodecOptions()
-  opts.maxDecompressedSize = maxDecompressed
-  var payload: seq[byte] = @[]
-  if payloadEnd > pos:
-    payload = data.toOpenArray(pos, payloadEnd - 1).toSeq()
-  result = codec.decompress(payload, opts)
+  result = 0'u64
+  var pos = 0
+  var memberCount = 0
+  while pos < data.len:
+    let payloadStart = skipGzipHeader(data, pos)
+    if payloadStart > data.len - 8:
+      raise packitFormat("Truncated gzip header")
 
-  let expectedCrc = readU32LEAt(data, payloadEnd)
-  let expectedSize = readU32LEAt(data, payloadEnd + 4)
-  if crc32(result) != expectedCrc:
-    raise packitChecksum("Gzip CRC32 mismatch")
-  if uint32(uint64(result.len) and 0xffffffff'u64) != expectedSize:
-    raise packitFormat("Gzip ISIZE mismatch (expected " & $expectedSize &
-      ", got " & $result.len & ")")
+    var payloadEnd = payloadStart
+    var crcState = crc32Init()
+    var memberSize: uint64 = 0'u64
+    let sinkWithCrc: DataSink = proc(chunk: openArray[byte]) =
+      if chunk.len == 0:
+        return
+      crcState = crc32Feed(crcState, chunk)
+      inc memberSize, uint64(chunk.len)
+      sink(chunk)
+
+    if codec of deflate_codec.DeflateCodec:
+      var maxOut: uint64 = 0'u64
+      if maxDecompressed > 0'u64:
+        if result >= maxDecompressed:
+          raise packitLimit("Gzip decompressed size exceeds limit")
+        maxOut = maxDecompressed - result
+      let avail = if data.len - 8 > payloadStart: data.len - 8 - payloadStart else: 0
+      var payload: seq[byte] = @[]
+      if avail > 0:
+        payload = data.toOpenArray(payloadStart, payloadStart + avail - 1).toSeq()
+      let consumed = deflate_codec.inflateToSinkConsumed(payload, sinkWithCrc, maxOut).consumed
+      payloadEnd = payloadStart + consumed
+    else:
+      if memberCount > 0:
+        raise packitUnsupported("Concatenated gzip members require the pure-Nim deflate backend")
+      var opts = defaultCodecOptions()
+      if maxDecompressed > 0'u64:
+        opts.maxDecompressedSize = maxDecompressed
+      var payload: seq[byte] = @[]
+      let singleEnd = data.len - 8
+      if singleEnd > payloadStart:
+        payload = data.toOpenArray(payloadStart, singleEnd - 1).toSeq()
+      discard codec.decompressToSink(payload, sinkWithCrc, opts)
+      payloadEnd = singleEnd
+
+    if payloadEnd < payloadStart or payloadEnd + 8 > data.len:
+      raise packitFormat("Truncated gzip trailer")
+
+    let expectedCrc = readU32LEAt(data, payloadEnd)
+    let expectedSize = readU32LEAt(data, payloadEnd + 4)
+    if crc32Finish(crcState) != expectedCrc:
+      raise packitChecksum("Gzip CRC32 mismatch")
+    if uint32(memberSize and 0xffffffff'u64) != expectedSize:
+      raise packitFormat("Gzip ISIZE mismatch (expected " & $expectedSize &
+        ", got " & $memberSize & ")")
+    if maxDecompressed > 0'u64 and result + memberSize > maxDecompressed:
+      raise packitLimit("Gzip decompressed size exceeds limit")
+
+    result += memberSize
+    pos = payloadEnd + 8
+    inc memberCount
+
+  if memberCount == 0:
+    raise packitFormat("Gzip data too small")
+
+proc gzipDecompress*(data: openArray[byte];
+                     maxDecompressed: uint64 = 0'u64): seq[byte] =
+  ## Decompress a gzip stream.
+  ##
+  ## Supports concatenated members (RFC 1952): the output of each member is
+  ## appended in order. CRC32 and ISIZE are verified per member.
+  var outBuf: seq[byte] = @[]
+  let sink: DataSink = proc(chunk: openArray[byte]) =
+    if chunk.len > 0:
+      outBuf.add(chunk)
+  discard gzipDecompressToSink(data, sink, maxDecompressed)
+  outBuf
+
+proc gzipDecompressToStream*(data: openArray[byte]; outStream: Stream;
+                             maxDecompressed: uint64 = 0'u64): uint64 =
+  ## Decompress a gzip stream into `outStream`.
+  if outStream.isNil:
+    raise packitIO("Output stream is nil")
+  let sink: DataSink = proc(chunk: openArray[byte]) =
+    if chunk.len > 0:
+      outStream.writeData(unsafeAddr chunk[0], chunk.len)
+  gzipDecompressToSink(data, sink, maxDecompressed)
+
+proc gzipDecompress*(input: Stream; maxDecompressed: uint64 = 0'u64): seq[byte] =
+  ## Decompress a gzip stream read from `input`.
+  ##
+  ## The compressed input is buffered in memory (the deflate decoder is not
+  ## incremental yet); output is assembled via the sink API.
+  gzipDecompress(readAllBytes(input), maxDecompressed)
+
+proc gzipDecompressToSink*(input: Stream; sink: DataSink;
+                           maxDecompressed: uint64 = 0'u64): uint64 =
+  ## Decompress a gzip stream read from `input`, emitting chunks to `sink`.
+  gzipDecompressToSink(readAllBytes(input), sink, maxDecompressed)
+
+proc gzipDecompressToStream*(input: Stream; outStream: Stream;
+                             maxDecompressed: uint64 = 0'u64): uint64 =
+  ## Decompress a gzip stream read from `input` into `outStream`.
+  gzipDecompressToSink(input, proc(chunk: openArray[byte]) =
+    if chunk.len > 0:
+      if outStream.isNil:
+        raise packitIO("Output stream is nil")
+      outStream.writeData(unsafeAddr chunk[0], chunk.len)
+  , maxDecompressed)

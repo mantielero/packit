@@ -4,6 +4,7 @@
 ## big-endian Adler-32 trailer around a raw DEFLATE stream.
 
 import std/sequtils
+import std/streams
 import ../types
 import ../errors
 import ../io
@@ -41,16 +42,41 @@ proc zlibCompress*(data: openArray[byte];
   result.add(byte((adler shr 8) and 0xff'u32))
   result.add(byte(adler and 0xff'u32))
 
+proc zlibCompress*(input: Stream;
+                   level: CompressionLevel = CompressionLevel(6)): seq[byte] =
+  ## Compress bytes read from `input` into a zlib stream.
+  ##
+  ## The input is buffered in memory (codec compression is not incremental yet).
+  if input.isNil:
+    raise packitIO("Input stream is nil")
+  zlibCompress(readAllBytes(input), level)
+
 proc readU32BEAt(data: openArray[byte]; pos: int): uint32 =
   (uint32(data[pos]) shl 24) or (uint32(data[pos + 1]) shl 16) or
     (uint32(data[pos + 2]) shl 8) or uint32(data[pos + 3])
 
-proc zlibDecompress*(data: openArray[byte];
-                     maxDecompressed: uint64 = 0'u64): seq[byte] =
-  ## Decompress a zlib stream.
+const Adler32Mod = 65521'u32
+
+proc adler32Feed(state: uint32; data: openArray[byte]): uint32 =
+  var a = state and 0xffff'u32
+  var b = (state shr 16) and 0xffff'u32
+  var i = 0
+  while i < data.len:
+    let stop = min(i + 5552, data.len)
+    while i < stop:
+      a += uint32(data[i])
+      b += a
+      inc i
+    a = a mod Adler32Mod
+    b = b mod Adler32Mod
+  (b shl 16) or a
+
+proc zlibDecompressToSink*(data: openArray[byte]; sink: DataSink;
+                           maxDecompressed: uint64 = 0'u64): uint64 =
+  ## Decompress a zlib stream and emit output chunks to `sink`.
   ##
-  ## Verifies the header, Adler-32 checksum, and rejects preset dictionaries
-  ## (FDICT), which are not supported.
+  ## Verifies the header and Adler-32 checksum. Output is streamed through the
+  ## codec's `decompressToSink` (bounded for the pure-Nim deflate backend).
   if data.len < 6:
     raise packitFormat("Zlib data too small")
   let cmf = data[0]
@@ -71,8 +97,63 @@ proc zlibDecompress*(data: openArray[byte];
   var payload: seq[byte] = @[]
   if payloadEnd > 2:
     payload = data.toOpenArray(2, payloadEnd - 1).toSeq()
-  result = codec.decompress(payload, opts)
+
+  var adler: uint32 = 1'u32
+  var total: uint64 = 0'u64
+  let sinkWithAdler: DataSink = proc(chunk: openArray[byte]) =
+    if chunk.len == 0:
+      return
+    adler = adler32Feed(adler, chunk)
+    inc total, uint64(chunk.len)
+    sink(chunk)
+  discard codec.decompressToSink(payload, sinkWithAdler, opts)
 
   let expected = readU32BEAt(data, payloadEnd)
-  if adler32(result) != expected:
+  if adler != expected:
     raise packitChecksum("Zlib Adler-32 mismatch")
+  result = total
+
+proc zlibDecompress*(data: openArray[byte];
+                     maxDecompressed: uint64 = 0'u64): seq[byte] =
+  ## Decompress a zlib stream.
+  ##
+  ## Verifies the header, Adler-32 checksum, and rejects preset dictionaries
+  ## (FDICT), which are not supported.
+  var outBuf: seq[byte] = @[]
+  let sink: DataSink = proc(chunk: openArray[byte]) =
+    if chunk.len > 0:
+      outBuf.add(chunk)
+  discard zlibDecompressToSink(data, sink, maxDecompressed)
+  outBuf
+
+proc zlibDecompressToStream*(data: openArray[byte]; outStream: Stream;
+                             maxDecompressed: uint64 = 0'u64): uint64 =
+  ## Decompress a zlib stream into `outStream`.
+  if outStream.isNil:
+    raise packitIO("Output stream is nil")
+  let sink: DataSink = proc(chunk: openArray[byte]) =
+    if chunk.len > 0:
+      outStream.writeData(unsafeAddr chunk[0], chunk.len)
+  zlibDecompressToSink(data, sink, maxDecompressed)
+
+proc zlibDecompress*(input: Stream; maxDecompressed: uint64 = 0'u64): seq[byte] =
+  ## Decompress a zlib stream read from `input`.
+  ##
+  ## The compressed input is buffered in memory (the deflate decoder is not
+  ## incremental yet); output is assembled via the sink API.
+  zlibDecompress(readAllBytes(input), maxDecompressed)
+
+proc zlibDecompressToSink*(input: Stream; sink: DataSink;
+                           maxDecompressed: uint64 = 0'u64): uint64 =
+  ## Decompress a zlib stream read from `input`, emitting chunks to `sink`.
+  zlibDecompressToSink(readAllBytes(input), sink, maxDecompressed)
+
+proc zlibDecompressToStream*(input: Stream; outStream: Stream;
+                             maxDecompressed: uint64 = 0'u64): uint64 =
+  ## Decompress a zlib stream read from `input` into `outStream`.
+  zlibDecompressToSink(input, proc(chunk: openArray[byte]) =
+    if chunk.len > 0:
+      if outStream.isNil:
+        raise packitIO("Output stream is nil")
+      outStream.writeData(unsafeAddr chunk[0], chunk.len)
+  , maxDecompressed)
