@@ -1,0 +1,293 @@
+## Pure Nim DEFLATE (RFC 1951) decompression.
+##
+## Supports stored, fixed-Huffman, and dynamic-Huffman blocks, plus a
+## bounded-memory sink variant (32 KiB history window).
+
+import ../types
+import ../errors
+import ./codec_base
+import ./deflate_common
+export deflate_common
+
+# Inflate (decompression)
+# -----------------------------
+
+proc copyMatch(outBuf: var seq[byte]; dist: int; length: int; maxOut: uint64) =
+  if dist <= 0 or dist > outBuf.len:
+    raise packitCodec("Invalid back-reference distance")
+  if maxOut > 0'u64 and uint64(outBuf.len) + uint64(length) > maxOut:
+    raise packitLimit("Decompressed size exceeds limit (" & $maxOut & " bytes)")
+  let start = outBuf.len - dist
+  var i = 0
+  # Byte-by-byte to handle overlapping matches.
+  while i < length:
+    outBuf.add(outBuf[start + (i mod dist)])
+    inc i
+
+proc inflateStored(br: var BitReader; outBuf: var seq[byte]; maxOut: uint64) =
+  br.alignToByte()
+  # Read LEN and NLEN directly from byte stream.
+  if br.bitCount != 0:
+    # Should be aligned, but be safe.
+    br.bitBuf = 0
+    br.bitCount = 0
+  if br.pos + 4 > br.data.len:
+    raise packitCodec("Truncated stored deflate block")
+  let len = int(br.data[br.pos]) or (int(br.data[br.pos + 1]) shl 8)
+  let nlen = int(br.data[br.pos + 2]) or (int(br.data[br.pos + 3]) shl 8)
+  br.pos += 4
+  if (len xor 0xffff) != nlen:
+    raise packitCodec("Invalid stored block length")
+  if br.pos + len > br.data.len:
+    raise packitCodec("Truncated stored block data")
+  if maxOut > 0'u64 and uint64(outBuf.len) + uint64(len) > maxOut:
+    raise packitLimit("Decompressed size exceeds limit (" & $maxOut & " bytes)")
+  let start = outBuf.len
+  outBuf.setLen(start + len)
+  if len > 0:
+    copyMem(addr outBuf[start], addr br.data[br.pos], len)
+  br.pos += len
+
+proc decodeCodeLengths(br: var BitReader; nLitLen, nDist, nCodeLen: int): (HuffTree, HuffTree) =
+  # Read code length alphabet in the prescribed order.
+  const codeLenOrder = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+  var codeLenLengths = newSeq[int](19)
+  for i in 0 ..< nCodeLen:
+    codeLenLengths[codeLenOrder[i]] = int(readBits(br, 3))
+  let codeLenTree = buildTree(codeLenLengths, 7)
+
+  var allLengths = newSeq[int](nLitLen + nDist)
+  var i = 0
+  while i < allLengths.len:
+    let sym = decodeSymbol(br, codeLenTree)
+    if sym >= 0 and sym <= 15:
+      allLengths[i] = sym
+      inc i
+    elif sym == 16:
+      if i == 0:
+        raise packitCodec("Invalid deflate code length repeat")
+      let repeatCount = 3 + int(readBits(br, 2))
+      if i + repeatCount > allLengths.len:
+        raise packitCodec("Code length repeat exceeds alphabet")
+      let prev = allLengths[i - 1]
+      for _ in 0 ..< repeatCount:
+        allLengths[i] = prev
+        inc i
+    elif sym == 17:
+      let repeatCount = 3 + int(readBits(br, 3))
+      if i + repeatCount > allLengths.len:
+        raise packitCodec("Code length zero-run exceeds alphabet")
+      for _ in 0 ..< repeatCount:
+        allLengths[i] = 0
+        inc i
+    elif sym == 18:
+      let repeatCount = 11 + int(readBits(br, 7))
+      if i + repeatCount > allLengths.len:
+        raise packitCodec("Code length zero-run exceeds alphabet")
+      for _ in 0 ..< repeatCount:
+        allLengths[i] = 0
+        inc i
+    else:
+      raise packitCodec("Invalid code length symbol: " & $sym)
+
+  if i != allLengths.len:
+    raise packitCodec("Incomplete code length table")
+
+  let litLenLengths = allLengths[0 ..< nLitLen]
+  let distLengths = allLengths[nLitLen ..< allLengths.len]
+  let litTree = buildTree(litLenLengths, 15)
+  let distTree = buildTree(distLengths, 15)
+  (litTree, distTree)
+
+proc inflateBlock(br: var BitReader; outBuf: var seq[byte]; maxOut: uint64; litTree, distTree: HuffTree) =
+  while true:
+    let sym = decodeSymbol(br, litTree)
+    if sym < 256:
+      if maxOut > 0'u64 and uint64(outBuf.len) + 1'u64 > maxOut:
+        raise packitLimit("Decompressed size exceeds limit (" & $maxOut & " bytes)")
+      outBuf.add(byte(sym))
+    elif sym == 256:
+      break
+    else:
+      let length = lengthFromCode(br, sym)
+      let distCode = decodeSymbol(br, distTree)
+      let dist = distFromCode(br, distCode)
+      copyMatch(outBuf, dist, length, maxOut)
+
+proc inflateConsumed*(input: openArray[byte]; maxOut: uint64 = 0'u64): tuple[output: seq[byte], consumed: int] =
+  ## Decompress a raw DEFLATE stream and report how many input bytes were consumed.
+  ##
+  ## `consumed` is the number of bytes the deflate stream occupies (rounded up
+  ## to a whole byte when the stream ends mid-byte). This supports concatenated
+  ## stream containers such as gzip.
+  if input.len == 0:
+    return (@[], 0)
+  var data = newSeq[byte](input.len)
+  if input.len > 0:
+    copyMem(addr data[0], unsafeAddr input[0], input.len)
+  var br = initBitReader(data)
+  var outBuf: seq[byte] = @[]
+  var finalBlock = false
+  while not finalBlock:
+    let bfinal = readBits(br, 1)
+    let btype = readBits(br, 2)
+    finalBlock = (bfinal == 1'u32)
+    case btype
+    of 0'u32:
+      inflateStored(br, outBuf, maxOut)
+    of 1'u32:
+      inflateBlock(br, outBuf, maxOut, FixedLitLenTree, FixedDistTree)
+    of 2'u32:
+      let hlit = int(readBits(br, 5)) + 257
+      let hdist = int(readBits(br, 5)) + 1
+      let hclen = int(readBits(br, 4)) + 4
+      let (litTree, distTree) = decodeCodeLengths(br, hlit, hdist, hclen)
+      inflateBlock(br, outBuf, maxOut, litTree, distTree)
+    else:
+      raise packitCodec("Invalid deflate block type")
+  # Bytes consumed = bytes advanced minus whole bytes still buffered as unread bits.
+  let consumed = br.pos - (br.bitCount div 8)
+  (outBuf, consumed)
+
+proc inflate*(input: openArray[byte]; maxOut: uint64 = 0'u64): seq[byte] =
+  ## Decompress a raw DEFLATE stream.
+  inflateConsumed(input, maxOut).output
+
+# -----------------------------
+
+# Inflate to sink (bounded output memory)
+# -----------------------------
+
+const
+  InflateWindowSize = 32 * 1024
+  InflateFlushSize = 16 * 1024
+
+type
+  InflateState = object
+    window: seq[byte]      # last 32 KiB of output (back-reference history)
+    pending: seq[byte]     # output awaiting a sink flush
+    total: uint64
+    maxOut: uint64
+    sink: DataSink
+
+proc flushPending(st: var InflateState) =
+  if st.pending.len > 0:
+    st.sink(st.pending)
+    st.pending.setLen(0)
+
+proc trimWindow(st: var InflateState) =
+  # Keep a generous amount before compacting so the copy is amortized.
+  if st.window.len > InflateWindowSize * 8:
+    st.window = st.window[st.window.len - InflateWindowSize ..< st.window.len]
+
+proc appendOutput(st: var InflateState; data: openArray[byte]) =
+  if data.len == 0:
+    return
+  if st.maxOut > 0'u64 and st.total + uint64(data.len) > st.maxOut:
+    raise packitLimit("Decompressed size exceeds limit (" & $st.maxOut & " bytes)")
+  st.pending.add(data)
+  st.window.add(data)
+  inc st.total, uint64(data.len)
+  st.trimWindow()
+  if st.pending.len >= InflateFlushSize:
+    st.flushPending()
+
+proc appendByte(st: var InflateState; b: byte) =
+  if st.maxOut > 0'u64 and st.total + 1'u64 > st.maxOut:
+    raise packitLimit("Decompressed size exceeds limit (" & $st.maxOut & " bytes)")
+  st.pending.add(b)
+  st.window.add(b)
+  inc st.total
+  st.trimWindow()
+  if st.pending.len >= InflateFlushSize:
+    st.flushPending()
+
+proc copyMatchToSink(st: var InflateState; dist, length: int) =
+  if dist <= 0 or dist > st.window.len:
+    raise packitCodec("Invalid back-reference distance")
+  if st.maxOut > 0'u64 and st.total + uint64(length) > st.maxOut:
+    raise packitLimit("Decompressed size exceeds limit (" & $st.maxOut & " bytes)")
+  # Build the match as one chunk (handles overlapping matches).
+  var match = newSeq[byte](length)
+  let start = st.window.len - dist
+  if dist >= length:
+    copyMem(addr match[0], addr st.window[start], length)
+  else:
+    for i in 0 ..< length:
+      match[i] = (if i < dist: st.window[start + i] else: match[i - dist])
+  st.appendOutput(match)
+
+proc inflateStoredToSink(br: var BitReader; st: var InflateState) =
+  br.alignToByte()
+  if br.bitCount != 0:
+    br.bitBuf = 0
+    br.bitCount = 0
+  if br.pos + 4 > br.data.len:
+    raise packitCodec("Truncated stored deflate block")
+  let len = int(br.data[br.pos]) or (int(br.data[br.pos + 1]) shl 8)
+  let nlen = int(br.data[br.pos + 2]) or (int(br.data[br.pos + 3]) shl 8)
+  br.pos += 4
+  if (len xor 0xffff) != nlen:
+    raise packitCodec("Invalid stored block length")
+  if br.pos + len > br.data.len:
+    raise packitCodec("Truncated stored block data")
+  if len > 0:
+    st.appendOutput(br.data.toOpenArray(br.pos, br.pos + len - 1))
+  br.pos += len
+
+proc inflateBlockToSink(br: var BitReader; st: var InflateState;
+                        litTree, distTree: HuffTree) =
+  while true:
+    let sym = decodeSymbol(br, litTree)
+    if sym < 256:
+      st.appendByte(byte(sym))
+    elif sym == 256:
+      break
+    else:
+      let length = lengthFromCode(br, sym)
+      let distCode = decodeSymbol(br, distTree)
+      let dist = distFromCode(br, distCode)
+      st.copyMatchToSink(dist, length)
+
+proc inflateToSinkConsumed*(input: openArray[byte]; sink: DataSink;
+                            maxOut: uint64 = 0'u64): tuple[written: uint64, consumed: int] =
+  ## Decompress a raw DEFLATE stream to `sink` and report bytes consumed.
+  ##
+  ## Only a 32 KiB back-reference window and a small flush buffer are kept.
+  if input.len == 0:
+    return (0'u64, 0)
+  var data = newSeq[byte](input.len)
+  copyMem(addr data[0], unsafeAddr input[0], input.len)
+  var br = initBitReader(data)
+  var st = InflateState(sink: sink, maxOut: maxOut)
+  var finalBlock = false
+  while not finalBlock:
+    let bfinal = readBits(br, 1)
+    let btype = readBits(br, 2)
+    finalBlock = (bfinal == 1'u32)
+    case btype
+    of 0'u32:
+      inflateStoredToSink(br, st)
+    of 1'u32:
+      inflateBlockToSink(br, st, FixedLitLenTree, FixedDistTree)
+    of 2'u32:
+      let hlit = int(readBits(br, 5)) + 257
+      let hdist = int(readBits(br, 5)) + 1
+      let hclen = int(readBits(br, 4)) + 4
+      let (litTree, distTree) = decodeCodeLengths(br, hlit, hdist, hclen)
+      inflateBlockToSink(br, st, litTree, distTree)
+    else:
+      raise packitCodec("Invalid deflate block type")
+  st.flushPending()
+  let consumed = br.pos - (br.bitCount div 8)
+  (st.total, consumed)
+
+proc inflateToSink*(input: openArray[byte]; sink: DataSink;
+                    maxOut: uint64 = 0'u64): uint64 =
+  ## Decompress a raw DEFLATE stream, emitting output chunks to `sink`.
+  ##
+  ## Unlike `inflate`, the full output is never held in memory: only a 32 KiB
+  ## back-reference window and a small flush buffer are kept.
+  inflateToSinkConsumed(input, sink, maxOut).written
+
+# -----------------------------
