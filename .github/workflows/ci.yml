@@ -117,11 +117,11 @@ jobs:
       - name: Install libdeflate
         run: sudo apt-get update && sudo apt-get install -y libdeflate-dev
 
-      - name: Run tests with libdeflate backend
+      - name: Run tests with system libdeflate backend
         shell: bash
         run: |
           set -e
-          nim c -r --mm:orc -d:packitLibdeflate --path:src tests/test_libdeflate.nim
+          nim c -r --mm:orc -d:packitLibdeflateSystem --path:src tests/test_libdeflate.nim
 
   test-parallel:
     runs-on: ubuntu-latest

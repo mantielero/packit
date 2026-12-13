@@ -1,29 +1,39 @@
-## Optional deflate codec backend using system libdeflate (FFI).
+## Deflate codec backend using libdeflate 1.26 (vendored, FFI).
 ##
-## This module is optional: it is compiled only with
-## `-d:packitLibdeflate` and links against the system libdeflate
-## (`-ldeflate`, header `<libdeflate.h>`). The default build stays
-## pure Nim and does not depend on libdeflate.
+## Default backend since Paso 3: libdeflate sources are vendored
+## under `third_party/libdeflate/` and compiled statically with
+## `{.compile.}`, so no system package is required. Build variants:
+##   (default)                vendored libdeflate, statically compiled
+##   -d:packitLibdeflateSystem  link system `-ldeflate` instead
+##   -d:packitPure            pure-Nim deflate (see registry)
+##   -d:packitZippyDeflate    zippy (with -d:packitPure)
 ##
 ## It does not couple ZIP container logic to libdeflate: the
-## container only sees the generic `Codec` interface. When several
-## deflate backends are compiled in, precedence is: libdeflate
-## (`-d:packitLibdeflate`) > zippy (`-d:packitZippyDeflate`) >
-## pure Nim. See `registry.makeCodec`.
-##
-## Usage:
-##   nim c -d:packitLibdeflate ...
-##   import packit/codecs/libdeflate_deflate
-##   let c = newLibdeflateCodec()
+## container only sees the generic `Codec` interface. See
+## `registry.makeCodec` for precedence. The vendored copy also
+## provides `libdeflateCrc32` for the ZIP layer (fast CRC path).
 
 import ../errors
 import ../types
 import ./codec_base
 
-when defined(windows):
-  {.passL: "libdeflate.lib".}
+when defined(packitLibdeflateSystem):
+  when defined(windows):
+    {.passL: "libdeflate.lib".}
+  else:
+    {.passL: "-ldeflate".}
 else:
-  {.passL: "-ldeflate".}
+  {.passC: "-Ithird_party/libdeflate".}
+  # NOTE: crc32.c and cpu_features.c are compiled by io.nim (CRC path);
+  # compiling them again here would duplicate symbols at link time.
+  {.compile: "third_party/libdeflate/lib/adler32.c".}
+  {.compile: "third_party/libdeflate/lib/deflate_compress.c".}
+  {.compile: "third_party/libdeflate/lib/deflate_decompress.c".}
+  {.compile: "third_party/libdeflate/lib/gzip_compress.c".}
+  {.compile: "third_party/libdeflate/lib/gzip_decompress.c".}
+  {.compile: "third_party/libdeflate/lib/utils.c".}
+  {.compile: "third_party/libdeflate/lib/zlib_compress.c".}
+  {.compile: "third_party/libdeflate/lib/zlib_decompress.c".}
 
 type
   LibdeflateCompressor {.importc: "struct libdeflate_compressor", incompleteStruct, header: "libdeflate.h".} = object
@@ -45,6 +55,15 @@ proc cFreeDecompressor(d: ptr LibdeflateDecompressor)
 proc cDeflateDecompress(d: ptr LibdeflateDecompressor; inl: ptr byte; inLen: csize_t;
                         outl: ptr byte; outCap: csize_t; actualOut: ptr csize_t): cint
   {.cdecl, importc: "libdeflate_deflate_decompress", header: "libdeflate.h".}
+proc cLibdeflateCrc32(crc: cuint; buf: ptr byte; len: csize_t): cuint
+  {.cdecl, importc: "libdeflate_crc32", header: "libdeflate.h".}
+
+proc libdeflateCrc32*(crc: uint32; data: openArray[byte]): uint32 {.gcsafe.} =
+  ## CRC32 (IEEE) via libdeflate, continuing from finalized `crc`.
+  ## libdeflate uses the same incremental convention as zlib:
+  ## pass 0 to start, feed the previous return value to continue.
+  let ptrArg = if data.len == 0: nil else: unsafeAddr data[0]
+  uint32(cLibdeflateCrc32(cuint(crc), ptrArg, csize_t(data.len)))
 
 const
   LibdeflateSuccess = 0

@@ -76,9 +76,9 @@ suite "security and corruption edge cases":
     for off in [0, 1, 2, 3, 5, 8, 13]:
       let idx = min(bad.len - 1, mid + off)
       bad[idx] = byte(bad[idx] xor 0xff)
-    let z = openZipBytes(bad)
     var raised = false
     try:
+      let z = openZipBytes(bad)
       discard z.readEntryData("a.txt")
     except PackitError:
       raised = true

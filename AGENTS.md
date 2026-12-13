@@ -28,10 +28,17 @@ Do not claim unsupported features as implemented. When adding a feature, convert
 2. **Dual I/O Support (Buffers and Streams):**
    - Maintain clear APIs for both in-memory buffers (`string` / `seq[byte]`) and incremental chunked reading/writing (*streams*), avoiding unnecessary copies on hot paths.
 
-3. **Pure Nim by Default, Modular Backends:**
-   - Prioritize a clean, compilable pure-Nim core compatible with **ARC/ORC**.
+3. **Modular Backends (vendored libdeflate default):**
+   - Default deflate backend is **libdeflate 1.26 vendored** under
+     `third_party/libdeflate/` and compiled statically (`{.compile.}`),
+     so no system package is required. `-d:packitLibdeflateSystem`
+     links the system `-ldeflate` instead.
+   - Pure-Nim core remains first-class via explicit opt-in:
+     `-d:packitPure` (pure deflate; add `-d:packitZippyDeflate`
+     + zippy on the path for zippy). Selection lives in
+     `registry.makeCodec`; containers/codecs stay decoupled.
    - Isolate external adapters or bindings (C/Rust/system CLI tools) behind submodules or compile-time flags (`-d:...`), never as hidden requirements in the core library.
-   - External pure-Nim dependencies are allowed only when declared explicitly (e.g. `.nimble`) and kept behind clear module boundaries; default-backend policy changes must be documented.
+   - External pure-Nim dependencies are allowed only when declared explicitly (e.g. `.nimble`) and kept behind clear module boundaries; default-backend policy changes must be documented (see `third_party/libdeflate/VENDORED.md`).
 
 4. **Modularity and File Size:**
    - Keep modules cohesive and focused (ideally around **400–600 lines** per file where practical; split modules early rather than creating large monolithic files that are difficult to audit and test).

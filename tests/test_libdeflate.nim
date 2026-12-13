@@ -1,8 +1,9 @@
-## libdeflate backend tests (optional, `-d:packitLibdeflate`).
+## libdeflate backend tests.
 ##
-## Without the flag this suite only asserts the pure-Nim fallback is
-## selected. With the flag it exercises the C backend through the
-## generic Codec interface and ZIP round-trips.
+## Default build (vendored libdeflate, statically compiled) and
+## `-d:packitLibdeflateSystem` exercise the C backend through the
+## generic Codec interface. `-d:packitPure` selects the pure-Nim
+## fallback (or zippy with `-d:packitZippyDeflate`).
 
 import std/unittest
 import std/os
@@ -13,14 +14,9 @@ proc bytes(s: string): seq[byte] =
   if s.len > 0:
     copyMem(addr result[0], unsafeAddr s[0], s.len)
 
-proc asString(b: seq[byte]): string =
-  result = newString(b.len)
-  if b.len > 0:
-    copyMem(addr result[0], unsafeAddr b[0], b.len)
-
-suite "libdeflate backend (optional)":
-  when defined(packitLibdeflate):
-    test "codec roundtrip at several levels":
+suite "libdeflate backend":
+  when not defined(packitPure):
+    test "vendored/system libdeflate is the default backend":
       let codec = makeCodec(ccDeflate)
       check codec.name == "deflate+libdeflate"
       let payload = bytes("libdeflate roundtrip payload, repeated repeated repeated")
@@ -31,11 +27,15 @@ suite "libdeflate backend (optional)":
         check comp.len > 0
         check codec.decompress(comp, opts) == payload
 
-    test "empty payload and limits":
+    test "empty payload, expectedSize and limits":
       let codec = makeCodec(ccDeflate)
       check codec.decompress(codec.compress(newSeq[byte](0))).len == 0
       let payload = bytes("0123456789abcdef")
       let comp = codec.compress(payload)
+      var exact = defaultCodecOptions()
+      exact.expectedSize = uint64(payload.len)
+      exact.maxDecompressedSize = 1024
+      check codec.decompress(comp, exact) == payload
       var lim = defaultCodecOptions()
       lim.maxDecompressedSize = 4
       var raised = false
@@ -44,6 +44,23 @@ suite "libdeflate backend (optional)":
       except CatchableError:
         raised = true
       check raised
+
+    test "decompressInto reuses caller buffer":
+      let codec = makeCodec(ccDeflate)
+      let payload = bytes("buffer reuse payload repeated repeated")
+      let comp = codec.compress(payload)
+      var dst: seq[byte] = @[]
+      var opts = defaultCodecOptions()
+      opts.expectedSize = uint64(payload.len)
+      let n = codec.decompressInto(comp, dst, opts)
+      check n == payload.len
+      check dst == payload
+      # Second call into the same buffer (capacity kept).
+      let comp2 = codec.compress(bytes("second"))
+      var opts2 = defaultCodecOptions()
+      opts2.expectedSize = 6
+      check codec.decompressInto(comp2, dst, opts2) == 6
+      check dst.toOpenArray(0, 5).toString() == "second"
 
     test "ZIP roundtrip through libdeflate":
       let zipPath = getTempDir() / "packit_libdeflate.zip"
@@ -59,8 +76,11 @@ suite "libdeflate backend (optional)":
       check z.readEntryData("data.txt") == payload
       z.close()
   else:
-    test "pure-Nim deflate is the default without the flag":
+    test "pure-Nim deflate is selected with -d:packitPure":
       let codec = makeCodec(ccDeflate)
-      check codec.name == "deflate"
+      when defined(packitZippyDeflate):
+        check codec.name == "deflate+zippy"
+      else:
+        check codec.name == "deflate"
       let payload = bytes("pure nim fallback")
       check codec.decompress(codec.compress(payload)) == payload

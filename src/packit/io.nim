@@ -162,8 +162,27 @@ proc makeCrc32Tables(): array[8, array[256, uint32]] =
 const Crc32Tables* = makeCrc32Tables()
 const Crc32Table* = Crc32Tables[0]
 
+when not defined(packitPure):
+  # Fast CRC via vendored/system libdeflate (same build selection as
+  # the deflate codec in libdeflate_deflate.nim). Declared here to
+  # avoid an io -> codecs import cycle.
+  when defined(packitLibdeflateSystem) or defined(packitLibdeflate):
+    when defined(windows):
+      {.passL: "libdeflate.lib".}
+    else:
+      {.passL: "-ldeflate".}
+  else:
+    {.passC: "-Ithird_party/libdeflate".}
+    {.compile: "third_party/libdeflate/lib/crc32.c".}
+    when defined(amd64) or defined(i386):
+      {.compile: "third_party/libdeflate/lib/x86/cpu_features.c".}
+    elif defined(arm64) or defined(arm):
+      {.compile: "third_party/libdeflate/lib/arm/cpu_features.c".}
+  proc cLibdeflateCrc32(crc: cuint; buf: ptr byte; len: csize_t): cuint
+    {.cdecl, importc: "libdeflate_crc32", header: "libdeflate.h".}
+
 proc crc32Feed*(c: uint32; data: openArray[byte]): uint32 =
-  ## Feed bytes into a raw CRC32 state (slicing-by-8).
+  ## Feed bytes into a raw (unfinalized) CRC32 state (slicing-by-8).
   result = c
   var i = 0
   let n = data.len
@@ -188,9 +207,16 @@ proc crc32Feed*(c: uint32; data: openArray[byte]): uint32 =
 proc crc32*(data: openArray[byte]; start: uint32 = 0'u32): uint32 =
   ## Compute CRC-32 over `data`, optionally continuing from `start`.
   ## The returned value is the standard zip CRC32 (finalized).
-  var c = not start
-  c = crc32Feed(c, data)
-  result = not c
+  ##
+  ## Uses libdeflate_crc32 when the libdeflate backend is active
+  ## (default build); `-d:packitPure` keeps slicing-by-8.
+  when not defined(packitPure):
+    let ptrArg = if data.len == 0: nil else: unsafeAddr data[0]
+    result = uint32(cLibdeflateCrc32(cuint(start), ptrArg, csize_t(data.len)))
+  else:
+    var c = not start
+    c = crc32Feed(c, data)
+    result = not c
 
 const Adler32Mod = 65521'u32
 
@@ -213,9 +239,15 @@ proc adler32*(data: openArray[byte]; start: uint32 = 1'u32): uint32 =
 proc crc32Update*(state: uint32; data: openArray[byte]): uint32 =
   ## Update a running CRC32 state (already finalized form) with more data.
   ## This allows chunked computation: `crc32Update(crc32(chunk1), chunk2)`.
-  var c = not state
-  c = crc32Feed(c, data)
-  not c
+  when not defined(packitPure):
+    if data.len == 0:
+      return state
+    result = uint32(cLibdeflateCrc32(cuint(state), unsafeAddr data[0],
+                                     csize_t(data.len)))
+  else:
+    var c = not state
+    c = crc32Feed(c, data)
+    not c
 
 proc crc32Init*(): uint32 {.inline.} =
   ## Initial raw CRC32 state (not finalized).
