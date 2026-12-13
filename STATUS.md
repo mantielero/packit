@@ -91,7 +91,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
       splices at the central-directory offset without rewriting existing
       local entries; refuses non-clean layouts (junk before the CD)
 - [ ] encryption (ZipCrypto/AES) via vetted crypto libraries
-- [ ] zstd codec
+- [x] zstd codec (optional, `-d:packitZstd` + system libzstd; ZIP method 93)
 
 ## Known limitations
 
@@ -117,7 +117,8 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
   assembled in memory and gzipped on `close`.
 - Unix permissions are restored only when `preservePermissions` is enabled; only
   the 0o777 bits are applied and setuid/setgid/sticky bits are never restored.
-- No encryption or zstd support yet.
+- No encryption support yet. zstd requires `-d:packitZstd` and system
+  libzstd at build time; without the flag `ccZstd` raises unsupported.
 - ZIP names/comments without the UTF-8 flag are decoded as CP437 per the
   specification. Archives that store UTF-8 names but leave the flag unset will
   expose mojibake names.

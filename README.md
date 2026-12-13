@@ -49,6 +49,7 @@ Build a fast, safe, and extensible Nim archive library that:
 - **Compression methods**
   - `store` (no compression)
   - `deflate` (pure Nim implementation)
+  - `zstd` (optional, `-d:packitZstd` + system libzstd; ZIP method 93)
 - **Single-stream wrappers**
   - gzip (`gzipCompress`/`gzipDecompress`), CRC32 + ISIZE verified
   - zlib (`zlibCompress`/`zlibDecompress`), Adler-32 verified
@@ -105,7 +106,7 @@ Build a fast, safe, and extensible Nim archive library that:
   for GNU `L` and pax `path` only)
 - gzip/zlib streaming compression APIs (decompression has sink/stream helpers;
   compressed input is still buffered)
-- additional codecs (`zstd`, `lzma`, `lz4`, etc.)
+- additional codecs (`lzma`, `lz4`, etc.)
 - production-grade DEFLATE performance parity with mature implementations (the built-in deflate codec is currently an MVP)
 
 ## Quick example
