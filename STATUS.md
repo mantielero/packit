@@ -58,8 +58,8 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
       extraction (`extractEntryTo`)
 - [x] Bounded-memory deflate *decompression* output (`inflateToSink`, 32 KiB
       history window)
-- [ ] Incremental deflate *compression* on write (payload is buffered until
-      `finishEntry`)
+- [x] Incremental deflate *compression* on write (`DeflateCompressor`,
+      32 KiB circular window; pure-Nim backend, level > 0)
 - [x] Streaming write with unknown size (`startEntry` / `writeEntry` /
       `finishEntry`, data descriptor)
 - [x] ZIP64 data descriptors in streaming write (64-bit descriptor and
@@ -93,9 +93,12 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 
 ## Known limitations
 
-- Deflate *write* streaming is buffered: payload is held in memory until
-  `finishEntry`. Read/extract streams deflate output in chunks with a 32 KiB
-  history window, although the compressed input is still read into memory.
+- Deflate *write* streaming is incremental for the pure-Nim backend
+  (level > 0): compressed output is emitted per chunk with a 32 KiB
+  window retained. Other deflate backends (zippy) and level 0 still
+  buffer until `finishEntry`. Read/extract streams deflate output in
+  chunks with a 32 KiB history window, although the compressed input
+  is still read into memory.
 - ZIP64 streaming sizes are implemented but not covered by a >4 GiB test.
 - ZIP append is supported via safe rewrite+replace (raw-copied existing entries),
   not true in-place splice/update of an existing archive. Raw-copy write also has

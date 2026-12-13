@@ -91,13 +91,11 @@ Build a fast, safe, and extensible Nim archive library that:
 
 ## Not implemented yet
 
-- incremental deflate compression on write (deflate write payloads are
-  buffered until `finishEntry`; read/extract output is chunked)
 - ZIP encryption (ZipCrypto / AES)
 - full ZIP feature coverage (all extra fields, all timestamp variants, Unix
   owner/group restoration, etc.)
-- streaming ZIP writer optimized for very large deflate outputs (deflate is
-  buffered until `finishEntry`)
+- note: incremental deflate streaming write applies to the pure-Nim
+  backend (level > 0); other deflate backends buffer until `finishEntry`
 - parallel compression/extraction
 - additional containers (`7z`, ...)
 - tar features beyond USTAR: sparse files, GNU/PAX write metadata (read support
