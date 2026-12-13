@@ -45,6 +45,14 @@ Build a fast, safe, and extensible Nim archive library that:
 - **Single-stream wrappers**
   - gzip (`gzipCompress`/`gzipDecompress`), CRC32 + ISIZE verified
   - zlib (`zlibCompress`/`zlibDecompress`), Adler-32 verified
+- **TAR container (read/write)**
+  - create and read uncompressed tar archives (`newTarWriter`,
+    `openTarBytes`/`openTarFile`)
+  - add files, directories, and entries from memory or disk
+  - read entry payloads lazily from disk or from memory
+  - extract all entries with path-safety checks and mtime restoration
+  - tar.gz via `openTarGzBytes`/`openTarGzFile` and `newTarGzFileWriter`
+  - reads USTAR names plus GNU `L` long names and pax `path` records
 - **ZIP features currently supported**
   - central directory parsing
   - local header parsing
@@ -82,7 +90,9 @@ Build a fast, safe, and extensible Nim archive library that:
 - streaming ZIP writer optimized for very large deflate outputs (deflate is
   buffered until `finishEntry`)
 - parallel compression/extraction
-- additional containers (`tar`/`tar.gz`, `7z`, ...)
+- additional containers (`7z`, ...)
+- tar features beyond USTAR: sparse files, hardlinks/symlink creation,
+  GNU/PAX write metadata (read support for GNU `L` and pax `path` only)
 - gzip/zlib streaming APIs and concatenated gzip members
 - additional codecs (`zstd`, `lzma`, `lz4`, etc.)
 - production-grade DEFLATE performance parity with mature implementations (the built-in deflate codec is currently an MVP)
@@ -132,13 +142,36 @@ z.close()
 # discard z.extractEntryTo("hello.txt", "hello.txt")
 ```
 
+TAR / tar.gz:
+
+```nim
+import packit
+
+# Write an uncompressed tar
+var w = newTarFileWriter("out.tar")
+w.addEntry("hello.txt", toBytes("Hello from packit"))
+w.addDir("docs/")
+w.addEntry("docs/readme.txt", toBytes("content"))
+w.close()
+
+# Read it back
+var t = openTarFile("out.tar")
+for e in t.getEntries():
+  echo e.name
+echo cast[string](t.readEntryData("hello.txt"))
+t.extractAll("out_dir")
+t.close()
+
+# tar.gz works the same way with newTarGzFileWriter / openTarGzFile
+```
+
 ## Build / test
 
 ```bash
-nim c -r tests/test_zip_roundtrip.nim
-nim c -r tests/test_zip_edge_cases.nim
-nim c -r tests/test_limits.nim
-nim c -r tests/test_zip2_fixtures.nim
+nimble test            # runs the full suite (ORC)
+# or a single suite, e.g.:
+nim c -r tests/test_tar.nim
+nim c -r tests/test_single_stream.nim
 ```
 
 ## Benchmarks
@@ -170,6 +203,7 @@ src/
     ├── errors.nim
     ├── types.nim
     ├── io.nim
+    ├── names.nim
     ├── codecs/
     │   ├── codec_base.nim
     │   ├── registry.nim
@@ -180,9 +214,10 @@ src/
     │   ├── zip_reader.nim
     │   ├── zip_extract.nim
     │   ├── zip_writer.nim
-    │   └── zip_stream_writer.nim
+    │   ├── zip_stream_writer.nim
     │   ├── gzip.nim
-    │   └── zlib.nim
+    │   ├── zlib.nim
+    │   └── tar.nim
     └── backends/
 tests/
 ├── data/                    # fixtures (organized by container/source)

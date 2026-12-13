@@ -17,6 +17,7 @@ import std/strutils
 import ./packit/errors
 import ./packit/types
 import ./packit/io
+import ./packit/names
 import ./packit/codecs/codec_base
 import ./packit/codecs/store
 import ./packit/codecs/deflate
@@ -24,11 +25,13 @@ import ./packit/codecs/registry
 import ./packit/containers/container_base
 import ./packit/containers/gzip
 import ./packit/containers/zlib
+import ./packit/containers/tar
 import ./packit/containers/zip
 
 export errors
 export types
 export io
+export names
 export codec_base
 export store
 export deflate
@@ -36,6 +39,7 @@ export registry
 export container_base
 export gzip
 export zlib
+export tar
 export zip
 
 # Convenience helpers

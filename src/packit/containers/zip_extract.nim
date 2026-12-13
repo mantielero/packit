@@ -3,10 +3,10 @@
 ## Kept separate from the reader core so parsing/reading stays focused.
 
 import std/os
-import std/strutils
 import std/streams
 import ../types
 import ../errors
+import ../names
 import ./zip_reader
 export zip_reader
 
@@ -51,42 +51,15 @@ proc isZipSymlink(rec: ZipEntryRecord): bool =
   # S_IFLNK = 0120000 (octal)
   (mode and 0o170000'u32) == 0o120000'u32
 
-proc validateExtractName(name: string; opts: ExtractOptions) =
-  if name.len == 0:
-    raise packitFormat("Refusing to extract empty entry name")
-  if name.contains('\0'):
-    raise packitFormat("Refusing to extract entry with NUL byte: " & name)
-  # Reject absolute paths / drive prefixes / UNC.
-  if name.startsWith("/") or name.startsWith("\\"):
-    raise packitFormat("Refusing to extract absolute path: " & name)
-  if name.len >= 2 and name[1] == ':':
-    raise packitFormat("Refusing to extract drive-prefixed path: " & name)
-  let parts = name.replace('\\', '/').split('/')
-  var depth = 0
-  for p in parts:
-    if p.len == 0 or p == ".": continue
-    if p == "..":
-      raise packitFormat("Refusing to extract path traversal: " & name)
-    inc depth
-  if opts.maxPathDepth > 0 and depth > opts.maxPathDepth:
-    raise packitLimit("Extraction path depth exceeds limit: " & name)
-
 proc extractAll*(z: ZipArchive; destDir: string; opts: ExtractOptions = defaultExtractOptions()) =
   ## Extract all entries into `destDir`.
   ##
   ## Creates directories as needed. Rejects path traversal and unsafe paths.
   createDir(destDir)
-  let normalizedDest = absolutePath(normalizedPath(destDir))
   var total: uint64 = 0
   for i, rec in z.entries:
     let name = rec.info.name
-    validateExtractName(name, opts)
-
-    let relPath = name.replace('\\', '/')
-    let outPath = destDir / relPath.replace('/', DirSep)
-    let normalizedOut = absolutePath(normalizedPath(outPath))
-    if normalizedOut != normalizedDest and not normalizedOut.startsWith(normalizedDest & DirSep):
-      raise packitFormat("Refusing to extract outside destination: " & name)
+    let outPath = safeOutputPath(destDir, name, opts)
 
     if rec.info.kind == ekDirectory:
       createDir(outPath)

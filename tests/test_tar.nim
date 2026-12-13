@@ -1,0 +1,233 @@
+## TAR (USTAR) container tests: roundtrips, fixtures, tar.gz, safety.
+
+import std/unittest
+import std/os
+import std/strutils
+import std/streams
+import std/times
+import packit
+
+const DataDir = currentSourcePath().parentDir() / "data/tar"
+
+proc bytes(s: string): seq[byte] =
+  result = newSeq[byte](s.len)
+  if s.len > 0:
+    copyMem(addr result[0], unsafeAddr s[0], s.len)
+
+proc asString(b: seq[byte]): string =
+  result = newString(b.len)
+  if b.len > 0:
+    copyMem(addr result[0], unsafeAddr b[0], b.len)
+
+proc readFixture(name: string): seq[byte] = bytes(readFile(DataDir / name))
+
+proc tempPath(name: string): string = getTempDir() / ("packit_tar_" & name)
+
+proc fillBinary(n: int): seq[byte] =
+  result = newSeq[byte](n)
+  for i in 0 ..< n:
+    result[i] = byte((i * 37 + 11) mod 256)
+
+proc rangeBytes(): seq[byte] =
+  for rep in 0 ..< 4:
+    for i in 0 ..< 256:
+      result.add(byte(i))
+
+proc leOct(value: uint64; len: int): string =
+  result = newString(len)
+  var v = value
+  for k in countdown(len - 1, 0):
+    result[k] = char(ord('0') + int(v and 7'u64))
+    v = v shr 3
+
+proc tarChecksum(header: openArray[byte]): uint64 =
+  for i in 0 ..< 512:
+    if i >= 148 and i < 156:
+      result += 32'u64
+    else:
+      result += uint64(header[i])
+
+proc patchName(archive: seq[byte]; newName: string): seq[byte] =
+  ## Patch the first entry's name in a single-entry tar and fix the checksum.
+  result = archive
+  for i in 0 ..< 100:
+    result[i] = 0'u8
+  for i in 0 ..< min(newName.len, 100):
+    result[i] = byte(newName[i])
+  let sum = tarChecksum(result)
+  let field = leOct(sum, 6) & "\0 "
+  for i in 0 ..< 8:
+    result[148 + i] = byte(field[i])
+
+suite "tar container":
+  test "roundtrip files, dirs, empty and binary entries":
+    let tarPath = tempPath("roundtrip.tar")
+    defer:
+      if fileExists(tarPath): removeFile(tarPath)
+
+    let binary = fillBinary(5000)
+    let ts = dateTime(2021, mJun, 7, 8, 9, 0, 0, utc()).toTime
+
+    var w = newTarFileWriter(tarPath)
+    w.addEntry("hello.txt", bytes("hello tar\n"), modified = someTime(ts))
+    w.addDir("sub/", modified = someTime(ts))
+    w.addEntry("sub/data.bin", binary, modified = someTime(ts))
+    w.addEntry("empty.txt", [])
+    w.close()
+
+    var t = openTarFile(tarPath)
+    check t.entryCount() == 4
+    check asString(t.readEntryData("hello.txt")) == "hello tar\n"
+    check t.readEntryData("sub/data.bin") == binary
+    check t.readEntryData("empty.txt").len == 0
+    check t.getEntry("sub/").kind == ekDirectory
+
+    # Modification time survives at second granularity.
+    let info = t.getEntry("hello.txt")
+    check info.modified.hasValue
+    check abs(info.modified.value.toUnix - ts.toUnix) <= 1
+    t.close()
+
+  test "roundtrip long names via ustar prefix":
+    let tarPath = tempPath("longname.tar")
+    defer:
+      if fileExists(tarPath): removeFile(tarPath)
+    let longName = repeat("d", 60) & "/" & repeat("f", 80) & ".txt"
+
+    var w = newTarFileWriter(tarPath)
+    w.addEntry(longName, bytes("long name payload"))
+    w.close()
+
+    var t = openTarFile(tarPath)
+    check t.entryCount() == 1
+    check t.getEntries()[0].name == longName
+    check asString(t.readEntryData(longName)) == "long name payload"
+    t.close()
+
+  test "rejects names that cannot fit ustar":
+    let tarPath = tempPath("toolong.tar")
+    defer:
+      if fileExists(tarPath): removeFile(tarPath)
+    var w = newTarFileWriter(tarPath)
+    let tooLong = repeat("x", 300)
+    var raised = false
+    try:
+      w.addEntry(tooLong, bytes("nope"))
+    except PackitUnsupportedError:
+      raised = true
+    check raised
+    w.close()
+
+  test "reads Python ustar fixture and extracts it":
+    let outDir = tempPath("ustar_out")
+    defer:
+      if fileExists(outDir / "hello.txt"): removeFile(outDir / "hello.txt")
+      if fileExists(outDir / "sub" / "data.bin"): removeFile(outDir / "sub" / "data.bin")
+      if dirExists(outDir / "sub"): removeDir(outDir / "sub")
+      if dirExists(outDir): removeDir(outDir)
+
+    var t = openTarBytes(readFixture("python_ustar.tar"))
+    check t.entryCount() == 3
+    check asString(t.readEntryData("hello.txt")) == "hello tar\n"
+    check t.readEntryData("sub/data.bin") == rangeBytes()
+
+    t.extractAll(outDir)
+    check readFile(outDir / "hello.txt") == "hello tar\n"
+    check t.getEntry("hello.txt").modified.hasValue
+    t.close()
+
+  test "reads GNU long-name fixture":
+    let longName = repeat("d", 60) & "/" & repeat("f", 80) & ".txt"
+    var t = openTarBytes(readFixture("python_longname.tar"))
+    check t.entryCount() == 1
+    check t.getEntries()[0].name == longName
+    check asString(t.readEntryData(longName)) == "long name payload"
+    t.close()
+
+  test "reads pax long-name fixture":
+    let longName = repeat("d", 60) & "/" & repeat("f", 80) & ".txt"
+    var t = openTarBytes(readFixture("python_pax.tar"))
+    check t.entryCount() == 1
+    check t.getEntries()[0].name == longName
+    check asString(t.readEntryData(longName)) == "long name payload"
+    t.close()
+
+  test "reads Python tar.gz fixture":
+    var t = openTarGzBytes(readFixture("python_ustar.tar.gz"))
+    check t.entryCount() == 3
+    check asString(t.readEntryData("hello.txt")) == "hello tar\n"
+    t.close()
+
+  test "tar.gz writer roundtrip":
+    let tarGzPath = tempPath("roundtrip.tar.gz")
+    defer:
+      if fileExists(tarGzPath): removeFile(tarGzPath)
+    let binary = fillBinary(4096)
+
+    var w = newTarGzFileWriter(tarGzPath)
+    w.addEntry("a.txt", bytes("alpha"))
+    w.addDir("nested/")
+    w.addEntry("nested/b.bin", binary)
+    w.close()
+
+    # File starts with the gzip magic.
+    let raw = readFile(tarGzPath)
+    check raw.len > 2
+    check raw[0] == '\x1f' and raw[1] == '\x8b'
+
+    var t = openTarGzFile(tarGzPath)
+    check t.entryCount() == 3
+    check asString(t.readEntryData("a.txt")) == "alpha"
+    check t.readEntryData("nested/b.bin") == binary
+    t.close()
+
+  test "detects corrupt header checksum":
+    var data = readFixture("python_ustar.tar")
+    data[0] = data[0] xor 0xff'u8
+    var raised = false
+    try:
+      discard openTarBytes(data)
+    except PackitChecksumError:
+      raised = true
+    check raised
+
+  test "rejects path traversal on extraction":
+    let tarPath = tempPath("traversal.tar")
+    let outDir = tempPath("traversal_out")
+    defer:
+      if fileExists(tarPath): removeFile(tarPath)
+      if fileExists(outDir / "evil.txt"): removeFile(outDir / "evil.txt")
+      if dirExists(outDir): removeDir(outDir)
+
+    var w = newTarFileWriter(tarPath)
+    w.addEntry("safe.txt", bytes("safe"))
+    w.close()
+    var crafted = readFileBytes(tarPath)
+    crafted = patchName(crafted, "../evil.txt")
+
+    var t = openTarBytes(crafted)
+    check t.entryCount() == 1
+    var raised = false
+    try:
+      t.extractAll(outDir)
+    except PackitFormatError:
+      raised = true
+    check raised
+    check not fileExists(outDir / "evil.txt")
+    t.close()
+
+  test "addFile uses archive name override":
+    let srcPath = tempPath("source.txt")
+    let tarPath = tempPath("addfile.tar")
+    defer:
+      if fileExists(srcPath): removeFile(srcPath)
+      if fileExists(tarPath): removeFile(tarPath)
+    writeFile(srcPath, "from disk")
+
+    var w = newTarFileWriter(tarPath)
+    w.addFile(srcPath, "renamed/inside.txt")
+    w.close()
+
+    var t = openTarFile(tarPath)
+    check asString(t.readEntryData("renamed/inside.txt")) == "from disk"
+    t.close()

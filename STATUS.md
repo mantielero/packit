@@ -72,7 +72,8 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 - [x] zlib (RFC 1950) single-stream wrapper
 - [x] Interop fixtures generated with Python `gzip`/`zlib`
 - [x] Restore file modification times on extraction
-- [ ] tar / tar.gz container
+- [x] tar / tar.gz container (USTAR read/write, GNU `L` and pax `path` read,
+      tar.gz helpers) + Python fixtures and interop check
 - [ ] CP437 filename decoding for legacy archives
 - [ ] append / raw-copy support
 - [ ] Unix permission/attribute restoration
@@ -91,8 +92,11 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
   callers should discard it.
 - Gzip supports single-member files only (no concatenated members) and is not
   streamed yet.
+- TAR write supports USTAR only: names must fit the 155/100 prefix/name split;
+  GNU/PAX metadata is read (long name/pax `path`) but not written. tar.gz is
+  assembled in memory and gzipped on `close`.
 - Extracted Unix permissions/attributes are not restored (only mtimes).
-- No encryption, symlink creation, tar or zstd support yet.
+- No encryption, symlink creation or zstd support yet.
 
 ## Test suites
 
@@ -106,6 +110,8 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 - `tests/test_fuzz_smoke.nim` - deterministic mutation/truncation/random-input
   smoke tests for the parser and inflate path
 - `tests/test_single_stream.nim` - gzip/zlib wrappers, interop fixtures, limits
+- `tests/test_tar.nim` - tar roundtrips (files/dirs/binary/long names),
+  Python USTAR/GNU/PAX/tar.gz fixtures, checksum and traversal rejection
 
 Run everything with:
 
