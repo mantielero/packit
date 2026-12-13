@@ -24,6 +24,7 @@ const
   ZipMethodStore* = 0'u16
   ZipMethodDeflate* = 8'u16
   ZipMethodZstd* = 93'u16          # Zstandard (requires -d:packitZstd)
+  ZipMethodAes* = 99'u16           # WinZip AES (extra field 0x9901)
 
   FlagUtf8* = 0x0800'u16           # Language encoding flag (UTF-8)
   FlagEncrypted* = 0x0001'u16
@@ -79,6 +80,7 @@ proc codecKindFromMethod*(methodId: uint16): CodecKind =
   of ZipMethodStore: ccStore
   of ZipMethodDeflate: ccDeflate
   of ZipMethodZstd: ccZstd
+  of ZipMethodAes: ccUnknown # real codec is in the 0x9901 extra; resolved by the AES-aware reader paths
   else: ccUnknown
 
 proc codecKindFromMethodStrict*(methodId: uint16): CodecKind =

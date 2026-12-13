@@ -13,6 +13,9 @@ import ../io
 import ../cp437
 import ./zip_format
 import ./zip_central
+import ./zip_crypto
+when defined(packitAes):
+  import ./zip_aes
 export zip_central
 
 proc entryCount*(z: ZipArchive): int =
@@ -98,8 +101,13 @@ proc readArchiveU32LE*(z: ZipArchive; offset: int64): uint32 =
   let b = z.readArchiveRange(offset, 4)
   uint32(b[0]) or (uint32(b[1]) shl 8) or (uint32(b[2]) shl 16) or (uint32(b[3]) shl 24)
 
-proc readLocalPayloadRange*(z: ZipArchive; rec: ZipEntryRecord): (int64, int) =
-  ## Return (offset, length) of compressed payload within archive.
+proc readLocalPayloadRangeEx*(z: ZipArchive; rec: ZipEntryRecord): (int64, int, byte) =
+  ## Return (offset, length, checkByte) of the compressed payload.
+  ##
+  ## `checkByte` is the ZipCrypto password-verification byte: the high
+  ## byte of the local DOS time when a data descriptor is used, else
+  ## the high byte of the entry CRC32. It is only meaningful for
+  ## encrypted entries.
   var off = int64(toIntSafe(rec.localHeaderOffset, "local header offset"))
   var found = false
   let size = z.archiveSize()
@@ -142,9 +150,9 @@ proc readLocalPayloadRange*(z: ZipArchive; rec: ZipEntryRecord): (int64, int) =
   discard r.readU16LE() # version needed
   let flags = r.readU16LE()
   let methodId = r.readU16LE()
-  discard r.readU16LE() # mtime
+  let dosTime = r.readU16LE() # mtime (check byte for ZipCrypto + DD)
   discard r.readU16LE() # mdate
-  discard r.readU32LE() # crc
+  let localCrc = r.readU32LE() # crc
   let compSizeLocal = r.readU32LE()
   let uncompSizeLocal = r.readU32LE()
   let nameLen = int(r.readU16LE())
@@ -154,7 +162,11 @@ proc readLocalPayloadRange*(z: ZipArchive; rec: ZipEntryRecord): (int64, int) =
     raise packitFormat("Local header extends beyond archive data for entry: " & rec.info.name)
 
   if (flags and FlagEncrypted) != 0'u16 and not z.opts.ignoreEncryptionFlag:
-    raise packitUnsupported("Encrypted ZIP entries are not supported: " & rec.info.name)
+    # Encrypted entries are handled by decryptEntryPayload (ZipCrypto
+    # for regular methods, WinZip AES for method 99). Without a
+    # password there is nothing sensible to return.
+    if z.opts.password.len == 0 and rec.methodId != ZipMethodAes:
+      raise packitUnsupported("Encrypted ZIP entries require a password: " & rec.info.name)
   if methodId != rec.methodId:
     raise packitFormat("Local/Central compression methodId mismatch for entry: " & rec.info.name)
 
@@ -170,7 +182,16 @@ proc readLocalPayloadRange*(z: ZipArchive; rec: ZipEntryRecord): (int64, int) =
   let compSizeInt = toIntSafe(compSize, "compressed size")
   if compSizeInt < 0 or dataOffset + int64(compSizeInt) > size:
     raise packitFormat("Compressed data extends beyond archive for entry: " & rec.info.name)
-  (dataOffset, compSizeInt)
+  let checkByte =
+    if hasDataDescriptor: byte((dosTime shr 8) and 0xff'u16)
+    else: byte((rec.info.crc32 shr 24) and 0xff'u32)
+  discard localCrc
+  (dataOffset, compSizeInt, checkByte)
+
+proc readLocalPayloadRange*(z: ZipArchive; rec: ZipEntryRecord): (int64, int) =
+  ## Return (offset, length) of compressed payload within archive.
+  let (off, len, _) = z.readLocalPayloadRangeEx(rec)
+  (off, len)
 
 proc codecOptionsForEntry*(z: ZipArchive; rec: ZipEntryRecord): CodecOptions =
   ## Codec options carrying the per-entry and compression-ratio limits.
@@ -183,8 +204,49 @@ proc codecOptionsForEntry*(z: ZipArchive; rec: ZipEntryRecord): CodecOptions =
     if result.maxDecompressedSize == 0'u64 or maxByRatio < result.maxDecompressedSize:
       result.maxDecompressedSize = maxByRatio
 
+proc decryptEntryPayload*(z: ZipArchive; rec: ZipEntryRecord;
+                          payload: openArray[byte]; checkByte: byte): seq[byte] =
+  ## Return the plaintext compressed payload for `rec`.
+  ##
+  ## Plain entries are returned unchanged. ZipCrypto entries are
+  ## decrypted with `z.opts.password` (wrong password raises
+  ## `PackitAuthError`). WinZip AES entries (method 99) go through
+  ## the AES backend when compiled in. `ignoreEncryptionFlag`
+  ## archives are treated as plain.
+  if z.opts.ignoreEncryptionFlag or (rec.flags and FlagEncrypted) == 0'u16:
+    if payload.len == 0: return @[]
+    result = newSeq[byte](payload.len)
+    copyMem(addr result[0], unsafeAddr payload[0], payload.len)
+    return
+  if rec.methodId == ZipMethodAes:
+    when defined(packitAes):
+      return decryptAesWinZip(z.opts.password, rec, payload)
+    else:
+      raise packitUnsupported("WinZip AES entries require -d:packitAes: " & rec.info.name)
+  if z.opts.password.len == 0:
+    raise packitUnsupported("Encrypted ZIP entries require a password: " & rec.info.name)
+  try:
+    result = decryptZipCrypto(z.opts.password.toOpenArrayByte(0, z.opts.password.len - 1),
+                              payload, checkByte)
+  except PackitChecksumError:
+    raise packitAuth("Incorrect password for encrypted ZIP entry: " & rec.info.name)
+
+proc effectiveCodec*(rec: ZipEntryRecord): CodecKind =
+  ## Codec to decompress `rec` with, after decryption.
+  ##
+  ## WinZip AES entries store method 99; the real codec is in the
+  ## 0x9901 extra field. All other entries use the central-directory
+  ## codec (which for AES written by packit is already the real one).
+  if rec.methodId == ZipMethodAes:
+    when defined(packitAes):
+      let (_, realMethod) = parseAesExtra(rec.extra)
+      return codecKindFromMethod(realMethod)
+    else:
+      return ccUnknown
+  rec.info.codec
+
 proc decompressEntryPayload*(z: ZipArchive; rec: ZipEntryRecord; payload: openArray[byte]): seq[byte] =
-  let codec = makeCodec(rec.info.codec)
+  let codec = makeCodec(effectiveCodec(rec))
   let opts = codecOptionsForEntry(z, rec)
   result = codec.decompress(payload, opts)
 

@@ -3,12 +3,16 @@
 import std/os
 import std/streams
 import std/strutils
+import std/sysrand
 import ../types
 import ../errors
 import ../io
 import ../fsutil
 import ../codecs/codec_base
 import ./zip_format
+import ./zip_crypto
+when defined(packitAes):
+  import ./zip_aes
 export zip_format
 
 proc newZipWriter*(stream: Stream; opts: ZipWriteOptions = defaultZipWriteOptions();
@@ -75,7 +79,7 @@ proc addEntry*(w: ZipWriter; name: string; data: openArray[byte];
   if w.hasEntryName(entryName):
     raise packitFormat("Duplicate ZIP entry name: " & entryName)
 
-  let methodId = methodFromCodec(compression)
+  var methodId = methodFromCodec(compression)
   var versionNeeded = if compression == ccDeflate: ZipVersionDefault else: ZipVersionStore
   let (dosTime, dosDate) =
     if modified.hasValue: toDosDateTime(modified.value) else: defaultDosDateTime()
@@ -86,23 +90,47 @@ proc addEntry*(w: ZipWriter; name: string; data: openArray[byte];
   let codec = makeCodec(compression)
   var cOpts = defaultCodecOptions()
   cOpts.level = level
-  let compressed =
+  var compressed =
     if isDir:
       @[]
     else:
       codec.compress(data, cOpts)
 
+  var flags = FlagUtf8
+  if not isDir and w.opts.encryption == encZipCrypto:
+    if w.opts.password.len == 0:
+      raise packitUnsupported("ZipCrypto encryption requires a non-empty password")
+    var header = urandom(ZipCryptoHeaderSize)
+    if header.len != ZipCryptoHeaderSize:
+      raise packitIO("Failed to generate ZipCrypto header randomness")
+    header[ZipCryptoHeaderSize - 1] = byte((crc shr 24) and 0xff'u32)
+    compressed = encryptZipCrypto(w.opts.password.toOpenArrayByte(0, w.opts.password.len - 1),
+                                   header, compressed)
+    flags = flags or FlagEncrypted
+  var aesExtra: seq[byte] = @[]
+  if not isDir and w.opts.encryption == encAes:
+    when defined(packitAes):
+      let aes = encryptAesWinZip(w.opts.password, methodId, compressed)
+      compressed = aes.payload
+      aesExtra = aes.extra
+      methodId = ZipMethodAes
+      flags = flags or FlagEncrypted
+    else:
+      raise packitUnsupported("WinZip AES encryption requires -d:packitAes")
+
   let compSize = uint64(compressed.len)
-  let flags = FlagUtf8
   let localOffset = uint64(w.stream.getPosition())
 
   var localExtra: seq[byte] = @[]
   var centralExtra: seq[byte] = @[]
+  if aesExtra.len > 0:
+    localExtra.add(aesExtra)
+    centralExtra.add(aesExtra)
   let needs64 = needsZip64(uncompSize, compSize, localOffset)
   if needs64:
     versionNeeded = ZipVersionZip64
-    localExtra = buildZip64Extra(uncompSize, compSize, localOffset, includeOffset = false)
-    centralExtra = buildZip64Extra(uncompSize, compSize, localOffset, includeOffset = true)
+    localExtra.add(buildZip64Extra(uncompSize, compSize, localOffset, includeOffset = false))
+    centralExtra.add(buildZip64Extra(uncompSize, compSize, localOffset, includeOffset = true))
 
   writeLocalHeader(w.stream, entryName, flags, methodId, dosTime, dosDate, crc, compSize, uncompSize, versionNeeded, localExtra)
   if compressed.len > 0:

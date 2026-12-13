@@ -1,0 +1,146 @@
+## ZIP encryption tests: ZipCrypto (pure Nim) + WinZip AES (optional).
+##
+## ZipCrypto needs no build flag. AES tests only run with
+## `-d:packitAes`; without it they assert the unsupported path.
+
+import std/unittest
+import std/os
+import std/streams
+import packit
+
+proc bytes(s: string): seq[byte] =
+  result = newSeq[byte](s.len)
+  if s.len > 0:
+    copyMem(addr result[0], unsafeAddr s[0], s.len)
+
+proc asString(b: seq[byte]): string =
+  result = newString(b.len)
+  if b.len > 0:
+    copyMem(addr result[0], unsafeAddr b[0], b.len)
+
+proc encryptedPayload(): seq[byte] =
+  result = bytes("zipcrypto end-to-end payload ")
+  for i in 0 ..< 1000:
+    result.add(bytes("abc-"))
+
+suite "ZipCrypto encryption":
+  test "write/read roundtrip with deflate and store":
+    let zipPath = getTempDir() / "packit_zipcrypto.zip"
+    defer:
+      if fileExists(zipPath): removeFile(zipPath)
+    let payload = encryptedPayload()
+
+    var wopts = defaultZipWriteOptions()
+    wopts.encryption = encZipCrypto
+    wopts.password = "s3cret"
+    var w = newZipFileWriter(zipPath, wopts)
+    w.addEntry("data.txt", payload, compression = ccDeflate)
+    w.addEntry("stored.txt", bytes("stored secret"), compression = ccStore)
+    w.addDir("folder/")
+    w.close()
+
+    var ropts = defaultZipReadOptions()
+    ropts.password = "s3cret"
+    var z = openZipFile(zipPath, ropts)
+    check z.entryCount() == 3
+    check z.readEntryData("data.txt") == payload
+    check asString(z.readEntryData("stored.txt")) == "stored secret"
+    check z.readEntryData("folder/").len == 0
+    # Streaming read honours encryption too.
+    let outStream = newStringStream()
+    check z.readEntryTo("data.txt", outStream) == uint64(payload.len)
+    check outStream.data == asString(payload)
+    z.close()
+
+  test "wrong password raises PackitAuthError; missing password is unsupported":
+    let zipPath = getTempDir() / "packit_zipcrypto_pw.zip"
+    defer:
+      if fileExists(zipPath): removeFile(zipPath)
+    var wopts = defaultZipWriteOptions()
+    wopts.encryption = encZipCrypto
+    wopts.password = "right"
+    var w = newZipFileWriter(zipPath, wopts)
+    w.addEntry("a.txt", bytes("secret"), compression = ccDeflate)
+    w.close()
+
+    var wrongOpts = defaultZipReadOptions()
+    wrongOpts.password = "wrong"
+    var z = openZipFile(zipPath, wrongOpts)
+    var authRaised = false
+    try:
+      discard z.readEntryData("a.txt")
+    except PackitAuthError:
+      authRaised = true
+    check authRaised
+    z.close()
+
+    var z2 = openZipFile(zipPath)
+    var unsupportedRaised = false
+    try:
+      discard z2.readEntryData("a.txt")
+    except PackitUnsupportedError:
+      unsupportedRaised = true
+    check unsupportedRaised
+    z2.close()
+
+  test "encrypted write requires a password":
+    let zipPath = getTempDir() / "packit_zipcrypto_nopw.zip"
+    defer:
+      if fileExists(zipPath): removeFile(zipPath)
+    var wopts = defaultZipWriteOptions()
+    wopts.encryption = encZipCrypto
+    var w = newZipFileWriter(zipPath, wopts)
+    var raised = false
+    try:
+      w.addEntry("a.txt", bytes("x"))
+    except PackitUnsupportedError:
+      raised = true
+    check raised
+
+  test "no encryption by default even with a password set":
+    let zipPath = getTempDir() / "packit_noenc.zip"
+    defer:
+      if fileExists(zipPath): removeFile(zipPath)
+    var wopts = defaultZipWriteOptions()
+    wopts.password = "ignored"
+    var w = newZipFileWriter(zipPath, wopts)
+    w.addEntry("a.txt", bytes("plain"), compression = ccStore)
+    w.close()
+    var z = openZipFile(zipPath)
+    check asString(z.readEntryData("a.txt")) == "plain"
+    z.close()
+
+suite "WinZip AES encryption":
+  when defined(packitAes):
+    test "write/read roundtrip (AES-256)":
+      let zipPath = getTempDir() / "packit_aes.zip"
+      defer:
+        if fileExists(zipPath): removeFile(zipPath)
+      let payload = encryptedPayload()
+      var wopts = defaultZipWriteOptions()
+      wopts.encryption = encAes
+      wopts.password = "s3cret"
+      var w = newZipFileWriter(zipPath, wopts)
+      w.addEntry("data.txt", payload, compression = ccDeflate)
+      w.close()
+
+      var ropts = defaultZipReadOptions()
+      ropts.password = "s3cret"
+      var z = openZipFile(zipPath, ropts)
+      check z.readEntryData("data.txt") == payload
+      z.close()
+  else:
+    test "AES write is unsupported without -d:packitAes":
+      let zipPath = getTempDir() / "packit_aes_off.zip"
+      defer:
+        if fileExists(zipPath): removeFile(zipPath)
+      var wopts = defaultZipWriteOptions()
+      wopts.encryption = encAes
+      wopts.password = "s3cret"
+      var w = newZipFileWriter(zipPath, wopts)
+      var raised = false
+      try:
+        w.addEntry("a.txt", bytes("x"))
+      except PackitUnsupportedError:
+        raised = true
+      check raised

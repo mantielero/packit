@@ -55,11 +55,25 @@ type
     ## When set, decompression fails with PackitLimitError if exceeded.
     maxDecompressedSize*: uint64
 
+  EncryptionKind* = enum
+    ## ZIP entry encryption. `encNone` (default) stores plaintext;
+    ## `encZipCrypto` is traditional PKWARE (weak, interoperable);
+    ## `encAes` is WinZip AES (method 99, requires the AES backend).
+    encNone
+    encZipCrypto
+    encAes
+
   ZipWriteOptions* = object
     ## Options for writing zip containers.
     compression*: CodecKind
     level*: CompressionLevel
     comment*: string
+    ## Entry encryption for newly written entries. `encNone` (default)
+    ## never encrypts, even when `password` is set.
+    encryption*: EncryptionKind
+    ## Password for `encryption` (UTF-8 bytes). Ignored when
+    ## `encryption == encNone`.
+    password*: string
 
   ZipReadOptions* = object
     ## Options for reading/extracting zip containers.
@@ -71,6 +85,9 @@ type
     ## Helps guard against decompression bombs.
     maxCompressionRatio*: uint32
     verifyCrc*: bool
+    ## Password for encrypted entries (UTF-8 bytes). Required to read
+    ## ZipCrypto/AES entries; empty means "no password supplied".
+    password*: string
     ## If true, ignore the "encrypted" flag bit when reading entries.
     ## Useful for archives that set the flag incorrectly.
     ignoreEncryptionFlag*: bool
@@ -123,8 +140,9 @@ proc defaultCodecOptions*(): CodecOptions =
   CodecOptions(level: defaultCompressionLevel, maxDecompressedSize: 0'u64)
 
 proc defaultZipWriteOptions*(): ZipWriteOptions =
-  ## Default zip write options (deflate, level 6).
-  ZipWriteOptions(compression: ccDeflate, level: defaultCompressionLevel, comment: "")
+  ## Default zip write options (deflate, level 6, no encryption).
+  ZipWriteOptions(compression: ccDeflate, level: defaultCompressionLevel, comment: "",
+                  encryption: encNone, password: "")
 
 proc defaultZipReadOptions*(): ZipReadOptions =
   ## Default zip read options with CRC verification enabled.
@@ -135,6 +153,7 @@ proc defaultZipReadOptions*(): ZipReadOptions =
     maxEntryDecompressed: 1024'u64 * 1024'u64 * 1024'u64, # 1 GiB per entry
     maxCompressionRatio: 0'u32, # off by default (legit high-ratio data exists)
     verifyCrc: true,
+    password: "",
     ignoreEncryptionFlag: false,
     allowWeirdNames: true
   )

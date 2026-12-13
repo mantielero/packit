@@ -25,6 +25,10 @@ type
   PackitUnsupportedError* = object of PackitError
     ## Raised when a requested container/codec/feature is not supported.
 
+  PackitAuthError* = object of PackitError
+    ## Raised when decryption fails authentication (wrong password)
+    ## or no password was supplied for an encrypted entry.
+
 proc packitFormat*(msg: string): ref PackitFormatError =
   ## Convenience constructor for format errors.
   new(result)
@@ -52,5 +56,10 @@ proc packitLimit*(msg: string): ref PackitLimitError =
 
 proc packitUnsupported*(msg: string): ref PackitUnsupportedError =
   ## Convenience constructor for unsupported-feature errors.
+  new(result)
+  result.msg = msg
+
+proc packitAuth*(msg: string): ref PackitAuthError =
+  ## Convenience constructor for authentication errors.
   new(result)
   result.msg = msg

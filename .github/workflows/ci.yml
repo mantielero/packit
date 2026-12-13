@@ -33,7 +33,7 @@ jobs:
         shell: bash
         run: |
           set -e
-          for t in tests/test_zip_roundtrip.nim tests/test_zip_edge_cases.nim tests/test_limits.nim tests/test_zip2_fixtures.nim tests/test_single_stream.nim tests/test_tar.nim tests/test_metadata.nim tests/test_cp437.nim tests/test_edge_cases.nim tests/test_phase1_regressions.nim tests/test_fuzz_smoke.nim tests/test_zstd.nim; do
+          for t in tests/test_zip_roundtrip.nim tests/test_zip_edge_cases.nim tests/test_limits.nim tests/test_zip2_fixtures.nim tests/test_single_stream.nim tests/test_tar.nim tests/test_metadata.nim tests/test_cp437.nim tests/test_edge_cases.nim tests/test_phase1_regressions.nim tests/test_fuzz_smoke.nim tests/test_zstd.nim tests/test_encryption.nim; do
             echo "==> $t (${{ matrix.mm }})"
             nim c -r --mm:${{ matrix.mm }} --path:src "$t"
           done
@@ -82,3 +82,23 @@ jobs:
         run: |
           set -e
           nim c -r --mm:orc -d:packitZstd --path:src tests/test_zstd.nim
+
+  test-aes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Nim
+        uses: jiro4989/setup-nim-action@v2
+        with:
+          nim-version: '2.2.4'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install libcrypto
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev
+
+      - name: Run tests with AES backend
+        shell: bash
+        run: |
+          set -e
+          nim c -r --mm:orc -d:packitAes --path:src tests/test_encryption.nim

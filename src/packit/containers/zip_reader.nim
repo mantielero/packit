@@ -2,6 +2,7 @@
 
 import std/streams
 import std/strutils
+import std/sequtils
 import ../types
 import ../errors
 import ../io
@@ -22,20 +23,21 @@ proc readEntryData*(z: ZipArchive; index: int): seq[byte] =
   if rec.info.kind == ekDirectory:
     return @[]
 
-  let (off, compSize) = readLocalPayloadRange(z, rec)
-  let outData =
+  let (off, compSize, checkByte) = readLocalPayloadRangeEx(z, rec)
+  let plainPayload =
     if compSize <= 0:
-      decompressEntryPayload(z, rec, [])
+      decryptEntryPayload(z, rec, [], checkByte)
     else:
       case z.sourceKind
       of zskBytes:
         let ioff = int(off)
-        decompressEntryPayload(z, rec, z.data.toOpenArray(ioff, ioff + compSize - 1))
+        decryptEntryPayload(z, rec, z.data.toOpenArray(ioff, ioff + compSize - 1), checkByte)
       of zskFile:
         let payload = z.readArchiveRange(off, compSize)
-        decompressEntryPayload(z, rec, payload)
+        decryptEntryPayload(z, rec, payload, checkByte)
+  let outData = decompressEntryPayload(z, rec, plainPayload)
 
-  if z.opts.verifyCrc:
+  if z.opts.verifyCrc and rec.methodId != ZipMethodAes:
     let actual = crc32(outData)
     if actual != rec.info.crc32:
       raise packitChecksum("CRC32 mismatch for entry: " & rec.info.name)
@@ -71,7 +73,40 @@ proc readEntryTo*(z: ZipArchive; index: int; dest: Stream): uint64 =
   if rec.info.kind == ekDirectory:
     return 0'u64
 
-  let (off, compSize) = readLocalPayloadRange(z, rec)
+  let (off, compSize, checkByte) = readLocalPayloadRangeEx(z, rec)
+  let isEncrypted = not z.opts.ignoreEncryptionFlag and
+    (rec.flags and FlagEncrypted) != 0'u16
+
+  if isEncrypted:
+    # Decrypt the whole compressed payload first (bounded by the
+    # entry's compressed size), then decompress from memory. The
+    # stored fast-path below only applies to plaintext entries.
+    let cipher =
+      if compSize <= 0: @[]
+      else:
+        case z.sourceKind
+        of zskBytes:
+          z.data.toOpenArray(int(off), int(off) + compSize - 1).toSeq()
+        of zskFile:
+          z.readArchiveRange(off, compSize)
+    let plain = decryptEntryPayload(z, rec, cipher, checkByte)
+    let codec = makeCodec(effectiveCodec(rec))
+    let opts = codecOptionsForEntry(z, rec)
+    var crcState = crc32Init()
+    let sink: DataSink = proc(chunk: openArray[byte]) =
+      if chunk.len == 0:
+        return
+      crcState = crc32Feed(crcState, chunk)
+      dest.writeData(unsafeAddr chunk[0], chunk.len)
+    let total = codec.decompressToSink(plain, sink, opts)
+    if z.opts.maxEntryDecompressed > 0'u64 and total > z.opts.maxEntryDecompressed:
+      raise packitLimit("Decompressed size exceeds per-entry limit for entry: " & rec.info.name)
+    if z.opts.verifyCrc and rec.methodId != ZipMethodAes and crc32Finish(crcState) != rec.info.crc32:
+      raise packitChecksum("CRC32 mismatch for entry: " & rec.info.name)
+    if rec.info.size != 0'u64 and total != rec.info.size:
+      raise packitFormat("Uncompressed size mismatch for entry: " & rec.info.name &
+        " (expected " & $rec.info.size & ", got " & $total & ")")
+    return total
 
   if rec.info.codec != ccStore:
     # Streaming decompression: compressed input stays in memory, but the
@@ -97,7 +132,7 @@ proc readEntryTo*(z: ZipArchive; index: int; dest: Stream): uint64 =
         total = codec.decompressToSink(payload, sink, opts)
     if z.opts.maxEntryDecompressed > 0'u64 and total > z.opts.maxEntryDecompressed:
       raise packitLimit("Decompressed size exceeds per-entry limit for entry: " & rec.info.name)
-    if z.opts.verifyCrc and crc32Finish(crcState) != rec.info.crc32:
+    if z.opts.verifyCrc and rec.methodId != ZipMethodAes and crc32Finish(crcState) != rec.info.crc32:
       raise packitChecksum("CRC32 mismatch for entry: " & rec.info.name)
     if rec.info.size != 0'u64 and total != rec.info.size:
       raise packitFormat("Uncompressed size mismatch for entry: " & rec.info.name &
@@ -133,7 +168,7 @@ proc readEntryTo*(z: ZipArchive; index: int; dest: Stream): uint64 =
 
   if z.opts.maxEntryDecompressed > 0'u64 and total > z.opts.maxEntryDecompressed:
     raise packitLimit("Decompressed size exceeds per-entry limit for entry: " & rec.info.name)
-  if z.opts.verifyCrc and crc32Finish(crcState) != rec.info.crc32:
+  if z.opts.verifyCrc and rec.methodId != ZipMethodAes and crc32Finish(crcState) != rec.info.crc32:
     raise packitChecksum("CRC32 mismatch for entry: " & rec.info.name)
   if rec.info.size != 0'u64 and total != rec.info.size:
     raise packitFormat("Uncompressed size mismatch for entry: " & rec.info.name &
