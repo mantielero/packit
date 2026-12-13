@@ -7,6 +7,7 @@ import std/tables
 import ../types
 import ../errors
 import ../io
+import ../cp437
 import ../codecs/codec_base
 import ./zip_format
 export zip_format
@@ -63,10 +64,15 @@ proc readCentralDirEntry(cr: var ByteReader): ZipEntryRecord =
   discard versionMade
   discard diskStartNum
 
-  let name = cr.readStr(nameLen)
+  var name = cr.readStr(nameLen)
   let extra = cr.readBytes(extraLen)
-  let entryComment =
+  var entryComment =
     if commentLen2 > 0: cr.readStr(commentLen2) else: ""
+  # General purpose bit 11 marks UTF-8 names/comments. When it is clear the
+  # ZIP specification says the strings are CP437.
+  if (flags and FlagUtf8) == 0'u16:
+    name = decodeCp437(name)
+    entryComment = decodeCp437(entryComment)
 
   # ZIP64 extra overrides
   let needU = uncompSize == uint64(Zip64Sentinel32)
@@ -507,12 +513,15 @@ proc readLocalPayloadRange(z: ZipArchive; rec: ZipEntryRecord): (int64, int) =
          z.data[j+1] == byte((SigLocalHeader shr 8) and 0xff) and
          z.data[j+2] == byte((SigLocalHeader shr 16) and 0xff) and
          z.data[j+3] == byte((SigLocalHeader shr 24) and 0xff):
+        let localFlags = uint16(z.data[j+6]) or (uint16(z.data[j+7]) shl 8)
         var rh = initByteReader(z.data)
         rh.pos = j + 26
         let nlen = int(rh.readU16LE())
         let xlen = int(rh.readU16LE())
         if j + 30 + nlen <= z.data.len:
-          let nm = (if nlen > 0: z.data[j+30 ..< j+30+nlen].toString() else: "")
+          var nm = (if nlen > 0: z.data[j+30 ..< j+30+nlen].toString() else: "")
+          if (localFlags and FlagUtf8) == 0'u16:
+            nm = decodeCp437(nm)
           if nm == target or nm.replace('\\','/') == target:
             off = int64(j)
             found = true

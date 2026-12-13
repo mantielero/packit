@@ -60,6 +60,7 @@ Build a fast, safe, and extensible Nim archive library that:
   - ZIP64 read support (EOCD locator/record + ZIP64 extra fields)
   - ZIP64 write support (basic: large sizes/offsets/>65535 entries)
   - UTF-8 filename flag handling
+  - CP437 decoding for legacy names/comments when the UTF-8 flag is clear
   - CRC32 verification
   - path normalization/safety checks on extraction
   - modification-time restoration on extraction (`preserveTimestamps`)
@@ -208,6 +209,7 @@ src/
     ├── io.nim
     ├── names.nim
     ├── fsutil.nim
+    ├── cp437.nim
     ├── codecs/
     │   ├── codec_base.nim
     │   ├── registry.nim

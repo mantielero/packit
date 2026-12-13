@@ -78,7 +78,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
       rejected) for ZIP and TAR, plus symlink writing helpers
 - [x] tar / tar.gz container (USTAR read/write, GNU `L` and pax `path` read,
       tar.gz helpers) + Python fixtures and interop check
-- [ ] CP437 filename decoding for legacy archives
+- [x] CP437 filename decoding for legacy archives (UTF-8 flag respected)
 - [ ] append / raw-copy support
 - [ ] encryption (ZipCrypto/AES) via vetted crypto libraries
 - [ ] zstd codec
@@ -100,6 +100,9 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 - Unix permissions are restored only when `preservePermissions` is enabled; only
   the 0o777 bits are applied and setuid/setgid/sticky bits are never restored.
 - No encryption or zstd support yet.
+- ZIP names/comments without the UTF-8 flag are decoded as CP437 per the
+  specification. Archives that store UTF-8 names but leave the flag unset will
+  expose mojibake names.
 
 ## Test suites
 
@@ -117,6 +120,8 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
   Python USTAR/GNU/PAX/tar.gz fixtures, checksum and traversal rejection
 - `tests/test_metadata.nim` - Unix permission restoration, symlink policies
   (reject/skip/create), escaping-target rejection, symlink writers
+- `tests/test_cp437.nim` - CP437 decoder vectors, legacy fixture names,
+  UTF-8 passthrough, patched CP437 archive extraction
 
 Run everything with:
 
