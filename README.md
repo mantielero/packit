@@ -32,6 +32,10 @@ Build a fast, safe, and extensible Nim archive library that:
   - list entries
   - read/extract entries
   - extract all entries to disk
+  - stream a single entry to a destination stream (`readEntryTo`) or file
+    (`extractEntryTo`)
+  - stream an entry from a source stream when writing (`addEntryFromStream`,
+    `store` method; deflate inputs are buffered)
 - **Compression methods**
   - `store` (no compression)
   - `deflate` (pure Nim implementation)
@@ -64,7 +68,8 @@ Build a fast, safe, and extensible Nim archive library that:
 
 ## Not implemented yet
 
-- ZIP64 streaming write (data descriptor / unknown sizes while streaming)
+- streaming write with unknown sizes (data descriptor) / ZIP64 streaming write
+- true incremental deflate streams (deflate entries are buffered in memory)
 - ZIP encryption (ZipCrypto / AES)
 - full ZIP feature coverage (all extra fields, all timestamp variants, Unix attrs restoration, etc.)
 - streaming ZIP writer optimized for very large outputs
@@ -101,6 +106,21 @@ if data.len > 0:
   copyMem(addr text[0], unsafeAddr data[0], data.len)
 echo text
 z.close()
+```
+
+Stream a single entry without loading it fully into memory (stored entries):
+
+```nim
+import std/streams
+import packit
+
+var z = openZipFile("out.zip")
+let outStream = newStringStream()
+discard z.readEntryTo("hello.txt", outStream)
+z.close()
+
+# Or write directly to a file:
+# discard z.extractEntryTo("hello.txt", "hello.txt")
 ```
 
 ## Build / test

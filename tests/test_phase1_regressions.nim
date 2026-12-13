@@ -215,3 +215,50 @@ suite "phase 1 regressions":
     check outp[0] == payload[0]
     check outp[^1] == payload[^1]
     z.close()
+
+  test "readEntryTo streams stored and deflated entries to a stream":
+    let zipPath = getTempDir() / "packit_stream_read.zip"
+    defer:
+      if fileExists(zipPath): removeFile(zipPath)
+    var payload: seq[byte] = @[]
+    for i in 0 ..< 70000:
+      payload.add(byte((i * 7) mod 256))
+
+    var w = newZipFileWriter(zipPath)
+    w.addEntry("stored.bin", payload, compression = ccStore)
+    w.addEntry("deflated.bin", payload, compression = ccDeflate)
+    w.close()
+
+    var z = openZipFile(zipPath)
+    for name in ["stored.bin", "deflated.bin"]:
+      let outStream = newStringStream()
+      let written = z.readEntryTo(name, outStream)
+      check written == uint64(payload.len)
+      check asString(bytes(outStream.data)) == asString(payload)
+    z.close()
+
+  test "extractEntryTo writes a single entry and refuses overwrite":
+    let zipPath = getTempDir() / "packit_extract_one.zip"
+    let outDir = getTempDir() / "packit_extract_one_out"
+    let outPath = outDir / "nested" / "file.bin"
+    defer:
+      if fileExists(zipPath): removeFile(zipPath)
+      if fileExists(outPath): removeFile(outPath)
+      if dirExists(outDir): removeDir(outDir)
+    let payload = bytes("hello streaming extraction")
+
+    var w = newZipFileWriter(zipPath)
+    w.addEntry("nested/file.bin", payload)
+    w.close()
+
+    var z = openZipFile(zipPath)
+    let written = z.extractEntryTo("nested/file.bin", outPath)
+    check written == uint64(payload.len)
+    check bytes(readFile(outPath)) == payload
+    var raised = false
+    try:
+      discard z.extractEntryTo("nested/file.bin", outPath)
+    except PackitIOError:
+      raised = true
+    check raised
+    z.close()

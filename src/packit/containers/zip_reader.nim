@@ -629,6 +629,103 @@ proc readEntryData*(z: ZipArchive; name: string): seq[byte] =
     raise packitFormat("ZIP entry not found: " & name)
   readEntryData(z, idx)
 
+proc readEntryTo*(z: ZipArchive; index: int; dest: Stream): uint64 =
+  ## Stream an entry's uncompressed payload into `dest`.
+  ##
+  ## Stored entries are copied in fixed-size chunks (constant memory).
+  ## Compressed entries currently fall back to in-memory decompression.
+  ## Returns the number of uncompressed bytes written.
+  ##
+  ## When `verifyCrc` is enabled, `dest` has already received the payload
+  ## before a checksum error is raised.
+  if dest.isNil:
+    raise packitIO("Destination stream is nil")
+  if index < 0 or index >= z.entries.len:
+    raise packitFormat("ZIP entry index out of range: " & $index)
+  let rec = z.entries[index]
+  if rec.info.kind == ekDirectory:
+    return 0'u64
+
+  let (off, compSize) = readLocalPayloadRange(z, rec)
+
+  if rec.info.codec != ccStore:
+    # No incremental inflater yet: decompress in memory, then write.
+    let data = readEntryData(z, index)
+    if data.len > 0:
+      dest.writeData(unsafeAddr data[0], data.len)
+    return uint64(data.len)
+
+  var total: uint64 = 0
+  var crcState = crc32Init()
+  var remaining = compSize
+  var pos = off
+
+  case z.sourceKind
+  of zskBytes:
+    let start = int(off)
+    var done = 0
+    while done < compSize:
+      let want = min(compSize - done, 64 * 1024)
+      crcState = crc32Feed(crcState, z.data.toOpenArray(start + done, start + done + want - 1))
+      dest.writeData(unsafeAddr z.data[start + done], want)
+      inc done, want
+    total = uint64(compSize)
+  of zskFile:
+    var buf {.noinit.}: array[64 * 1024, byte]
+    while remaining > 0:
+      let want = min(remaining, buf.len)
+      let chunk = z.readArchiveRange(pos, want)
+      crcState = crc32Feed(crcState, chunk)
+      if chunk.len > 0:
+        dest.writeData(addr chunk[0], chunk.len)
+      inc total, uint64(chunk.len)
+      inc pos, int64(chunk.len)
+      dec remaining, chunk.len
+
+  if z.opts.maxEntryDecompressed > 0'u64 and total > z.opts.maxEntryDecompressed:
+    raise packitLimit("Decompressed size exceeds per-entry limit for entry: " & rec.info.name)
+  if z.opts.verifyCrc and crc32Finish(crcState) != rec.info.crc32:
+    raise packitChecksum("CRC32 mismatch for entry: " & rec.info.name)
+  if rec.info.size != 0'u64 and total != rec.info.size:
+    raise packitFormat("Uncompressed size mismatch for entry: " & rec.info.name &
+      " (expected " & $rec.info.size & ", got " & $total & ")")
+
+  total
+
+proc readEntryTo*(z: ZipArchive; name: string; dest: Stream): uint64 =
+  ## Stream an entry's uncompressed payload into `dest` by name.
+  let idx = z.findEntryIndex(name)
+  if idx < 0:
+    raise packitFormat("ZIP entry not found: " & name)
+  readEntryTo(z, idx, dest)
+
+proc extractEntryTo*(z: ZipArchive; name, outPath: string;
+                     overwrite: bool = false): uint64 =
+  ## Extract a single entry to `outPath` without buffering stored entries.
+  ##
+  ## The destination directory is created as needed. When `verifyCrc` is on,
+  ## the file may be written before a checksum error is reported.
+  if not overwrite and fileExists(outPath):
+    raise packitIO("Refusing to overwrite existing file: " & outPath)
+  let parent = parentDir(outPath)
+  if parent.len > 0:
+    createDir(parent)
+  let s = newFileStream(outPath, fmWrite)
+  if s.isNil:
+    raise packitIO("Cannot open output file for writing: " & outPath)
+  try:
+    result = z.readEntryTo(name, s)
+  except CatchableError:
+    let err = getCurrentException()
+    s.close()
+    # Remove the partial output so a failed extraction does not leave garbage.
+    try:
+      if fileExists(outPath): removeFile(outPath)
+    except CatchableError:
+      discard
+    raise err
+  s.close()
+
 proc isZipSymlink(rec: ZipEntryRecord): bool =
   ## Best-effort symlink detection from Unix external attributes.
   let mode = (rec.externalAttrs shr 16) and 0xffff'u32

@@ -1,0 +1,88 @@
+# packit status
+
+Last updated: 2026-12-13
+
+This file tracks roadmap progress. See `AGENTS.md` for the phases and
+`README.md` for user-facing capabilities.
+
+## Summary
+
+| Phase | Status |
+| --- | --- |
+| 0. Foundation (packaging, CI, reproducible benchmarks) | Done |
+| 1. Correctness + cheap performance | Mostly done (see leftovers) |
+| 2. Architecture, streaming, ZIP64 | In progress |
+| 3. Compatibility (metadata, gzip/tar, encryption, zstd) | Not started |
+| 4. Parallelism / optional C backends | Not started |
+
+## Phase 0 - foundation
+
+- [x] `packit.nimble` with `test` and `bench` tasks
+- [x] CI matrix: Linux/Windows/macOS, ORC + ARC, Nim 2.2.x
+- [x] Reproducible benchmark (`benchmarks/bench_baseline.nim`) with median/CSV
+- [x] Committed baseline artifact (`benchmarks/baseline_release_orc.csv`)
+- [x] `PERFORMANCE.md` explaining methodology and the `Ratio` metric
+
+## Phase 1 - correctness + cheap performance
+
+- [x] Unsupported compression method no longer blocks listing; extraction of
+      that entry fails with a clear error (`ccUnknown`)
+- [x] Local/central compressed-size mismatch rejected (when no data descriptor)
+- [x] Duplicate entry names rejected on write
+- [x] Default per-entry decompression limit (1 GiB)
+- [x] Name index (`ZipArchive.nameIndex`) for O(1) lookups
+- [x] Deflate `hash3` uses high bits of the multiplicative hash
+- [x] CRC32 slicing-by-8
+- [x] zippy adapter avoids extra copies (`ptr + len` overloads)
+- [x] Regression tests (`tests/test_phase1_regressions.nim`)
+- [x] Default-backend policy documented (pure Nim by default; zippy opt-in)
+
+### Phase 1 leftovers
+
+- [ ] zippy decompression limit is only checked after the output is allocated
+- [ ] No SIMD CRC32 path yet (slicing-by-8 only)
+- [ ] Deflate backend selection still compile-time only (by design for now)
+
+## Phase 2 - architecture, streaming, ZIP64
+
+- [x] Split ZIP into `zip_format.nim` / `zip_reader.nim` / `zip_writer.nim`
+      with `zip.nim` as the public facade
+- [x] Central-directory entry parsing deduplicated (`readCentralDirEntry`)
+- [x] EOCD parsing unified (`parseEocdAt`)
+- [x] ZIP64 EOCD record parsing unified (`parseZip64EocdRecord`)
+- [x] ZIP64 write (large sizes/offsets, >65535 entries) + round-trip test
+- [x] Streaming write from a source stream (`addEntryFromStream`, store) +
+      test
+- [x] Streaming read to a destination stream (`readEntryTo`) and single-entry
+      extraction (`extractEntryTo`)
+- [ ] True incremental deflate decompression/compression (streams currently
+      buffer for deflate entries)
+- [ ] Streaming write with unknown size (data descriptor, `startEntry` /
+      `write` / `finishEntry`)
+- [ ] ZIP64 streaming write (unknown sizes, data descriptor)
+- [ ] Extraction moved out of `zip_reader.nim` (module size budget)
+
+## Known limitations
+
+- Deflate streaming is buffered: only `store` entries are copied chunk by
+  chunk today.
+- `addEntryFromStream` requires a seekable destination stream (it patches the
+  local header CRC after the payload is written).
+- ZIP64 write is implemented with known sizes; ZIP64 *streaming* write is not.
+- No encryption, symlink creation, gzip/tar/zstd support yet.
+
+## Test suites
+
+- `tests/test_zip_roundtrip.nim` - basic write/read/extract round-trips
+- `tests/test_zip_edge_cases.nim` - security/corruption cases
+- `tests/test_edge_cases.nim` - traversal, corrupt deflate, truncation
+- `tests/test_limits.nim` - decompression and ratio limits
+- `tests/test_zip2_fixtures.nim` - external/malformed fixtures
+- `tests/test_phase1_regressions.nim` - Phase 1 regressions, ZIP64, streaming
+  entry read/write
+
+Run everything with:
+
+```sh
+nimble test
+```
