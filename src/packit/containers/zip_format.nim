@@ -235,4 +235,4 @@ proc buildZip64Extra*(uncomp, comp: uint64; localOffset: uint64; includeOffset: 
   result.add(payload)
 
 proc needsZip64*(uncomp, comp, localOffset: uint64): bool =
-  uncomp > uint64(Zip64Sentinel32) or comp > uint64(Zip64Sentinel32) or localOffset > uint64(Zip64Sentinel32)
+  uncomp >= uint64(Zip64Sentinel32) or comp >= uint64(Zip64Sentinel32) or localOffset >= uint64(Zip64Sentinel32)

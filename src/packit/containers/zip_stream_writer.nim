@@ -36,7 +36,7 @@ type
     finished: bool
 
 proc writeDataDescriptor(s: Stream; crc: uint32; comp, uncomp: uint64) =
-  let zip64 = comp > uint64(high(uint32)) or uncomp > uint64(high(uint32))
+  let zip64 = comp >= uint64(Zip64Sentinel32) or uncomp >= uint64(Zip64Sentinel32)
   var d = initByteWriter(if zip64: 24 else: 16)
   d.writeU32LE(SigDataDescriptor)
   d.writeU32LE(crc)

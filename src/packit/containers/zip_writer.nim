@@ -43,8 +43,8 @@ proc writeLocalHeader*(s: Stream; name: string; flags, methodId: uint16;
   h.writeU16LE(dosTime)
   h.writeU16LE(dosDate)
   h.writeU32LE(crc32v)
-  let comp32 = if compSize > uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(compSize)
-  let uncomp32 = if uncompSize > uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(uncompSize)
+  let comp32 = if compSize >= uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(compSize)
+  let uncomp32 = if uncompSize >= uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(uncompSize)
   h.writeU32LE(comp32)
   h.writeU32LE(uncomp32)
   h.writeU16LE(uint16(name.len))
@@ -204,9 +204,9 @@ proc close*(w: ZipWriter) =
   for rec in w.entries:
     let name = rec.info.name
     let comment = rec.info.comment
-    let comp32 = if rec.info.compressedSize > uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(rec.info.compressedSize)
-    let uncomp32 = if rec.info.size > uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(rec.info.size)
-    let off32 = if rec.localHeaderOffset > uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(rec.localHeaderOffset)
+    let comp32 = if rec.info.compressedSize >= uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(rec.info.compressedSize)
+    let uncomp32 = if rec.info.size >= uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(rec.info.size)
+    let off32 = if rec.localHeaderOffset >= uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(rec.localHeaderOffset)
 
     cd.writeU32LE(SigCentralHeader)
     cd.writeU16LE(ZipVersionZip64) # version made by
@@ -238,12 +238,12 @@ proc close*(w: ZipWriter) =
     w.stream.writeAllBytes(cd.data)
   let cdSize = uint64(cd.data.len)
   let totalEntries = uint64(w.entries.len)
-  var needZip64 = totalEntries > uint64(Zip64Sentinel16) or
-                  cdOffset > uint64(Zip64Sentinel32) or
-                  cdSize > uint64(Zip64Sentinel32)
+  var needZip64 = totalEntries >= uint64(Zip64Sentinel16) or
+                  cdOffset >= uint64(Zip64Sentinel32) or
+                  cdSize >= uint64(Zip64Sentinel32)
   if not needZip64:
     for it in w.entries:
-      if it.localHeaderOffset > uint64(Zip64Sentinel32) or it.info.size > uint64(Zip64Sentinel32) or it.info.compressedSize > uint64(Zip64Sentinel32):
+      if it.localHeaderOffset >= uint64(Zip64Sentinel32) or it.info.size >= uint64(Zip64Sentinel32) or it.info.compressedSize >= uint64(Zip64Sentinel32):
         needZip64 = true
         break
 
@@ -273,11 +273,11 @@ proc close*(w: ZipWriter) =
   eocd.writeU32LE(SigEndOfCentralDir)
   eocd.writeU16LE(0'u16) # disk no
   eocd.writeU16LE(0'u16) # disk start
-  let entries16 = if totalEntries > uint64(Zip64Sentinel16): Zip64Sentinel16 else: uint16(totalEntries)
+  let entries16 = if totalEntries >= uint64(Zip64Sentinel16): Zip64Sentinel16 else: uint16(totalEntries)
   eocd.writeU16LE(entries16)
   eocd.writeU16LE(entries16)
-  eocd.writeU32LE(if cdSize > uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(cdSize))
-  eocd.writeU32LE(if cdOffset > uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(cdOffset))
+  eocd.writeU32LE(if cdSize >= uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(cdSize))
+  eocd.writeU32LE(if cdOffset >= uint64(Zip64Sentinel32): Zip64Sentinel32 else: uint32(cdOffset))
   let comment = w.opts.comment
   if comment.len > 0xffff:
     raise packitFormat("ZIP comment too long")
