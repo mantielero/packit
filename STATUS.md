@@ -63,7 +63,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 - [x] Streaming write with unknown size (`startEntry` / `writeEntry` /
       `finishEntry`, data descriptor)
 - [x] ZIP64 data descriptors in streaming write (64-bit descriptor and
-      central-directory extra; not exercised at >4 GiB in CI)
+      central-directory extra; >4 GiB covered by opt-in heavy test)
 - [x] Extraction moved to `zip_extract.nim` (module size budget)
 - [x] `extractAll` streams stored entries chunk by chunk (constant memory)
 
@@ -102,7 +102,9 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
   buffer until `finishEntry`. Read/extract streams deflate output in
   chunks with a 32 KiB history window, although the compressed input
   is still read into memory.
-- ZIP64 streaming sizes are implemented but not covered by a >4 GiB test.
+- ZIP64 streaming above 4 GiB is covered by the heavy opt-in test
+  (`-d:packitZip64BigTest`, writes 4.4 GB; excluded from default CI
+  by design, validated locally against `unzip -t`/`7z t`).
 - ZIP append comes in two forms: true in-place splice
   (`openZipAppendWriter`/`appendInPlace`, existing locals untouched,
   not crash-safe) and safe rewrite+replace (`appendZipFile`, raw-copied

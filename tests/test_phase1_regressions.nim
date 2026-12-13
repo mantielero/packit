@@ -194,6 +194,44 @@ suite "phase 1 regressions":
     check asString(z.readEntryData("e65539.txt")) == "x"
     z.close()
 
+  when defined(packitZip64BigTest):
+    test "ZIP64 streaming write/read works above 4 GiB (heavy, opt-in)":
+      let zipPath = getCurrentDir() / "packit_zip64big_test.zip"
+      defer:
+        if fileExists(zipPath): removeFile(zipPath)
+      const Total = 4_400_000_000'u64 # > 4 GiB
+      var chunk = newSeq[byte](1024 * 1024)
+      var w = newZipFileWriter(zipPath,
+        ZipWriteOptions(compression: ccStore, level: CompressionLevel(0), comment: ""))
+      let e = w.startEntry("big.bin", compression = ccStore)
+      var remaining = Total
+      while remaining > 0'u64:
+        let n = int(min(remaining, uint64(chunk.len)))
+        e.writeEntry(chunk.toOpenArray(0, n - 1))
+        remaining -= uint64(n)
+      check e.finishEntry() == Total
+      check e.compressedSize == Total
+      w.close()
+
+      var ropts = defaultZipReadOptions()
+      ropts.maxEntryDecompressed = 0 # default 1 GiB cap is intentional; lift explicitly here
+      var z = openZipFile(zipPath, ropts)
+      check z.entryCount() == 1
+      check z.getEntry("big.bin").size == Total
+      check z.getEntry("big.bin").compressedSize == Total
+      check z.getEntry("big.bin").codec == ccStore
+      # Verify the payload by counting bytes through a discarding
+      # stream (readEntryTo still CRC-verifies against the CD).
+      type CountingStream = ref object of Stream
+        n: int
+      proc writeDataImpl(s: Stream; buffer: pointer; size: int) =
+        cast[CountingStream](s).n += size
+      let counting = CountingStream()
+      counting.writeDataImpl = writeDataImpl
+      check z.readEntryTo("big.bin", counting) == Total
+      check uint64(counting.n) == Total
+      z.close()
+
   test "addEntryFromStream store roundtrips without buffering whole payload in API":
     let srcPath = getTempDir() / "packit_stream_src.bin"
     let zipPath = getTempDir() / "packit_stream.zip"
