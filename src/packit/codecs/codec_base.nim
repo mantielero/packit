@@ -27,6 +27,21 @@ method decompress*(c: Codec; input: openArray[byte]; opts: CodecOptions = defaul
   ## Decompress `input` and return uncompressed bytes.
   raise packitUnsupported("decompress() not implemented for codec: " & c.name)
 
+method decompressInto*(c: Codec; input: openArray[byte]; dst: var seq[byte];
+                       opts: CodecOptions = defaultCodecOptions()): int {.base, gcsafe.} =
+  ## Decompress `input` reusing `dst`'s allocation when possible.
+  ##
+  ## Returns the number of bytes written. `dst` is resized to the
+  ## output size; its capacity is preserved across calls so hot
+  ## loops (parallel readers, benchmarks) avoid per-entry allocs.
+  ## Default implementation goes through `decompress` and copies.
+  let data = c.decompress(input, opts)
+  if dst.len < data.len:
+    dst.setLen(data.len)
+  if data.len > 0:
+    copyMem(addr dst[0], unsafeAddr data[0], data.len)
+  data.len
+
 method compressStream*(c: Codec; input, output: Stream; opts: CodecOptions = defaultCodecOptions()) {.base, gcsafe.} =
   ## Compress from `input` stream to `output` stream.
   ## Default implementation buffers the whole input (override for true streaming).

@@ -196,6 +196,7 @@ proc readLocalPayloadRange*(z: ZipArchive; rec: ZipEntryRecord): (int64, int) =
 proc codecOptionsForEntry*(z: ZipArchive; rec: ZipEntryRecord): CodecOptions =
   ## Codec options carrying the per-entry and compression-ratio limits.
   result = defaultCodecOptions()
+  result.expectedSize = rec.info.size
   if z.opts.maxEntryDecompressed > 0'u64:
     result.maxDecompressedSize = z.opts.maxEntryDecompressed
   # Ratio guard (only when compressed size > 0).

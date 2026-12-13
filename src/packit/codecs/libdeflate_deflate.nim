@@ -55,9 +55,44 @@ const
 type
   LibdeflateCodec* = ref object of Codec
     ## Deflate codec backed by libdeflate.
+    compCtx: ptr LibdeflateCompressor
+    compLevel: cint
+    decompCtx: ptr LibdeflateDecompressor
+    ##
+    ## One instance owns one compressor + one decompressor context,
+    ## reused across calls (libdeflate contexts are not thread-safe
+    ## for concurrent use; each thread must use its own codec
+    ## instance — `makeCodec` per worker, as the parallel reader
+    ## does). Reuse avoids alloc/free churn in hot loops.
 
 proc newLibdeflateCodec*(): LibdeflateCodec =
   LibdeflateCodec(kind: ccDeflate)
+
+proc compressorFor(c: LibdeflateCodec; level: cint;
+                     isThrowaway: var bool): ptr LibdeflateCompressor =
+  ## Cached compressor for `level`, or a throwaway context the
+  ## caller must free when the level differs from the cached one.
+  if c.compCtx != nil and c.compLevel == level:
+    isThrowaway = false
+    return c.compCtx
+  let ctx = cAllocCompressor(level)
+  if ctx.isNil:
+    raise packitCodec("libdeflate compress failed: cannot allocate compressor")
+  if c.compCtx == nil:
+    c.compCtx = ctx
+    c.compLevel = level
+    isThrowaway = false
+    return ctx
+  isThrowaway = true
+  ctx
+
+proc decompressorFor(c: LibdeflateCodec): ptr LibdeflateDecompressor =
+  if c.decompCtx == nil:
+    let ctx = cAllocDecompressor()
+    if ctx.isNil:
+      raise packitCodec("libdeflate decompress failed: cannot allocate decompressor")
+    c.decompCtx = ctx
+  c.decompCtx
 
 proc toLibdeflateLevel(opts: CodecOptions): cint =
   ## Map packit levels onto libdeflate levels.
@@ -74,11 +109,11 @@ method name*(c: LibdeflateCodec): string {.gcsafe.} =
 
 method compress*(c: LibdeflateCodec; input: openArray[byte];
                  opts: CodecOptions = defaultCodecOptions()): seq[byte] =
-  let comp = cAllocCompressor(toLibdeflateLevel(opts))
-  if comp.isNil:
-    raise packitCodec("libdeflate compress failed: cannot allocate compressor")
+  var isThrowaway = false
+  let comp = c.compressorFor(toLibdeflateLevel(opts), isThrowaway)
   defer:
-    cFreeCompressor(comp)
+    if isThrowaway:
+      cFreeCompressor(comp)
   let bound = cDeflateCompressBound(comp, csize_t(input.len))
   if bound == 0:
     raise packitCodec("libdeflate compress failed: compress_bound returned 0")
@@ -91,67 +126,83 @@ method compress*(c: LibdeflateCodec; input: openArray[byte];
   result.setLen(int(n))
 
 method decompress*(c: LibdeflateCodec; input: openArray[byte];
-                   opts: CodecOptions = defaultCodecOptions()): seq[byte] =
+                   opts: CodecOptions = defaultCodecOptions()): seq[byte] {.gcsafe.} =
   ## Decompress a raw deflate stream.
   ##
-  ## libdeflate's one-shot API requires the exact decompressed size.
-  ## The `Codec` interface does not carry it, so this method assumes
-  ## the caller limited it via `maxDecompressedSize` when known; the
-  ## ZIP container always knows the size but goes through the generic
-  ## interface. For unbounded streams this uses a growing estimate
-  ## capped by `maxDecompressedSize` when set; without any cap it
-  ## starts from a multiple of the input size and is still bounded by
-  ## the actual stream (libdeflate reports insufficient-output as a
-  ## distinct failure we retry on, up to a sanity ceiling).
-  var decomp = cAllocDecompressor()
-  if decomp.isNil:
-    raise packitCodec("libdeflate decompress failed: cannot allocate decompressor")
-  defer:
-    cFreeDecompressor(decomp)
-  # Start from a size-based estimate, NOT from maxDecompressedSize:
-  # the ZIP reader passes a generous 1 GiB cap by default, and
-  # allocating that per entry would be catastrophic. Grow by
-  # doubling on LIBDEFLATE_INSUFFICIENT_SPACE, bounded by the cap
-  # when one is set.
-  var cap = max(input.len * 3, 8192)
-  if opts.maxDecompressedSize > 0'u64 and opts.maxDecompressedSize < uint64(cap):
-    cap = int(opts.maxDecompressedSize)
-  const maxCap = 1 shl 31 - 1
-  while true:
-    result = newSeq[byte](cap)
+  ## Fast path: when `opts.expectedSize` is set (ZIP central
+  ## directory always sets it), allocate exactly that and make a
+  ## single libdeflate call — no guessing, no retries. Slow path
+  ## (bare codec use): size estimate + doubling on
+  ## LIBDEFLATE_INSUFFICIENT_SPACE, bounded by the limit.
+  if opts.expectedSize > 0'u64:
+    var o2 = opts
+    o2.expectedSize = opts.expectedSize
+    result = newSeq[byte](int(opts.expectedSize))
+    discard c.decompressInto(input, result, o2)
+    return
+  var buf: seq[byte] = @[]
+  discard c.decompressInto(input, buf, opts)
+  buf
+
+method decompressInto*(c: LibdeflateCodec; input: openArray[byte]; dst: var seq[byte];
+                       opts: CodecOptions = defaultCodecOptions()): int {.gcsafe.} =
+  ## Decompress into caller buffer reusing capacity. With
+  ## `expectedSize` set this is one exact libdeflate call; without
+  ## it, falls back to estimating + doubling into `dst`.
+  let decomp = c.decompressorFor()
+  let srcPtr = if input.len == 0: nil else: unsafeAddr input[0]
+  if opts.expectedSize > 0'u64:
+    if opts.maxDecompressedSize > 0'u64 and opts.expectedSize > opts.maxDecompressedSize:
+      raise packitLimit("Decompressed size exceeds limit (" &
+        $opts.maxDecompressedSize & " bytes)")
+    if opts.expectedSize > uint64(high(int)):
+      raise packitLimit("Decompressed size exceeds limit")
+    let cap = int(opts.expectedSize)
+    if dst.len < cap:
+      dst.setLen(cap)
     var actual: csize_t = 0
-    let srcPtr = if input.len == 0: nil else: unsafeAddr input[0]
-    let dstPtr = if cap == 0: nil else: addr result[0]
+    let dstPtr = if cap == 0: nil else: addr dst[0]
     let rc = cDeflateDecompress(decomp, srcPtr, csize_t(input.len),
                                 dstPtr, csize_t(cap), addr actual)
-    if rc == LibdeflateSuccess or rc == LibdeflateShortOutput:
-      # SHORT_OUTPUT only occurs when actual_out is NULL; we always
-      # pass it, so this is defensive. `actual` holds the real size.
-      result.setLen(int(actual))
-      break
-    # LIBDEFLATE_INSUFFICIENT_SPACE (3): grow and retry, respecting cap.
-    if rc == LibdeflateInsufficientSpace:
-      if cap >= maxCap:
-        raise packitCodec("libdeflate decompress failed: output too large")
-      var nextCap = min(cap * 2, maxCap)
-      if opts.maxDecompressedSize > 0'u64:
-        if uint64(nextCap) > opts.maxDecompressedSize:
-          # One last exact-capacity try; if it still does not fit, the
-          # stream exceeds the caller's limit.
-          if uint64(cap) >= opts.maxDecompressedSize:
-            raise packitLimit("Decompressed size exceeds limit (" &
-              $opts.maxDecompressedSize & " bytes)")
-          nextCap = int(opts.maxDecompressedSize)
-      cap = nextCap
-      # libdeflate decompressors must not be reused after a failed
-      # call; allocate a fresh one for the retry.
-      cFreeDecompressor(decomp)
-      decomp = cAllocDecompressor()
-      if decomp.isNil:
-        raise packitCodec("libdeflate decompress failed: cannot allocate decompressor")
-      continue
-    raise packitCodec("libdeflate decompress failed: corrupt or truncated deflate stream")
-  ensureWithinLimit(result.len, opts)
+    if rc != LibdeflateSuccess and rc != LibdeflateShortOutput:
+      raise packitCodec("libdeflate decompress failed: corrupt or truncated deflate stream")
+    if int(actual) != cap:
+      raise packitCodec("libdeflate decompress failed: size mismatch with expectedSize")
+    result = cap
+  else:
+    var cap = max(input.len * 3, 8192)
+    if opts.maxDecompressedSize > 0'u64 and opts.maxDecompressedSize < uint64(cap):
+      cap = int(opts.maxDecompressedSize)
+    const maxCap = 1 shl 31 - 1
+    while true:
+      if dst.len < cap:
+        dst.setLen(cap)
+      var actual: csize_t = 0
+      let dstPtr = if cap == 0: nil else: addr dst[0]
+      let rc = cDeflateDecompress(decomp, srcPtr, csize_t(input.len),
+                                  dstPtr, csize_t(cap), addr actual)
+      if rc == LibdeflateSuccess or rc == LibdeflateShortOutput:
+        dst.setLen(int(actual))
+        ensureWithinLimit(dst.len, opts)
+        return dst.len
+      if rc == LibdeflateInsufficientSpace:
+        if cap >= maxCap:
+          raise packitCodec("libdeflate decompress failed: output too large")
+        var nextCap = min(cap * 2, maxCap)
+        if opts.maxDecompressedSize > 0'u64:
+          if uint64(nextCap) > opts.maxDecompressedSize:
+            if uint64(cap) >= opts.maxDecompressedSize:
+              raise packitLimit("Decompressed size exceeds limit (" &
+                $opts.maxDecompressedSize & " bytes)")
+            nextCap = int(opts.maxDecompressedSize)
+        cap = nextCap
+        # Cached decompressor must not be reused after failure:
+        # drop it so the next attempt allocates fresh.
+        cFreeDecompressor(c.decompCtx)
+        c.decompCtx = nil
+        discard c.decompressorFor()
+        continue
+      raise packitCodec("libdeflate decompress failed: corrupt or truncated deflate stream")
 
 method decompressToSink*(c: LibdeflateCodec; input: openArray[byte]; sink: DataSink;
                          opts: CodecOptions = defaultCodecOptions()): uint64 =

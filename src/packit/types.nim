@@ -54,6 +54,12 @@ type
     ## Safety limit for decompression output size (0 = unlimited).
     ## When set, decompression fails with PackitLimitError if exceeded.
     maxDecompressedSize*: uint64
+    ## Expected decompressed size when the container knows it (ZIP
+    ## central directory). 0 = unknown. Backends that need an exact
+    ## output size (libdeflate one-shot) use it to avoid guessing /
+    ## retry loops; it is a hint validated against limits, and a
+    ## mismatch with the actual stream is an error in those backends.
+    expectedSize*: uint64
 
   EncryptionKind* = enum
     ## ZIP entry encryption. `encNone` (default) stores plaintext;
