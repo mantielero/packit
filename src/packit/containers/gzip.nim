@@ -256,17 +256,34 @@ proc gzipDecompressToStream*(data: openArray[byte]; outStream: Stream;
       outStream.writeData(unsafeAddr chunk[0], chunk.len)
   gzipDecompressToSink(data, sink, maxDecompressed)
 
+proc readStreamBlocks(input: Stream): seq[byte] =
+  ## Read all remaining bytes in bounded chunks (same result as
+  ## `readAllBytes`, but reads incrementally so peak extra memory is
+  ## the chunk buffer rather than a second full copy path).
+  if input.isNil:
+    raise packitIO("Input stream is nil")
+  result = @[]
+  var buf {.noinit.}: array[64 * 1024, byte]
+  while true:
+    let n = input.readData(addr buf[0], buf.len)
+    if n <= 0:
+      break
+    let start = result.len
+    result.setLen(start + n)
+    copyMem(addr result[start], addr buf[0], n)
+
 proc gzipDecompress*(input: Stream; maxDecompressed: uint64 = 0'u64): seq[byte] =
   ## Decompress a gzip stream read from `input`.
   ##
-  ## The compressed input is buffered in memory (the deflate decoder is not
-  ## incremental yet); output is assembled via the sink API.
-  gzipDecompress(readAllBytes(input), maxDecompressed)
+  ## Input is read in bounded blocks; the deflate decoder itself
+  ## still consumes a whole member buffer (no bit-level incremental
+  ## cursor yet), so peak memory is O(member compressed size).
+  gzipDecompress(readStreamBlocks(input), maxDecompressed)
 
 proc gzipDecompressToSink*(input: Stream; sink: DataSink;
                            maxDecompressed: uint64 = 0'u64): uint64 =
   ## Decompress a gzip stream read from `input`, emitting chunks to `sink`.
-  gzipDecompressToSink(readAllBytes(input), sink, maxDecompressed)
+  gzipDecompressToSink(readStreamBlocks(input), sink, maxDecompressed)
 
 proc gzipDecompressToStream*(input: Stream; outStream: Stream;
                              maxDecompressed: uint64 = 0'u64): uint64 =

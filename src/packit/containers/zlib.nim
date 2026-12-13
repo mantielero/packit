@@ -195,17 +195,31 @@ proc zlibDecompressToStream*(data: openArray[byte]; outStream: Stream;
       outStream.writeData(unsafeAddr chunk[0], chunk.len)
   zlibDecompressToSink(data, sink, maxDecompressed)
 
+proc readStreamBlocksZ(input: Stream): seq[byte] =
+  ## Bounded-block read (see gzip.nim `readStreamBlocks`).
+  if input.isNil:
+    raise packitIO("Input stream is nil")
+  result = @[]
+  var buf {.noinit.}: array[64 * 1024, byte]
+  while true:
+    let n = input.readData(addr buf[0], buf.len)
+    if n <= 0:
+      break
+    let start = result.len
+    result.setLen(start + n)
+    copyMem(addr result[start], addr buf[0], n)
+
 proc zlibDecompress*(input: Stream; maxDecompressed: uint64 = 0'u64): seq[byte] =
   ## Decompress a zlib stream read from `input`.
   ##
-  ## The compressed input is buffered in memory (the deflate decoder is not
-  ## incremental yet); output is assembled via the sink API.
-  zlibDecompress(readAllBytes(input), maxDecompressed)
+  ## Input is read in bounded blocks; the decoder still consumes a
+  ## whole-member buffer (no bit-level incremental cursor yet).
+  zlibDecompress(readStreamBlocksZ(input), maxDecompressed)
 
 proc zlibDecompressToSink*(input: Stream; sink: DataSink;
                            maxDecompressed: uint64 = 0'u64): uint64 =
   ## Decompress a zlib stream read from `input`, emitting chunks to `sink`.
-  zlibDecompressToSink(readAllBytes(input), sink, maxDecompressed)
+  zlibDecompressToSink(readStreamBlocksZ(input), sink, maxDecompressed)
 
 proc zlibDecompressToStream*(input: Stream; outStream: Stream;
                              maxDecompressed: uint64 = 0'u64): uint64 =
