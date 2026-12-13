@@ -559,17 +559,20 @@ proc readLocalPayloadRange(z: ZipArchive; rec: ZipEntryRecord): (int64, int) =
     raise packitFormat("Compressed data extends beyond archive for entry: " & rec.info.name)
   (dataOffset, compSizeInt)
 
-proc decompressEntryPayload(z: ZipArchive; rec: ZipEntryRecord; payload: openArray[byte]): seq[byte] =
-  let codec = makeCodec(rec.info.codec)
-  var opts = defaultCodecOptions()
-  # Enforce per-entry limit.
+proc codecOptionsForEntry(z: ZipArchive; rec: ZipEntryRecord): CodecOptions =
+  ## Codec options carrying the per-entry and compression-ratio limits.
+  result = defaultCodecOptions()
   if z.opts.maxEntryDecompressed > 0'u64:
-    opts.maxDecompressedSize = z.opts.maxEntryDecompressed
+    result.maxDecompressedSize = z.opts.maxEntryDecompressed
   # Ratio guard (only when compressed size > 0).
   if z.opts.maxCompressionRatio > 0'u32 and rec.info.compressedSize > 0'u64:
     let maxByRatio = rec.info.compressedSize * uint64(z.opts.maxCompressionRatio)
-    if opts.maxDecompressedSize == 0'u64 or maxByRatio < opts.maxDecompressedSize:
-      opts.maxDecompressedSize = maxByRatio
+    if result.maxDecompressedSize == 0'u64 or maxByRatio < result.maxDecompressedSize:
+      result.maxDecompressedSize = maxByRatio
+
+proc decompressEntryPayload(z: ZipArchive; rec: ZipEntryRecord; payload: openArray[byte]): seq[byte] =
+  let codec = makeCodec(rec.info.codec)
+  let opts = codecOptionsForEntry(z, rec)
   result = codec.decompress(payload, opts)
 
   # If central dir declared a size, validate it (helps detect corruption).
@@ -649,11 +652,35 @@ proc readEntryTo*(z: ZipArchive; index: int; dest: Stream): uint64 =
   let (off, compSize) = readLocalPayloadRange(z, rec)
 
   if rec.info.codec != ccStore:
-    # No incremental inflater yet: decompress in memory, then write.
-    let data = readEntryData(z, index)
-    if data.len > 0:
-      dest.writeData(unsafeAddr data[0], data.len)
-    return uint64(data.len)
+    # Streaming decompression: compressed input stays in memory, but the
+    # uncompressed output is emitted in chunks (bounded output memory).
+    let codec = makeCodec(rec.info.codec)
+    let opts = codecOptionsForEntry(z, rec)
+    var crcState = crc32Init()
+    let sink: DataSink = proc(chunk: openArray[byte]) =
+      if chunk.len == 0:
+        return
+      crcState = crc32Feed(crcState, chunk)
+      dest.writeData(unsafeAddr chunk[0], chunk.len)
+    var total: uint64 = 0
+    if compSize <= 0:
+      total = codec.decompressToSink([], sink, opts)
+    else:
+      case z.sourceKind
+      of zskBytes:
+        let ioff = int(off)
+        total = codec.decompressToSink(z.data.toOpenArray(ioff, ioff + compSize - 1), sink, opts)
+      of zskFile:
+        let payload = z.readArchiveRange(off, compSize)
+        total = codec.decompressToSink(payload, sink, opts)
+    if z.opts.maxEntryDecompressed > 0'u64 and total > z.opts.maxEntryDecompressed:
+      raise packitLimit("Decompressed size exceeds per-entry limit for entry: " & rec.info.name)
+    if z.opts.verifyCrc and crc32Finish(crcState) != rec.info.crc32:
+      raise packitChecksum("CRC32 mismatch for entry: " & rec.info.name)
+    if rec.info.size != 0'u64 and total != rec.info.size:
+      raise packitFormat("Uncompressed size mismatch for entry: " & rec.info.name &
+        " (expected " & $rec.info.size & ", got " & $total & ")")
+    return total
 
   var total: uint64 = 0
   var crcState = crc32Init()

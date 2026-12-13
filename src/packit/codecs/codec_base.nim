@@ -8,6 +8,9 @@ import ../errors
 import ../io
 
 type
+  DataSink* = proc(data: openArray[byte]) {.closure.}
+    ## Callback receiving output chunks from streaming codec operations.
+
   Codec* = ref object of RootObj
     ## Abstract codec. Concrete codecs inherit from this.
     kind*: CodecKind
@@ -37,6 +40,15 @@ method decompressStream*(c: Codec; input, output: Stream; opts: CodecOptions = d
   let data = readAllBytes(input)
   let decompressed = c.decompress(data, opts)
   output.writeAllBytes(decompressed)
+
+method decompressToSink*(c: Codec; input: openArray[byte]; sink: DataSink;
+                         opts: CodecOptions = defaultCodecOptions()): uint64 {.base.} =
+  ## Decompress `input`, emitting output chunks to `sink`.
+  ## Default implementation buffers the whole output (override to stream).
+  let data = c.decompress(input, opts)
+  if data.len > 0:
+    sink(data)
+  uint64(data.len)
 
 proc compressToString*(c: Codec; input: string; opts: CodecOptions = defaultCodecOptions()): seq[byte] =
   ## Convenience: compress a string payload.

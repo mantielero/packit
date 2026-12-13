@@ -161,3 +161,21 @@ Nota: confirma el ROI de usar zippy como backend deflate (mejor ratio y velocida
 4. Milestone 2: `SequentialReader`/`SeekableReader` + buffers reutilizables + caminos especializados memoria/archivo.
 5. Optimizar deflate propio (inflate primero) o consolidar backend zippy como opción por defecto configurable.
 6. Repetir benchmark después de cada cambio.
+
+## Streaming de lectura (memoria acotada)
+
+`readEntryTo(entry, destino)` y `extractAll` emiten la salida en bloques. Para
+entradas `deflate`, `inflateToSink` mantiene solo una ventana de 32 KiB de
+historial (más un buffer de flush de 16 KiB) en lugar del payload completo.
+
+Medición local (Linux, `-d:release --mm:orc`, payload de 8 MiB deflate,
+mediana de 7 repeticiones):
+
+| Ruta | Tiempo (ms) | Memoria de salida |
+|---|---:|---|
+| `readEntryData` (buffer completo) | 24 | O(n) |
+| `readEntryTo` (sink por bloques) | 28 | ~O(1) (ventana 32 KiB) |
+
+El coste (~15-20%) se debe al copiado por bloques; a cambio, extraer entradas
+grandes ya no requiere materializar la salida completa en memoria. El input
+comprimido sí se mantiene en memoria (se lee del archivo por rango).

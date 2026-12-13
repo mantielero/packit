@@ -55,8 +55,10 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
       test
 - [x] Streaming read to a destination stream (`readEntryTo`) and single-entry
       extraction (`extractEntryTo`)
-- [ ] True incremental deflate decompression/compression (streams currently
-      buffer for deflate entries)
+- [x] Bounded-memory deflate *decompression* output (`inflateToSink`, 32 KiB
+      history window)
+- [ ] Incremental deflate *compression* on write (payload is buffered until
+      `finishEntry`)
 - [x] Streaming write with unknown size (`startEntry` / `writeEntry` /
       `finishEntry`, data descriptor)
 - [x] ZIP64 data descriptors in streaming write (64-bit descriptor and
@@ -66,9 +68,9 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 
 ## Known limitations
 
-- Deflate streaming is buffered: only `store` entries are copied chunk by
-  chunk today. Streaming deflate can write to non-seekable destinations
-  (data descriptor), but the payload is held in memory until `finishEntry`.
+- Deflate *write* streaming is buffered: payload is held in memory until
+  `finishEntry`. Read/extract streams deflate output in chunks with a 32 KiB
+  history window, although the compressed input is still read into memory.
 - ZIP64 streaming sizes are implemented but not covered by a >4 GiB test.
 - Abandoning a streaming entry (`abortEntry`) leaves the archive inconsistent;
   callers should discard it.

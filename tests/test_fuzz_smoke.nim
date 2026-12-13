@@ -45,6 +45,11 @@ proc exerciseZip(data: seq[byte]) =
         discard z.readEntryData(i)
       except PackitError:
         discard
+      try:
+        let sinkStream = newStringStream()
+        discard z.readEntryTo(i, sinkStream)
+      except PackitError:
+        discard
     z.close()
   except PackitError:
     discard

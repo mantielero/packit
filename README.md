@@ -34,7 +34,8 @@ Build a fast, safe, and extensible Nim archive library that:
   - extract all entries to disk
   - `extractAll` copies stored entries in chunks (constant memory)
   - stream a single entry to a destination stream (`readEntryTo`) or file
-    (`extractEntryTo`)
+    (`extractEntryTo`); deflate output is emitted in chunks with a 32 KiB
+    history window instead of buffering the whole entry
   - stream an entry from a source stream when writing (`addEntryFromStream`)
   - stream an entry of unknown size with `startEntry` / `writeEntry` /
     `finishEntry` (data descriptor; works on non-seekable output streams)
@@ -70,7 +71,8 @@ Build a fast, safe, and extensible Nim archive library that:
 
 ## Not implemented yet
 
-- true incremental deflate streams (deflate entries are buffered in memory)
+- incremental deflate compression on write (deflate write payloads are
+  buffered until `finishEntry`; read/extract output is chunked)
 - ZIP encryption (ZipCrypto / AES)
 - full ZIP feature coverage (all extra fields, all timestamp variants, Unix attrs restoration, etc.)
 - streaming ZIP writer optimized for very large deflate outputs (deflate is

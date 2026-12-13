@@ -301,3 +301,38 @@ suite "phase 1 regressions":
     check asString(z.readEntryData("streamed-store.bin")) == asString(payload)
     check asString(z.readEntryData("streamed-deflate.bin")) == asString(payload)
     z.close()
+
+  test "decompressToSink matches decompress":
+    let codec = newDeflateCodec()
+    for n in [0, 1, 100, 1000, 70000]:
+      var payload = newSeq[byte](n)
+      for i in 0 ..< n:
+        payload[i] = byte((i * 31 + 7) mod 256)
+      let compressed = codec.compress(payload)
+      var collected: seq[byte] = @[]
+      let sink: DataSink = proc(chunk: openArray[byte]) =
+        collected.add(chunk)
+      let total = codec.decompressToSink(compressed, sink)
+      check total == uint64(payload.len)
+      check collected == payload
+
+  test "readEntryTo enforces the per-entry limit for deflate entries":
+    let zipPath = getTempDir() / "packit_stream_limit.zip"
+    defer:
+      if fileExists(zipPath): removeFile(zipPath)
+    var payload = newSeq[byte](200_000)
+    var w = newZipFileWriter(zipPath)
+    w.addEntry("zeros.bin", payload, compression = ccDeflate)
+    w.close()
+
+    var opts = defaultZipReadOptions()
+    opts.maxEntryDecompressed = 1000'u64
+    var z = openZipFile(zipPath, opts)
+    let outStream = newStringStream()
+    var raised = false
+    try:
+      discard z.readEntryTo("zeros.bin", outStream)
+    except PackitLimitError:
+      raised = true
+    check raised
+    z.close()
