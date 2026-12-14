@@ -125,8 +125,9 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
   Compression and decompression from `Stream` are incremental
   (`*CompressToStream` / `InflateStream` cursor, bounded memory).
 - TAR write emits USTAR, GNU longname (`L`/`K`) or a pax `x` header when the
-  name/link does not fit ustar. Sparse files are not supported. tar.gz is
-  assembled in memory and gzipped on `close`.
+  name/link does not fit ustar. Sparse files are read (GNU 'S', holes expanded); sparse
+  writing is not supported. tar.gz is assembled in memory and
+  gzipped on `close`.
 - Unix permissions are restored only when `preservePermissions` is enabled; only
   the 0o777 bits are applied and setuid/setgid/sticky bits are never restored.
 - zstd requires `-d:packitZstd` + system libzstd; WinZip AES requires
