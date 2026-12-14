@@ -10,6 +10,7 @@ import ../errors
 import ../io
 import ../codecs/registry
 import ../codecs/deflate as deflate_codec
+import ../codecs/deflate_stream
 
 const
   ZlibMethodDeflate* = 8'u8
@@ -130,6 +131,9 @@ proc readU32BEAt(data: openArray[byte]; pos: int): uint32 =
   (uint32(data[pos]) shl 24) or (uint32(data[pos + 1]) shl 16) or
     (uint32(data[pos + 2]) shl 8) or uint32(data[pos + 3])
 
+proc zlibDecompressToSink*(input: Stream; sink: DataSink;
+                           maxDecompressed: uint64 = 0'u64): uint64
+
 proc zlibDecompressToSink*(data: openArray[byte]; sink: DataSink;
                            maxDecompressed: uint64 = 0'u64): uint64 =
   ## Decompress a zlib stream and emit output chunks to `sink`.
@@ -195,31 +199,89 @@ proc zlibDecompressToStream*(data: openArray[byte]; outStream: Stream;
       outStream.writeData(unsafeAddr chunk[0], chunk.len)
   zlibDecompressToSink(data, sink, maxDecompressed)
 
-proc readStreamBlocksZ(input: Stream): seq[byte] =
-  ## Bounded-block read (see gzip.nim `readStreamBlocks`).
-  if input.isNil:
-    raise packitIO("Input stream is nil")
-  result = @[]
-  var buf {.noinit.}: array[64 * 1024, byte]
-  while true:
-    let n = input.readData(addr buf[0], buf.len)
-    if n <= 0:
-      break
-    let start = result.len
-    result.setLen(start + n)
-    copyMem(addr result[start], addr buf[0], n)
-
 proc zlibDecompress*(input: Stream; maxDecompressed: uint64 = 0'u64): seq[byte] =
-  ## Decompress a zlib stream read from `input`.
-  ##
-  ## Input is read in bounded blocks; the decoder still consumes a
-  ## whole-member buffer (no bit-level incremental cursor yet).
-  zlibDecompress(readStreamBlocksZ(input), maxDecompressed)
+  ## Decompress a zlib stream read from `input` incrementally.
+  var outBuf: seq[byte] = @[]
+  let sink: DataSink = proc(chunk: openArray[byte]) =
+    if chunk.len > 0:
+      outBuf.add(chunk)
+  discard zlibDecompressToSink(input, sink, maxDecompressed)
+  outBuf
 
 proc zlibDecompressToSink*(input: Stream; sink: DataSink;
                            maxDecompressed: uint64 = 0'u64): uint64 =
-  ## Decompress a zlib stream read from `input`, emitting chunks to `sink`.
-  zlibDecompressToSink(readStreamBlocksZ(input), sink, maxDecompressed)
+  ## Decompress a zlib stream read from `input`, emitting chunks.
+  ##
+  ## Incremental via `InflateStream`: the 2-byte header is validated
+  ## first, the deflate payload streams through the cursor, and
+  ## the Adler-32 trailer is verified from the unconsumed tail.
+  if input.isNil:
+    raise packitIO("Input stream is nil")
+  var pending: seq[byte] = @[]
+  var inputEof = false
+  proc fillMore() =
+    if inputEof:
+      return
+    var buf {.noinit.}: array[64 * 1024, byte]
+    let n = input.readData(addr buf[0], buf.len)
+    if n <= 0:
+      inputEof = true
+      return
+    let oldLen = pending.len
+    pending.setLen(oldLen + n)
+    copyMem(addr pending[oldLen], addr buf[0], n)
+
+  while pending.len < 2 and not inputEof:
+    fillMore()
+  if pending.len < 6:
+    raise packitFormat("Zlib data too small")
+  let cmf = pending[0]
+  let flg = pending[1]
+  if (uint32(cmf) * 256'u32 + uint32(flg)) mod 31'u32 != 0'u32:
+    raise packitFormat("Invalid zlib header check")
+  if (cmf and 0x0f'u8) != ZlibMethodDeflate:
+    raise packitFormat("Unsupported zlib compression method")
+  if (cmf shr 4) > 7'u8:
+    raise packitFormat("Invalid zlib window size")
+  if (flg and ZlibFlagDict) != 0'u8:
+    raise packitUnsupported("Zlib preset dictionaries are not supported")
+  pending = pending[2 ..< pending.len]
+
+  var adler: uint32 = 1'u32
+  var total: uint64 = 0'u64
+  let sinkWithAdler: DataSink = proc(chunk: openArray[byte]) =
+    if chunk.len == 0:
+      return
+    adler = adler32Feed(adler, chunk)
+    inc total, uint64(chunk.len)
+    sink(chunk)
+  var dec = deflate_stream.initInflateStream(sinkWithAdler, maxDecompressed)
+  var fed = 0
+  while not dec.isDone:
+    let avail = pending.len - fed
+    if avail > 0:
+      discard dec.write(pending.toOpenArray(fed, pending.len - 1))
+      fed += avail
+    if dec.isDone:
+      break
+    if inputEof:
+      discard dec.finish()
+      break
+    fillMore()
+  discard dec.finish()
+  var tail = dec.unconsumedTail()
+  while tail.len < 4 and not inputEof:
+    fillMore()
+    # Bytes read after finish belong to the trailer tail.
+    if pending.len > fed:
+      tail.add(pending[fed ..< pending.len])
+      fed = pending.len
+  if tail.len < 4:
+    raise packitFormat("Truncated zlib trailer")
+  let expected = readU32BEAt(tail, 0)
+  if adler != expected:
+    raise packitChecksum("Zlib Adler-32 mismatch")
+  total
 
 proc zlibDecompressToStream*(input: Stream; outStream: Stream;
                              maxDecompressed: uint64 = 0'u64): uint64 =

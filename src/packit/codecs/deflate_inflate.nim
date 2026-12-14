@@ -48,7 +48,7 @@ proc inflateStored(br: var BitReader; outBuf: var seq[byte]; maxOut: uint64) {.g
     copyMem(addr outBuf[start], addr br.data[br.pos], len)
   br.pos += len
 
-proc decodeCodeLengths(br: var BitReader; nLitLen, nDist, nCodeLen: int): (HuffTree, HuffTree) {.gcsafe.} =
+proc decodeCodeLengths*(br: var BitReader; nLitLen, nDist, nCodeLen: int): (HuffTree, HuffTree) {.gcsafe.} =
   # Read code length alphabet in the prescribed order.
   const codeLenOrder = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
   var codeLenLengths = newSeq[int](19)
@@ -163,14 +163,14 @@ const
   InflateFlushSize = 16 * 1024
 
 type
-  InflateState = object
-    window: seq[byte]      # last 32 KiB of output (back-reference history)
-    pending: seq[byte]     # output awaiting a sink flush
-    total: uint64
-    maxOut: uint64
-    sink: DataSink
+  InflateState* = object
+    window*: seq[byte]      # last 32 KiB of output (back-reference history)
+    pending*: seq[byte]     # output awaiting a sink flush
+    total*: uint64
+    maxOut*: uint64
+    sink*: DataSink
 
-proc flushPending(st: var InflateState) =
+proc flushPending*(st: var InflateState) =
   if st.pending.len > 0:
     st.sink(st.pending)
     st.pending.setLen(0)
@@ -217,7 +217,7 @@ proc copyMatchToSink(st: var InflateState; dist, length: int) =
       match[i] = (if i < dist: st.window[start + i] else: match[i - dist])
   st.appendOutput(match)
 
-proc inflateStoredToSink(br: var BitReader; st: var InflateState) =
+proc inflateStoredToSink*(br: var BitReader; st: var InflateState) =
   br.alignToByte()
   if br.bitCount != 0:
     br.bitBuf = 0
@@ -235,7 +235,7 @@ proc inflateStoredToSink(br: var BitReader; st: var InflateState) =
     st.appendOutput(br.data.toOpenArray(br.pos, br.pos + len - 1))
   br.pos += len
 
-proc inflateBlockToSink(br: var BitReader; st: var InflateState;
+proc inflateBlockToSink*(br: var BitReader; st: var InflateState;
                         litTree, distTree: HuffTree) =
   while true:
     let sym = decodeSymbol(br, litTree)

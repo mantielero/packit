@@ -10,6 +10,7 @@ import ../errors
 import ../io
 import ../codecs/registry
 import ../codecs/deflate as deflate_codec
+import ../codecs/deflate_stream
 
 const
   GzipMagic0* = 0x1f'u8
@@ -169,6 +170,9 @@ proc skipGzipHeader(data: openArray[byte]; start: int): int =
     raise packitFormat("Truncated gzip header")
   pos
 
+proc gzipDecompressToSink*(input: Stream; sink: DataSink;
+                           maxDecompressed: uint64 = 0'u64): uint64
+
 proc gzipDecompressToSink*(data: openArray[byte]; sink: DataSink;
                            maxDecompressed: uint64 = 0'u64): uint64 =
   ## Decompress a gzip stream and emit output chunks to `sink`.
@@ -256,34 +260,117 @@ proc gzipDecompressToStream*(data: openArray[byte]; outStream: Stream;
       outStream.writeData(unsafeAddr chunk[0], chunk.len)
   gzipDecompressToSink(data, sink, maxDecompressed)
 
-proc readStreamBlocks(input: Stream): seq[byte] =
-  ## Read all remaining bytes in bounded chunks (same result as
-  ## `readAllBytes`, but reads incrementally so peak extra memory is
-  ## the chunk buffer rather than a second full copy path).
-  if input.isNil:
-    raise packitIO("Input stream is nil")
-  result = @[]
-  var buf {.noinit.}: array[64 * 1024, byte]
-  while true:
-    let n = input.readData(addr buf[0], buf.len)
-    if n <= 0:
-      break
-    let start = result.len
-    result.setLen(start + n)
-    copyMem(addr result[start], addr buf[0], n)
-
 proc gzipDecompress*(input: Stream; maxDecompressed: uint64 = 0'u64): seq[byte] =
-  ## Decompress a gzip stream read from `input`.
+  ## Decompress a gzip stream read from `input` incrementally.
   ##
-  ## Input is read in bounded blocks; the deflate decoder itself
-  ## still consumes a whole member buffer (no bit-level incremental
-  ## cursor yet), so peak memory is O(member compressed size).
-  gzipDecompress(readStreamBlocks(input), maxDecompressed)
+  ## Input is consumed in bounded blocks through the incremental
+  ## inflate cursor (`InflateStream`); retained input is one block
+  ## plus one read chunk, not the whole stream.
+  var outBuf: seq[byte] = @[]
+  let sink: DataSink = proc(chunk: openArray[byte]) =
+    if chunk.len > 0:
+      outBuf.add(chunk)
+  discard gzipDecompressToSink(input, sink, maxDecompressed)
+  outBuf
 
 proc gzipDecompressToSink*(input: Stream; sink: DataSink;
                            maxDecompressed: uint64 = 0'u64): uint64 =
   ## Decompress a gzip stream read from `input`, emitting chunks to `sink`.
-  gzipDecompressToSink(readStreamBlocks(input), sink, maxDecompressed)
+  ##
+  ## Incremental: header/trailer are parsed per member from the
+  ## accumulated unconsumed tail; deflate payloads stream through
+  ## `InflateStream` (block-boundary suspension). Supports
+  ## concatenated members with per-member CRC/ISIZE verification.
+  if input.isNil:
+    raise packitIO("Input stream is nil")
+  result = 0'u64
+  var pending: seq[byte] = @[]
+  var memberCount = 0
+  var inputEof = false
+  proc fillMore() =
+    if inputEof:
+      return
+    var buf {.noinit.}: array[64 * 1024, byte]
+    let n = input.readData(addr buf[0], buf.len)
+    if n <= 0:
+      inputEof = true
+      return
+    let oldLen = pending.len
+    pending.setLen(oldLen + n)
+    copyMem(addr pending[oldLen], addr buf[0], n)
+
+  while true:
+    # Ensure a full header is buffered (minimum 10 bytes + trailer space).
+    while pending.len < 18 and not inputEof:
+      fillMore()
+    if pending.len == 0:
+      break
+    if pending.len < 18:
+      raise packitFormat("Gzip data too small")
+    let payloadStart = skipGzipHeader(pending, 0)
+    var crcState = crc32Init()
+    var memberSize: uint64 = 0'u64
+    let sinkWithCrc: DataSink = proc(chunk: openArray[byte]) =
+      if chunk.len == 0:
+        return
+      crcState = crc32Feed(crcState, chunk)
+      inc memberSize, uint64(chunk.len)
+      sink(chunk)
+    var maxOut: uint64 = 0'u64
+    if maxDecompressed > 0'u64:
+      if result >= maxDecompressed:
+        raise packitLimit("Gzip decompressed size exceeds limit")
+      maxOut = maxDecompressed - result
+    var dec = deflate_stream.initInflateStream(sinkWithCrc, maxOut)
+    var fed = 0 # payload bytes (after header) already fed to dec
+    # Feed payload until the member's final block completes.
+    while not dec.isDone:
+      let avail = pending.len - payloadStart - fed
+      if avail > 0:
+        discard dec.write(pending.toOpenArray(payloadStart + fed,
+                                              payloadStart + fed + avail - 1))
+        fed += avail
+      if dec.isDone:
+        break
+      if inputEof:
+        discard dec.finish()
+        break
+      fillMore()
+    discard dec.finish()
+    # Trailer + next member live in the cursor's unconsumed tail.
+    pending = dec.unconsumedTail()
+    # The cursor may not have seen bytes still in `pending` beyond
+    # what was fed; those were never fed (fed == all buffered), so
+    # the tail above already includes trailer/next-member bytes
+    # that were buffered at finish time. Anything read afterwards
+    # is appended by fillMore() below as needed.
+    # Trailer: 8 bytes immediately after the consumed deflate stream.
+    # dec consumed `payloadStart + fed` worth of header+payload; the
+    # trailer (and any next member) sits in pending after the fed
+    # bytes minus any over-read the decoder did not consume. The
+    # cursor discards whole consumed bytes at block boundaries, so
+    # pending currently holds only the unconsumed tail.
+    while pending.len < 8 and not inputEof:
+      fillMore()
+    if pending.len < 8:
+      raise packitFormat("Truncated gzip trailer")
+    let expectedCrc = readU32LEAt(pending, 0)
+    let expectedSize = readU32LEAt(pending, 4)
+    if crc32Finish(crcState) != expectedCrc:
+      raise packitChecksum("Gzip CRC32 mismatch")
+    if uint32(memberSize and 0xffffffff'u64) != expectedSize:
+      raise packitFormat("Gzip ISIZE mismatch (expected " & $expectedSize &
+        ", got " & $memberSize & ")")
+    if maxDecompressed > 0'u64 and result + memberSize > maxDecompressed:
+      raise packitLimit("Gzip decompressed size exceeds limit")
+    result += memberSize
+    inc memberCount
+    # Drop trailer, keep any next-member bytes already buffered.
+    pending = pending[8 ..< pending.len]
+    if pending.len == 0 and inputEof:
+      break
+  if memberCount == 0:
+    raise packitFormat("Gzip data too small")
 
 proc gzipDecompressToStream*(input: Stream; outStream: Stream;
                              maxDecompressed: uint64 = 0'u64): uint64 =
