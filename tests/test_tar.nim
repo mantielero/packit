@@ -104,7 +104,7 @@ suite "tar container":
     check asString(t.readEntryData(longName)) == "long name payload"
     t.close()
 
-  test "writes GNU long names when the name cannot fit ustar":
+  test "writes pax long names when the name cannot fit ustar":
     let tarPath = tempPath("toolong.tar")
     defer:
       if fileExists(tarPath): removeFile(tarPath)

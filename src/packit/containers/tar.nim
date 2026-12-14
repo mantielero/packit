@@ -112,8 +112,17 @@ proc parseInlineDecimal(data: openArray[byte]; start, stop: int): uint64 =
       break
     result = result * 10 + uint64(b - byte('0'))
 
-proc parsePaxPath(data: openArray[byte]): string =
-  ## Extract the `path=` record from a pax extended header (best effort).
+type
+  PaxRecords = object
+    path: string
+    linkpath: string
+    mtime: int64
+    hasMtime: bool
+    size: uint64
+    hasSize: bool
+
+proc parsePaxRecords(data: openArray[byte]): PaxRecords =
+  ## Parse `key=value` records from a pax extended header payload.
   var i = 0
   while i < data.len:
     var j = i
@@ -131,15 +140,42 @@ proc parsePaxPath(data: openArray[byte]): string =
     if keyEnd < i + recLen:
       let key = fieldString(data, k, keyEnd - k)
       var valEnd = i + recLen
-      # The record length includes a trailing newline (and may include NULs).
+      # The record length includes a trailing newline (may include NULs).
       while valEnd > keyEnd + 1 and
             (data[valEnd - 1] == 0'u8 or data[valEnd - 1] == byte('\n') or
              data[valEnd - 1] == byte('\r')):
         dec valEnd
       let value = fieldString(data, keyEnd + 1, valEnd - keyEnd - 1)
-      if key == "path":
-        result = value
+      case key
+      of "path":
+        result.path = value
+      of "linkpath":
+        result.linkpath = value
+      of "mtime":
+        # Seconds since epoch, optionally with fractional part.
+        var intPart = ""
+        for ch in value:
+          if ch == '.':
+            break
+          intPart.add(ch)
+        try:
+          result.mtime = parseInt(intPart)
+          result.hasMtime = true
+        except ValueError:
+          discard
+      of "size":
+        try:
+          result.size = uint64(parseInt(value))
+          result.hasSize = true
+        except ValueError:
+          discard
+      else:
+        discard
     i += recLen
+
+proc parsePaxPath(data: openArray[byte]): string =
+  ## Extract the `path=` record from a pax extended header (best effort).
+  parsePaxRecords(data).path
 
 proc decodeTarName(name, prefix: string): string =
   ## Combine the ustar prefix/name fields. Names are kept as stored (including
@@ -220,7 +256,8 @@ proc readRange(t: TarArchive; offset: int64; nbytes: int): seq[byte] =
 proc parseTar(t: var TarArchive) =
   var pos = 0'i64
   var pendingLongName = ""
-  var pendingPaxPath = ""
+  var pendingPax: PaxRecords
+  var hasPendingPax = false
   let total = if t.sourceKind == tskBytes: int64(t.data.len) else: t.sourceSize
   while pos + int64(TarBlockSize) <= total:
     var header = t.readRange(pos, TarBlockSize)
@@ -245,9 +282,10 @@ proc parseTar(t: var TarArchive) =
       if pos + int64(TarBlockSize) + int64(size) > total:
         raise packitFormat("Truncated pax tar header")
       let meta = t.readRange(pos + int64(TarBlockSize), int(size))
-      let p = parsePaxPath(meta)
-      if p.len > 0:
-        pendingPaxPath = p
+      let recs = parsePaxRecords(meta)
+      if recs.path.len > 0 or recs.linkpath.len > 0 or recs.hasMtime or recs.hasSize:
+        pendingPax = recs
+        hasPendingPax = true
       pos += int64(TarBlockSize) + int64((size + 511'u64) div 512'u64) * int64(TarBlockSize)
       continue
 
@@ -258,15 +296,28 @@ proc parseTar(t: var TarArchive) =
       if isDir and not rec.info.name.endsWith("/"):
         rec.info.name.add('/')
       pendingLongName = ""
-    elif pendingPaxPath.len > 0:
+    if hasPendingPax:
       let isDir = rec.info.kind == ekDirectory
-      rec.info.name = pendingPaxPath.replace('\\', '/')
-      if isDir and not rec.info.name.endsWith("/"):
-        rec.info.name.add('/')
-      pendingPaxPath = ""
+      if pendingPax.path.len > 0:
+        rec.info.name = pendingPax.path.replace('\\', '/')
+        if isDir and not rec.info.name.endsWith("/"):
+          rec.info.name.add('/')
+      if pendingPax.linkpath.len > 0:
+        rec.linkName = pendingPax.linkpath
+        rec.info.linkTarget = pendingPax.linkpath
+      if pendingPax.hasMtime:
+        rec.info.modified = someTime(fromUnix(pendingPax.mtime))
+      if pendingPax.hasSize:
+        rec.info.size = pendingPax.size
+        rec.info.compressedSize = pendingPax.size
+      hasPendingPax = false
+      pendingPax = PaxRecords()
 
     rec.dataOffset = uint64(pos + int64(TarBlockSize))
-    let rawSize = if typeflag == '5': 0'u64 else: parseOctal(header, 124, 12)
+    var rawSize = if typeflag == '5': 0'u64 else: parseOctal(header, 124, 12)
+    if typeflag != '5' and rec.info.size != rawSize:
+      # pax `size=` (applied above) governs the payload extent.
+      rawSize = rec.info.size
     if rec.dataOffset + rawSize > uint64(total):
       raise packitFormat("Tar entry extends beyond archive data: " & rec.info.name)
     t.entries.add(rec)
@@ -476,6 +527,32 @@ proc writeGnuLongName(w: TarWriter; longName: string; typeflag: char) =
   w.stream.writeData(addr nul[0], 1)
   padToBlock(w.stream, payloadLen)
 
+proc paxRecord(key, value: string): string =
+  ## One pax record: `<len> <key>=<value>\n` where len includes itself.
+  let body = key & "=" & value & "\n"
+  var digits = 1
+  while true:
+    let totalLen = digits + 1 + body.len # digits + space + body
+    var d = 0
+    var v = totalLen
+    while v > 0:
+      inc d
+      v = v div 10
+    if d == digits:
+      return $totalLen & " " & body
+    digits = d
+
+proc writePaxHeader(w: TarWriter; records: openArray[(string, string)]) =
+  ## Write a pax extended header ('x') with the given records.
+  var payload = ""
+  for (k, v) in records:
+    payload.add(paxRecord(k, v))
+  let header = buildHeader("PaxHeaders.0/" & "pax_header", ekFile,
+                           uint64(payload.len), noneTime(), 0o644'u32, 'x')
+  w.stream.writeData(unsafeAddr header[0], TarBlockSize)
+  w.stream.writeAllBytes(payload.toOpenArrayByte(0, payload.len - 1))
+  padToBlock(w.stream, uint64(payload.len))
+
 proc padToBlock(s: Stream; size: uint64) =
   let rem = int(size mod uint64(TarBlockSize))
   if rem != 0:
@@ -512,7 +589,7 @@ proc addEntry*(w: TarWriter; name: string; data: openArray[byte];
     raise packitFormat("Tar file entry cannot end with '/': " & name)
   var headerName = normalized
   if not fitsUstar(normalized):
-    w.writeGnuLongName(normalized, 'L')
+    w.writePaxHeader([("path", normalized)])
     headerName = normalized[0 ..< TarNameLen]
   let header = buildHeader(headerName, ekFile, uint64(data.len), modified, mode, '0')
   w.stream.writeData(unsafeAddr header[0], TarBlockSize)
@@ -529,7 +606,7 @@ proc addDir*(w: TarWriter; name: string; modified: OptionTime = noneTime();
     normalized.add('/')
   var headerName = normalized
   if not fitsUstar(normalized):
-    w.writeGnuLongName(normalized, 'L')
+    w.writePaxHeader([("path", normalized)])
     headerName = normalized[0 ..< TarNameLen]
   let header = buildHeader(headerName, ekDirectory, 0'u64, modified, mode, '5')
   w.stream.writeData(unsafeAddr header[0], TarBlockSize)
@@ -543,13 +620,16 @@ proc addSymlink*(w: TarWriter; name, target: string;
   if target.len == 0:
     raise packitFormat("Symlink target cannot be empty")
   var headerName = normalized
-  if not fitsUstar(normalized):
-    w.writeGnuLongName(normalized, 'L')
-    headerName = normalized[0 ..< TarNameLen]
   var headerTarget = target
+  var paxRecs: seq[(string, string)] = @[]
+  if not fitsUstar(normalized):
+    paxRecs.add(("path", normalized))
+    headerName = normalized[0 ..< TarNameLen]
   if target.len > TarLinkLen:
-    w.writeGnuLongName(target, 'K')
+    paxRecs.add(("linkpath", target))
     headerTarget = target[0 ..< TarLinkLen]
+  if paxRecs.len > 0:
+    w.writePaxHeader(paxRecs)
   let header = buildHeader(headerName, ekFile, 0'u64, modified, mode, '2', headerTarget)
   w.stream.writeData(unsafeAddr header[0], TarBlockSize)
 
