@@ -12,6 +12,7 @@
 ## `finishEntry`.
 
 import std/streams
+import std/sysrand
 import ../types
 import ../errors
 import ../io
@@ -19,6 +20,7 @@ import ../codecs/codec_base
 import ../codecs/deflate as deflate_codec
 import ./zip_format
 import ./zip_writer
+import ./zip_crypto
 
 type
   ZipEntryWriter* = ref object
@@ -40,6 +42,8 @@ type
     buffer: seq[byte]
     deflater: deflate_codec.DeflateCompressor
     streamingDeflate: bool
+    zipCrypto: bool
+    cryptoKeys: ZipCryptoKeys
     finished: bool
 
 proc streamingDeflateActive(e: ZipEntryWriter): bool {.inline.} =
@@ -80,7 +84,14 @@ proc startEntry*(w: ZipWriter; name: string;
   let (dosTime, dosDate) =
     if modified.hasValue: toDosDateTime(modified.value) else: defaultDosDateTime()
   # CRC/sizes are unknown now; the data descriptor carries the real values.
-  let flags = FlagUtf8 or FlagDataDescriptor
+  let useZipCrypto = w.opts.encryption == encZipCrypto
+  if useZipCrypto and w.opts.password.len == 0:
+    raise packitUnsupported("ZipCrypto encryption requires a non-empty password")
+  if w.opts.encryption == encAes:
+    raise packitUnsupported("WinZip AES is not supported for streaming entries; use addEntry")
+  var flags = FlagUtf8 or FlagDataDescriptor
+  if useZipCrypto:
+    flags = flags or FlagEncrypted
   let localOffset = uint64(w.stream.getPosition())
 
   writeLocalHeader(w.stream, normalized, flags, methodId, dosTime, dosDate,
@@ -115,11 +126,23 @@ proc startEntry*(w: ZipWriter; name: string;
     cOpts: cOpts,
     buffer: @[],
     streamingDeflate: useStreaming,
+    zipCrypto: useZipCrypto,
     finished: false
   )
   if useStreaming:
     result.deflater = deflate_codec.initDeflateCompressor(
       clampDeflateLevel(level))
+  if useZipCrypto:
+    result.cryptoKeys = initZipCryptoKeys(
+      w.opts.password.toOpenArrayByte(0, w.opts.password.len - 1))
+    var header = urandom(ZipCryptoHeaderSize)
+    if header.len != ZipCryptoHeaderSize:
+      raise packitIO("Failed to generate ZipCrypto header randomness")
+    # Data-descriptor entries verify against the DOS time high byte.
+    header[ZipCryptoHeaderSize - 1] = byte((dosTime shr 8) and 0xff'u16)
+    let encHeader = result.cryptoKeys.encrypt(header)
+    w.stream.writeAllBytes(encHeader)
+    result.compressedSize = uint64(encHeader.len)
 
 proc writeEntry*(e: ZipEntryWriter; data: openArray[byte]) =
   ## Append a chunk of uncompressed data to the streaming entry.
@@ -132,10 +155,17 @@ proc writeEntry*(e: ZipEntryWriter; data: openArray[byte]) =
   e.crcState = crc32Feed(e.crcState, data)
   inc e.uncompressedSize, uint64(data.len)
   if e.methodId == ZipMethodStore:
-    e.w.stream.writeAllBytes(data)
-    inc e.compressedSize, uint64(data.len)
+    if e.zipCrypto:
+      let enc = e.cryptoKeys.encrypt(data)
+      e.w.stream.writeAllBytes(enc)
+      inc e.compressedSize, uint64(enc.len)
+    else:
+      e.w.stream.writeAllBytes(data)
+      inc e.compressedSize, uint64(data.len)
   elif e.streamingDeflateActive():
-    let compressed = e.deflater.compress(data)
+    var compressed = e.deflater.compress(data)
+    if e.zipCrypto and compressed.len > 0:
+      compressed = e.cryptoKeys.encrypt(compressed)
     if compressed.len > 0:
       e.w.stream.writeAllBytes(compressed)
     inc e.compressedSize, uint64(compressed.len)
@@ -160,12 +190,16 @@ proc finishEntry*(e: ZipEntryWriter): uint64 =
   let crc = crc32Finish(e.crcState)
   if e.methodId != ZipMethodStore:
     if e.streamingDeflateActive():
-      let tail = e.deflater.finish()
+      var tail = e.deflater.finish()
+      if e.zipCrypto and tail.len > 0:
+        tail = e.cryptoKeys.encrypt(tail)
       if tail.len > 0:
         e.w.stream.writeAllBytes(tail)
       inc e.compressedSize, uint64(tail.len)
     else:
-      let compressed = e.codec.compress(e.buffer, e.cOpts)
+      var compressed = e.codec.compress(e.buffer, e.cOpts)
+      if e.zipCrypto and compressed.len > 0:
+        compressed = e.cryptoKeys.encrypt(compressed)
       if compressed.len > 0:
         e.w.stream.writeAllBytes(compressed)
       inc e.compressedSize, uint64(compressed.len)

@@ -97,6 +97,38 @@ suite "ZipCrypto encryption":
       raised = true
     check raised
 
+  test "streaming ZipCrypto roundtrip (deflate + store, chunked)":
+    let zipPath = getTempDir() / "packit_zipcrypto_stream.zip"
+    defer:
+      if fileExists(zipPath): removeFile(zipPath)
+    var payload = bytes("streaming encrypted payload ")
+    for i in 0 ..< 3000:
+      payload.add(bytes("chunk-"))
+
+    var wopts = defaultZipWriteOptions()
+    wopts.encryption = encZipCrypto
+    wopts.password = "s3cret"
+    var w = newZipFileWriter(zipPath, wopts)
+    let e = w.startEntry("data.txt", compression = ccDeflate)
+    var off = 0
+    while off < payload.len:
+      let n = min(997, payload.len - off)
+      e.writeEntry(payload.toOpenArray(off, off + n - 1))
+      off += n
+    discard e.finishEntry()
+    let es = w.startEntry("stored.txt", compression = ccStore)
+    es.writeEntry(bytes("stored streaming secret"))
+    discard es.finishEntry()
+    w.close()
+
+    var ropts = defaultZipReadOptions()
+    ropts.password = "s3cret"
+    var z = openZipFile(zipPath, ropts)
+    check z.readEntryData("data.txt") == payload
+    check asString(z.readEntryData("stored.txt")) == "stored streaming secret"
+    check z.getEntry("data.txt").compressedSize > 12'u64
+    z.close()
+
   test "no encryption by default even with a password set":
     let zipPath = getTempDir() / "packit_noenc.zip"
     defer:
