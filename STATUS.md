@@ -83,9 +83,12 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
       bits never restored)
 - [x] Symlink creation on extraction (`spCreate`; absolute/escaping targets
       rejected) for ZIP and TAR, plus symlink writing helpers
-- [x] tar / tar.gz container (USTAR read/write, GNU `L` and pax `path` read,
+- [x] tar / tar.gz container (USTAR read/write, GNU `L` written when the
+      name cannot fit ustar, pax `path`/`linkpath`/`mtime`/`size` read+write,
       tar.gz helpers) + Python fixtures and interop check
 - [x] CP437 filename decoding for legacy archives (UTF-8 flag respected)
+- [x] ZIP extended timestamps (0x5455): UT mtime parsed on read
+      (overrides DOS), written whenever `modified` is set
 - [x] gzip concatenated-member decompression (RFC 1952, pure-Nim deflate path)
 - [x] gzip/zlib streaming-style APIs (`*ToSink` / `*ToStream` / from `Stream` for
       compression and decompression; compressed input still buffered)
@@ -121,16 +124,16 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 - Gzip decompression supports concatenated members (pure-Nim inflate path).
   Compression and decompression from `Stream` are incremental
   (`*CompressToStream` / `InflateStream` cursor, bounded memory).
-- TAR write supports USTAR only: names must fit the 155/100 prefix/name split;
-  GNU/PAX metadata is read (long name/pax `path`) but not written. tar.gz is
+- TAR write emits USTAR, GNU longname (`L`/`K`) or a pax `x` header when the
+  name/link does not fit ustar. Sparse files are not supported. tar.gz is
   assembled in memory and gzipped on `close`.
 - Unix permissions are restored only when `preservePermissions` is enabled; only
   the 0o777 bits are applied and setuid/setgid/sticky bits are never restored.
 - zstd requires `-d:packitZstd` + system libzstd; WinZip AES requires
   `-d:packitAes` + system libcrypto. Without those flags the features
   raise unsupported. ZipCrypto is pure Nim but weak (interop only).
-  Encrypted streaming/raw-copy paths buffer the payload (no
-  incremental cipher streaming yet).
+  ZipCrypto streaming write is incremental; WinZip AES and encrypted
+  raw-copy paths buffer the payload.
 - ZIP names/comments without the UTF-8 flag are decoded as CP437 per the
   specification. Archives that store UTF-8 names but leave the flag unset will
   expose mojibake names.
