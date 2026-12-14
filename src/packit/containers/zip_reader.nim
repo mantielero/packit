@@ -291,6 +291,10 @@ proc copyEntriesTo*(z: ZipArchive; w: ZipWriter; names: openArray[string] = []) 
       if needsZip64(uncompSize, compSizeU, localOffset):
         localExtra = buildZip64Extra(uncompSize, compSizeU, localOffset, includeOffset = false)
         centralExtra = buildZip64Extra(uncompSize, compSizeU, localOffset, includeOffset = true)
+      else:
+        # Preserve the original central extra (UT, AES 0x9901, ...)
+        # byte-for-byte so encrypted entries stay valid after copy.
+        centralExtra = rec.extra
       writeLocalHeader(w.stream, normalized, flags, rec.methodId, dosTime, dosDate,
                        crc32v, compSizeU, uncompSize, versionNeeded, localExtra)
       var remaining = compSize

@@ -129,6 +129,38 @@ suite "ZipCrypto encryption":
     check z.getEntry("data.txt").compressedSize > 12'u64
     z.close()
 
+  test "raw-copy of encrypted entries needs no password and preserves ciphertext":
+    let srcZip = getTempDir() / "packit_rawenc_src.zip"
+    let dstZip = getTempDir() / "packit_rawenc_dst.zip"
+    defer:
+      if fileExists(srcZip): removeFile(srcZip)
+      if fileExists(dstZip): removeFile(dstZip)
+    var payload = bytes("rawcopy encrypted payload ")
+    for i in 0 ..< 2000:
+      payload.add(bytes("abc-"))
+
+    var wopts = defaultZipWriteOptions()
+    wopts.encryption = encZipCrypto
+    wopts.password = "s3cret"
+    var w = newZipFileWriter(srcZip, wopts)
+    w.addEntry("data.txt", payload, compression = ccDeflate)
+    w.close()
+
+    # No password on the source reader: raw-copy must not decrypt.
+    var zsrc = openZipFile(srcZip)
+    var dw = newZipFileWriter(dstZip)
+    zsrc.copyEntriesTo(dw)
+    dw.close()
+    let rawSrc = zsrc.readEntryRaw("data.txt")
+    zsrc.close()
+
+    var ropts = defaultZipReadOptions()
+    ropts.password = "s3cret"
+    var zdst = openZipFile(dstZip, ropts)
+    check zdst.readEntryRaw("data.txt") == rawSrc
+    check zdst.readEntryData("data.txt") == payload
+    zdst.close()
+
   test "no encryption by default even with a password set":
     let zipPath = getTempDir() / "packit_noenc.zip"
     defer:

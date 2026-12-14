@@ -208,12 +208,10 @@ proc readLocalPayloadRangeEx*(z: ZipArchive; rec: ZipEntryRecord): (int64, int, 
   if dataOffset > size:
     raise packitFormat("Local header extends beyond archive data for entry: " & rec.info.name)
 
-  if (flags and FlagEncrypted) != 0'u16 and not z.opts.ignoreEncryptionFlag:
-    # Encrypted entries are handled by decryptEntryPayload (ZipCrypto
-    # for regular methods, WinZip AES for method 99). Without a
-    # password there is nothing sensible to return.
-    if z.opts.password.len == 0 and rec.methodId != ZipMethodAes:
-      raise packitUnsupported("Encrypted ZIP entries require a password: " & rec.info.name)
+  # NOTE: no password check here. This proc only resolves the raw
+  # range; the password requirement belongs to decryptEntryPayload.
+  # Raw-copy paths (readEntryRaw/copyEntriesTo) must work on
+  # encrypted entries without a password, copying ciphertext as-is.
   if methodId != rec.methodId:
     raise packitFormat("Local/Central compression methodId mismatch for entry: " & rec.info.name)
 
