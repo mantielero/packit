@@ -101,6 +101,12 @@ proc readCentralDirEntry*(cr: var ByteReader): ZipEntryRecord =
         rawName
 
   let (utFound, utMtime) = parseExtendedTimestamp(extra)
+  let (ntfsFound, ntfsMtime) = parseNtfsTimestamp(extra)
+  let (uxFound, uxUid, uxGid) = parseUxIds(extra)
+  let entryModified =
+    if utFound: utMtime
+    elif ntfsFound: ntfsMtime
+    else: fromDosDateTime(mtime, mdate)
   ZipEntryRecord(
     info: EntryInfo(
       name: normBase,
@@ -108,10 +114,12 @@ proc readCentralDirEntry*(cr: var ByteReader): ZipEntryRecord =
       size: uncompSize,
       compressedSize: compSize,
       crc32: crc,
-      modified: (if utFound: utMtime else: fromDosDateTime(mtime, mdate)),
+      modified: entryModified,
       codec: codecKind,
       comment: entryComment,
-      unixMode: (externalAttrs shr 16) and 0xffff'u32
+      unixMode: (externalAttrs shr 16) and 0xffff'u32,
+      unixUid: (if uxFound: uxUid else: 0'u32),
+      unixGid: (if uxFound: uxGid else: 0'u32)
     ),
     methodId: methodId,
     flags: flags,

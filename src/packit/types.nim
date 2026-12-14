@@ -41,6 +41,8 @@ type
     codec*: CodecKind          ## Codec used for this entry's payload.
     comment*: string           ## Optional entry comment (zip).
     unixMode*: uint32          ## Unix mode bits (type + permissions), 0 if unknown.
+    unixUid*: uint32           ## Unix owner uid from UX extra (0x7875), 0 if unknown.
+    unixGid*: uint32           ## Unix group gid from UX extra (0x7875), 0 if unknown.
     linkTarget*: string        ## Symlink/hardlink target when known.
 
   OptionTime* = object

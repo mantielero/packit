@@ -231,6 +231,82 @@ proc parseExtendedTimestamp*(extra: openArray[byte]): tuple[found: bool, mtime: 
     i += dsz
   (false, noneTime())
 
+const NtfsExtraId* = 0x000a'u16
+const UxExtraId* = 0x7875'u16 # "ux" Unix UID/GID
+
+proc parseNtfsTimestamp*(extra: openArray[byte]): tuple[found: bool, mtime: OptionTime] =
+  ## Parse the NTFS extra (0x000a) modification FILETIME (tag 0x0001).
+  ##
+  ## Body: reserved(4) + [tag(2) + size(2) + data]*; tag 1 carries
+  ## mtime/atime/ctime FILETIMEs (8 bytes each, 100ns since 1601).
+  ## Malformed fields are ignored (found=false).
+  var i = 0
+  while i + 4 <= extra.len:
+    let hid = uint16(extra[i]) or (uint16(extra[i + 1]) shl 8)
+    let dsz = int(uint16(extra[i + 2]) or (uint16(extra[i + 3]) shl 8))
+    i += 4
+    if i + dsz > extra.len:
+      break
+    if hid == NtfsExtraId:
+      var p = i + 4 # skip reserved
+      let bodyEnd = i + dsz
+      while p + 4 <= bodyEnd:
+        let tag = uint16(extra[p]) or (uint16(extra[p + 1]) shl 8)
+        let tsz = int(uint16(extra[p + 2]) or (uint16(extra[p + 3]) shl 8))
+        p += 4
+        if p + tsz > bodyEnd:
+          break
+        if tag == 0x0001'u16 and tsz >= 8:
+          var ft: uint64 = 0
+          for k in 0 ..< 8:
+            ft = ft or (uint64(extra[p + k]) shl (8 * k))
+          # FILETIME epoch 1601 -> Unix epoch delta in 100ns units.
+          const EpochDelta100ns = 116444736000000000'u64
+          if ft >= EpochDelta100ns:
+            let unix100ns = ft - EpochDelta100ns
+            return (true, someTime(fromUnix(int64(unix100ns div 10000000'u64))))
+          return (false, noneTime())
+        p += tsz
+      return (false, noneTime())
+    i += dsz
+  (false, noneTime())
+
+proc parseUxIds*(extra: openArray[byte]): tuple[found: bool, uid: uint32, gid: uint32] =
+  ## Parse the Unix UID/GID extra (0x7875): version(1)=1,
+  ## uidSize(1)+uid(LE), gidSize(1)+gid(LE). Tolerates truncation.
+  var i = 0
+  while i + 4 <= extra.len:
+    let hid = uint16(extra[i]) or (uint16(extra[i + 1]) shl 8)
+    let dsz = int(uint16(extra[i + 2]) or (uint16(extra[i + 3]) shl 8))
+    i += 4
+    if i + dsz > extra.len:
+      break
+    if hid == UxExtraId:
+      if dsz < 1:
+        return (false, 0'u32, 0'u32)
+      var p = i + 1 # skip version
+      let bodyEnd = i + dsz
+      if p >= bodyEnd:
+        return (false, 0'u32, 0'u32)
+      let uidSize = int(extra[p]); inc p
+      if p + uidSize > bodyEnd:
+        return (false, 0'u32, 0'u32)
+      var uid: uint32 = 0
+      for k in 0 ..< uidSize:
+        uid = uid or (uint32(extra[p + k]) shl (8 * k))
+      p += uidSize
+      if p >= bodyEnd:
+        return (true, uid, 0'u32)
+      let gidSize = int(extra[p]); inc p
+      if p + gidSize > bodyEnd:
+        return (true, uid, 0'u32)
+      var gid: uint32 = 0
+      for k in 0 ..< gidSize:
+        gid = gid or (uint32(extra[p + k]) shl (8 * k))
+      return (true, uid, gid)
+    i += dsz
+  (false, 0'u32, 0'u32)
+
 proc buildExtendedTimestamp*(mtime: Time): seq[byte] =
   ## Build a central-directory UT extra carrying only mtime (flags=1).
   result = @[]
