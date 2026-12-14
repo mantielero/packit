@@ -48,12 +48,13 @@ Build a fast, safe, and extensible Nim archive library that:
     preserved byte-for-byte, not crash-safe)
 - **Compression methods**
   - `store` (no compression)
-  - `deflate` (pure Nim implementation)
+  - `deflate` (vendored libdeflate 1.26 by default; pure Nim with
+    `-d:packitPure`, zippy with `-d:packitPure -d:packitZippyDeflate`)
   - `zstd` (optional, `-d:packitZstd` + system libzstd; ZIP method 93)
 - **Single-stream wrappers**
   - gzip (`gzipCompress`/`gzipDecompress`), CRC32 + ISIZE verified
   - zlib (`zlibCompress`/`zlibDecompress`), Adler-32 verified
-  - gzip supports concatenated members; gzip/zlib provide sink/stream helpers and `Stream` overloads for compression/decompression (compressed input buffered)
+  - gzip supports concatenated members; gzip/zlib provide sink/stream helpers and incremental `Stream` overloads for compression/decompression
 - **TAR container (read/write)**
   - create and read uncompressed tar archives (`newTarWriter`,
     `openTarBytes`/`openTarFile`)
@@ -61,7 +62,8 @@ Build a fast, safe, and extensible Nim archive library that:
   - read entry payloads lazily from disk or from memory
   - extract all entries with path-safety checks and mtime restoration
   - tar.gz via `openTarGzBytes`/`openTarGzFile` and `newTarGzFileWriter`
-  - reads USTAR names plus GNU `L` long names and pax `path` records
+  - reads/writes USTAR names plus GNU `L` long names and pax
+    `path`/`linkpath`/`mtime`/`size` records
 - **ZIP features currently supported**
   - central directory parsing
   - local header parsing
@@ -73,15 +75,15 @@ Build a fast, safe, and extensible Nim archive library that:
   - CRC32 verification
   - path normalization/safety checks on extraction
   - modification-time restoration on extraction (`preserveTimestamps`)
-- **Performance-oriented groundwork (initial)**
-  - file-backed ZIP open reads EOCD + central directory and reads entry payloads on demand (lazy range reads)
-  - reduced copies in ZIP payload decompression path
-  - reduced allocations/copies in I/O helpers
+- **Performance-oriented groundwork**
+  - file-backed ZIP open reads EOCD + central directory, mmaps the file
+    read-only and hands payloads to codecs without copying
+  - parallel per-entry batches (bounded in-flight memory, linear scaling)
   - reproducible benchmark scripts and baseline results (`PERFORMANCE.md`)
-- **Optional deflate backend (experimental integration path)**
-  - `zippy`-backed deflate adapter via compile flag `-d:packitZippyDeflate`
-  - default build remains pure Nim (no zippy dependency required)
-  - backend policy: pure-Nim core/default is intentional; external/pure-Nim backends are opt-in and declared explicitly (no hidden dependencies)
+- **Deflate backends (explicit, documented in AGENTS.md)**
+  - default: vendored libdeflate 1.26 compiled statically (no system package)
+  - `-d:packitLibdeflateSystem`: link the system `-ldeflate` instead
+  - `-d:packitPure`: pure-Nim deflate; add `-d:packitZippyDeflate` for zippy
 
 ### Safety/robustness
 
@@ -99,17 +101,12 @@ Build a fast, safe, and extensible Nim archive library that:
 
 ## Not implemented yet
 
-- full ZIP feature coverage (all extra fields, all timestamp variants, Unix
-  owner/group restoration, etc.)
+- full ZIP feature coverage (all extra fields, Unix owner/group restoration, etc.)
 - note: incremental deflate streaming write applies to the pure-Nim
-  backend (level > 0); other deflate backends buffer until `finishEntry`
+  backend (level > 0); vendored libdeflate/zippy buffer until `finishEntry`
 - additional containers (`7z`, ...)
-- tar features beyond USTAR: sparse files, GNU/PAX write metadata (read support
-  for GNU `L` and pax `path` only)
-- gzip/zlib streaming compression APIs (decompression has sink/stream helpers;
-  compressed input is still buffered)
+- tar sparse files (USTAR/GNU long names and pax metadata are read+written)
 - additional codecs (`lzma`, `lz4`, etc.)
-- production-grade DEFLATE performance parity with mature implementations (the built-in deflate codec is currently an MVP)
 
 ## Quick example
 
