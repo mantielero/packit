@@ -133,6 +133,9 @@ proc addEntry*(w: ZipWriter; name: string; data: openArray[byte];
     centralExtra.add(buildZip64Extra(uncompSize, compSize, localOffset, includeOffset = true))
   if modified.hasValue:
     centralExtra.add(buildExtendedTimestamp(modified.value))
+    centralExtra.add(buildNtfsTimestamp(modified.value))
+  if w.opts.unixUid != 0'u32 or w.opts.unixGid != 0'u32:
+    centralExtra.add(buildUxIds(w.opts.unixUid, w.opts.unixGid))
 
   writeLocalHeader(w.stream, entryName, flags, methodId, dosTime, dosDate, crc, compSize, uncompSize, versionNeeded, localExtra)
   if compressed.len > 0:

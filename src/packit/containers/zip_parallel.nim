@@ -236,6 +236,11 @@ proc addEntriesParallel*(w: ZipWriter; entries: openArray[ZipEntryData]) =
       versionNeeded = ZipVersionZip64
       localExtra.add(buildZip64Extra(uncompSize, compSize, localOffset, includeOffset = false))
       centralExtra.add(buildZip64Extra(uncompSize, compSize, localOffset, includeOffset = true))
+    if e.modified.hasValue:
+      centralExtra.add(buildExtendedTimestamp(e.modified.value))
+      centralExtra.add(buildNtfsTimestamp(e.modified.value))
+    if w.opts.unixUid != 0'u32 or w.opts.unixGid != 0'u32:
+      centralExtra.add(buildUxIds(w.opts.unixUid, w.opts.unixGid))
     writeLocalHeader(w.stream, normalized, flags, methodId, dosTime, dosDate,
                      crc, compSize, uncompSize, versionNeeded, localExtra)
     if compressed.len > 0:

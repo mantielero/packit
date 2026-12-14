@@ -86,6 +86,10 @@ type
     ## (`addEntriesParallel`). 0 (default) means sequential.
     ## Values > 1 require `--threads:on`; otherwise treated as 1.
     workers*: int
+    ## Unix owner/group written as UX extra (0x7875) when non-zero.
+    ## 0 (default) writes no UX extra.
+    unixUid*: uint32
+    unixGid*: uint32
 
   ZipReadOptions* = object
     ## Options for reading/extracting zip containers.

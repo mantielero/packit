@@ -307,6 +307,45 @@ proc parseUxIds*(extra: openArray[byte]): tuple[found: bool, uid: uint32, gid: u
     i += dsz
   (false, 0'u32, 0'u32)
 
+proc buildNtfsTimestamp*(mtime: Time): seq[byte] =
+  ## Build an NTFS extra (0x000a) with tag 1 FILETIMEs (mtime repeated
+  ## for atime/ctime; only mtime is parsed back by packit).
+  let ft = uint64(mtime.toUnix) * 10000000'u64 + 116444736000000000'u64
+  var body: seq[byte] = @[]
+  for k in 0 ..< 4: body.add(0'u8) # reserved
+  body.add(1'u8); body.add(0'u8) # tag 1
+  body.add(24'u8); body.add(0'u8) # size 24 = 3 x FILETIME
+  for _ in 0 ..< 3:
+    for k in 0 ..< 8:
+      body.add(byte((ft shr (8 * k)) and 0xff'u64))
+  result = @[]
+  result.add(byte(NtfsExtraId and 0xff'u16))
+  result.add(byte((NtfsExtraId shr 8) and 0xff'u16))
+  result.add(byte(body.len and 0xff))
+  result.add(byte((body.len shr 8) and 0xff))
+  result.add(body)
+
+proc buildUxIds*(uid: uint32; gid: uint32): seq[byte] =
+  ## Build a UX extra (0x7875): version 1, uid/gid as minimal LE.
+  proc enc(v: uint32): seq[byte] =
+    result = @[]
+    var x = v
+    while true:
+      result.add(byte(x and 0xff'u32))
+      x = x shr 8
+      if x == 0: break
+  let u = enc(uid)
+  let g = enc(gid)
+  result = @[]
+  result.add(byte(UxExtraId and 0xff'u16))
+  result.add(byte((UxExtraId shr 8) and 0xff'u16))
+  let bodyLen = 1 + 1 + u.len + 1 + g.len
+  result.add(byte(bodyLen and 0xff))
+  result.add(byte((bodyLen shr 8) and 0xff))
+  result.add(1'u8) # version
+  result.add(byte(u.len)); result.add(u)
+  result.add(byte(g.len)); result.add(g)
+
 proc buildExtendedTimestamp*(mtime: Time): seq[byte] =
   ## Build a central-directory UT extra carrying only mtime (flags=1).
   result = @[]
