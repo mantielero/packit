@@ -131,6 +131,8 @@ proc addEntry*(w: ZipWriter; name: string; data: openArray[byte];
     versionNeeded = ZipVersionZip64
     localExtra.add(buildZip64Extra(uncompSize, compSize, localOffset, includeOffset = false))
     centralExtra.add(buildZip64Extra(uncompSize, compSize, localOffset, includeOffset = true))
+  if modified.hasValue:
+    centralExtra.add(buildExtendedTimestamp(modified.value))
 
   writeLocalHeader(w.stream, entryName, flags, methodId, dosTime, dosDate, crc, compSize, uncompSize, versionNeeded, localExtra)
   if compressed.len > 0:

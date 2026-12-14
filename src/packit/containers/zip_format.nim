@@ -200,3 +200,44 @@ proc buildZip64Extra*(uncomp, comp: uint64; localOffset: uint64; includeOffset: 
 
 proc needsZip64*(uncomp, comp, localOffset: uint64): bool =
   uncomp >= uint64(Zip64Sentinel32) or comp >= uint64(Zip64Sentinel32) or localOffset >= uint64(Zip64Sentinel32)
+
+const UtExtraId* = 0x5455'u16 # "UT" extended timestamp
+
+proc parseExtendedTimestamp*(extra: openArray[byte]): tuple[found: bool, mtime: OptionTime] =
+  ## Parse the Info-ZIP extended timestamp extra (0x5455).
+  ##
+  ## Body: flags(1) + [mtime(4) if bit0] + [atime(4) if bit1] +
+  ## [ctime(4) if bit2] (central directory only carries mtime when
+  ## bit0 set). Malformed/truncated fields are ignored (found=false)
+  ## so a corrupt extra never breaks listing — matching the
+  ## `extended_timestamp_bad.zip` fixture expectation.
+  var i = 0
+  while i + 4 <= extra.len:
+    let hid = uint16(extra[i]) or (uint16(extra[i + 1]) shl 8)
+    let dsz = int(uint16(extra[i + 2]) or (uint16(extra[i + 3]) shl 8))
+    i += 4
+    if i + dsz > extra.len:
+      break
+    if hid == UtExtraId:
+      if dsz < 1:
+        return (false, noneTime())
+      let flags = extra[i]
+      if (flags and 0x01'u8) == 0'u8 or dsz < 5:
+        return (false, noneTime())
+      var v: uint32 = 0
+      for k in 0 ..< 4:
+        v = v or (uint32(extra[i + 1 + k]) shl (8 * k))
+      return (true, someTime(fromUnix(int64(v))))
+    i += dsz
+  (false, noneTime())
+
+proc buildExtendedTimestamp*(mtime: Time): seq[byte] =
+  ## Build a central-directory UT extra carrying only mtime (flags=1).
+  result = @[]
+  result.add(byte(UtExtraId and 0xff'u16))
+  result.add(byte((UtExtraId shr 8) and 0xff'u16))
+  result.add(5'u8); result.add(0'u8) # data size
+  result.add(1'u8) # flags: mtime present
+  let v = uint32(max(0'i64, mtime.toUnix))
+  for k in 0 ..< 4:
+    result.add(byte((v shr (8 * k)) and 0xff'u32))

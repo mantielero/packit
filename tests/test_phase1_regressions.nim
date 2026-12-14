@@ -180,6 +180,20 @@ suite "phase 1 regressions":
       raised = true
     check raised
 
+  test "extended timestamp (0x5455) preserves odd-second mtimes":
+    let tmp = getTempDir() / "packit_ut.zip"
+    defer:
+      if fileExists(tmp): removeFile(tmp)
+    let oddSec = fromUnix(1714644627'i64)
+    var w = newZipFileWriter(tmp)
+    w.addEntry("a.txt", bytes("hi"), compression = ccStore, modified = someTime(oddSec))
+    w.close()
+    var z = openZipFile(tmp)
+    let m = z.getEntry("a.txt").modified
+    check m.hasValue
+    check m.value.toUnix == oddSec.toUnix
+    z.close()
+
   test "ZIP64 write/read works for >65535 entries":
     let tmp = getTempDir() / "packit_zip64_many.zip"
     defer:

@@ -100,6 +100,7 @@ proc readCentralDirEntry*(cr: var ByteReader): ZipEntryRecord =
         # performs its own safety checks.
         rawName
 
+  let (utFound, utMtime) = parseExtendedTimestamp(extra)
   ZipEntryRecord(
     info: EntryInfo(
       name: normBase,
@@ -107,7 +108,7 @@ proc readCentralDirEntry*(cr: var ByteReader): ZipEntryRecord =
       size: uncompSize,
       compressedSize: compSize,
       crc32: crc,
-      modified: fromDosDateTime(mtime, mdate),
+      modified: (if utFound: utMtime else: fromDosDateTime(mtime, mdate)),
       codec: codecKind,
       comment: entryComment,
       unixMode: (externalAttrs shr 16) and 0xffff'u32
