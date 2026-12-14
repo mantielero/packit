@@ -677,16 +677,33 @@ proc addSparseEntry*(w: TarWriter; name: string; data: openArray[byte];
   let normalized = normalizeEntryName(name)
   if isDirName(normalized):
     raise packitFormat("Tar sparse entry cannot end with '/': " & name)
-  let segments = findSparseSegments(data)
-  # GNU tar only treats block-aligned holes at the edges as sparse;
-  # interior short segments would be mis-expanded by other readers.
-  # Require every segment boundary to be block-aligned, else fall
-  # back to a regular entry (correct everywhere, just larger).
+  var segments = findSparseSegments(data)
+  # Merge interior holes that are not block-multiples into the
+  # preceding segment (storing its zeros), as GNU tar does
+  # effectively: only block-multiple holes remain holes. Leading
+  # and trailing holes must already be block-multiples.
+  if segments.len > 0:
+    var merged: seq[tuple[offset: uint64, numBytes: uint64]] = @[]
+    var cur = segments[0]
+    for k in 1 ..< segments.len:
+      let hole = segments[k].offset - (cur.offset + cur.numBytes)
+      if hole mod 512'u64 == 0'u64:
+        merged.add(cur)
+        cur = segments[k]
+      else:
+        cur.numBytes = segments[k].offset + segments[k].numBytes - cur.offset
+    merged.add(cur)
+    segments = merged
   var aligned = true
+  var cursor: uint64 = 0
   for s in segments:
-    if s.offset mod 512'u64 != 0'u64:
+    if s.offset < cursor or (s.offset - cursor) mod 512'u64 != 0'u64:
       aligned = false
-  # Final segment must end at data.len (it does by construction).
+      break
+    cursor = s.offset + s.numBytes
+  if cursor < uint64(data.len) and
+     (uint64(data.len) - cursor) mod 512'u64 != 0'u64:
+    aligned = false
   if not aligned or segments.len == 0:
     # All-zero or unaligned segments: regular entry, as GNU tar does.
     w.addEntry(name, data, modified, mode)
