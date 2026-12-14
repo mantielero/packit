@@ -151,16 +151,28 @@ proc readEntryTo*(z: ZipArchive; index: int; dest: Stream): uint64 =
       inc done, want
     total = uint64(compSize)
   of zskFile:
-    var buf {.noinit.}: array[64 * 1024, byte]
-    while remaining > 0:
-      let want = min(remaining, buf.len)
-      let chunk = z.readArchiveRange(pos, want)
-      crcState = crc32Feed(crcState, chunk)
-      if chunk.len > 0:
-        dest.writeData(addr chunk[0], chunk.len)
-      inc total, uint64(chunk.len)
-      inc pos, int64(chunk.len)
-      dec remaining, chunk.len
+    if z.sourceMapped:
+      # Zero-copy: stream straight from the mapping in chunks.
+      let base = cast[ptr UncheckedArray[byte]](z.sourceMap.mem)
+      var done = 0
+      while done < compSize:
+        let want = min(compSize - done, 64 * 1024)
+        crcState = crc32Feed(crcState,
+          base.toOpenArray(int(off) + done, int(off) + done + want - 1))
+        dest.writeData(unsafeAddr base[int(off) + done], want)
+        inc total, uint64(want)
+        inc done, want
+    else:
+      var buf {.noinit.}: array[64 * 1024, byte]
+      while remaining > 0:
+        let want = min(remaining, buf.len)
+        let chunk = z.readArchiveRange(pos, want)
+        crcState = crc32Feed(crcState, chunk)
+        if chunk.len > 0:
+          dest.writeData(addr chunk[0], chunk.len)
+        inc total, uint64(chunk.len)
+        inc pos, int64(chunk.len)
+        dec remaining, chunk.len
 
   if z.opts.maxEntryDecompressed > 0'u64 and total > z.opts.maxEntryDecompressed:
     raise packitLimit("Decompressed size exceeds per-entry limit for entry: " & rec.info.name)
