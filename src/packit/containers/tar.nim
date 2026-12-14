@@ -16,6 +16,7 @@ import ./gzip
 const
   TarBlockSize* = 512
   TarNameLen = 100
+  TarLinkLen = 100
   TarPrefixLen = 155
   TarMagic = "ustar\0"
   TarVersion = "00"
@@ -451,6 +452,30 @@ proc buildHeader(name: string; kind: EntryKind; size: uint64; mtime: OptionTime;
   let checksum = toOct(sum, 6) & "\0 "
   result.setField(148, checksum)
 
+proc padToBlock(s: Stream; size: uint64)
+
+proc fitsUstar(name: string): bool =
+  ## True when `name` fits the USTAR prefix(155)/name(100) split.
+  if name.len <= TarNameLen:
+    return true
+  for i in countdown(name.len - 1, 0):
+    if name[i] == '/' and i <= TarPrefixLen and name.len - i - 1 <= TarNameLen:
+      return true
+  false
+
+proc writeGnuLongName(w: TarWriter; longName: string; typeflag: char) =
+  ## Write a GNU long-name/link entry ('L' name, 'K' link target):
+  ## header named "././@LongLink" followed by the value + NUL,
+  ## padded to a block. The next real header carries a truncated
+  ## form; readers that understand GNU long names use this value.
+  let payloadLen = uint64(longName.len + 1) # value + NUL terminator
+  let header = buildHeader("././@LongLink", ekFile, payloadLen, noneTime(), 0o644'u32, typeflag)
+  w.stream.writeData(unsafeAddr header[0], TarBlockSize)
+  w.stream.writeAllBytes(longName.toOpenArrayByte(0, longName.len - 1))
+  var nul: array[1, byte]
+  w.stream.writeData(addr nul[0], 1)
+  padToBlock(w.stream, payloadLen)
+
 proc padToBlock(s: Stream; size: uint64) =
   let rem = int(size mod uint64(TarBlockSize))
   if rem != 0:
@@ -485,7 +510,11 @@ proc addEntry*(w: TarWriter; name: string; data: openArray[byte];
   let normalized = normalizeEntryName(name)
   if isDirName(normalized):
     raise packitFormat("Tar file entry cannot end with '/': " & name)
-  let header = buildHeader(normalized, ekFile, uint64(data.len), modified, mode, '0')
+  var headerName = normalized
+  if not fitsUstar(normalized):
+    w.writeGnuLongName(normalized, 'L')
+    headerName = normalized[0 ..< TarNameLen]
+  let header = buildHeader(headerName, ekFile, uint64(data.len), modified, mode, '0')
   w.stream.writeData(unsafeAddr header[0], TarBlockSize)
   if data.len > 0:
     w.stream.writeAllBytes(data)
@@ -498,7 +527,11 @@ proc addDir*(w: TarWriter; name: string; modified: OptionTime = noneTime();
   var normalized = normalizeEntryName(name)
   if not normalized.endsWith("/"):
     normalized.add('/')
-  let header = buildHeader(normalized, ekDirectory, 0'u64, modified, mode, '5')
+  var headerName = normalized
+  if not fitsUstar(normalized):
+    w.writeGnuLongName(normalized, 'L')
+    headerName = normalized[0 ..< TarNameLen]
+  let header = buildHeader(headerName, ekDirectory, 0'u64, modified, mode, '5')
   w.stream.writeData(unsafeAddr header[0], TarBlockSize)
 
 proc addSymlink*(w: TarWriter; name, target: string;
@@ -509,7 +542,15 @@ proc addSymlink*(w: TarWriter; name, target: string;
   let normalized = normalizeEntryName(name)
   if target.len == 0:
     raise packitFormat("Symlink target cannot be empty")
-  let header = buildHeader(normalized, ekFile, 0'u64, modified, mode, '2', target)
+  var headerName = normalized
+  if not fitsUstar(normalized):
+    w.writeGnuLongName(normalized, 'L')
+    headerName = normalized[0 ..< TarNameLen]
+  var headerTarget = target
+  if target.len > TarLinkLen:
+    w.writeGnuLongName(target, 'K')
+    headerTarget = target[0 ..< TarLinkLen]
+  let header = buildHeader(headerName, ekFile, 0'u64, modified, mode, '2', headerTarget)
   w.stream.writeData(unsafeAddr header[0], TarBlockSize)
 
 proc addFile*(w: TarWriter; srcPath: string; archiveName: string = "") =

@@ -104,19 +104,19 @@ suite "tar container":
     check asString(t.readEntryData(longName)) == "long name payload"
     t.close()
 
-  test "rejects names that cannot fit ustar":
+  test "writes GNU long names when the name cannot fit ustar":
     let tarPath = tempPath("toolong.tar")
     defer:
       if fileExists(tarPath): removeFile(tarPath)
     var w = newTarFileWriter(tarPath)
     let tooLong = repeat("x", 300)
-    var raised = false
-    try:
-      w.addEntry(tooLong, bytes("nope"))
-    except PackitUnsupportedError:
-      raised = true
-    check raised
+    w.addEntry(tooLong, bytes("nope"))
     w.close()
+    var t = openTarFile(tarPath)
+    check t.entryCount() == 1
+    check t.entries[0].info.name == tooLong
+    check asString(t.readEntryData(tooLong)) == "nope"
+    t.close()
 
   test "reads Python ustar fixture and extracts it":
     let outDir = tempPath("ustar_out")
