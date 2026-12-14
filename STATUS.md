@@ -11,7 +11,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 | --- | --- |
 | 0. Foundation (packaging, CI, reproducible benchmarks) | Done |
 | 1. Correctness + cheap performance | Done (see leftovers; compile-time backend choice is by design) |
-| 2. Architecture, streaming, ZIP64 | In progress |
+| 2. Architecture, streaming, ZIP64 | Done |
 | 3. Compatibility (metadata, gzip/tar, encryption, zstd) | Mostly done |
 | 4. Parallelism / optional C backends | Done (libdeflate + per-entry parallelism) |
 
@@ -118,10 +118,9 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
   avoid holding compressed payloads in memory.
 - Abandoning a streaming entry (`abortEntry`) leaves the archive inconsistent;
   callers should discard it.
-- Gzip decompression supports concatenated members (pure-Nim deflate backend).
-  Compression from `Stream` is incremental (`gzipCompressToStream` /
-  `zlibCompressToStream`, bounded memory). Decompression from `Stream`
-  still buffers the compressed input (no incremental inflate cursor yet).
+- Gzip decompression supports concatenated members (pure-Nim inflate path).
+  Compression and decompression from `Stream` are incremental
+  (`*CompressToStream` / `InflateStream` cursor, bounded memory).
 - TAR write supports USTAR only: names must fit the 155/100 prefix/name split;
   GNU/PAX metadata is read (long name/pax `path`) but not written. tar.gz is
   assembled in memory and gzipped on `close`.
