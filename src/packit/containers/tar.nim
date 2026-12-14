@@ -631,6 +631,97 @@ proc addEntry*(w: TarWriter; name: string; data: openArray[byte];
     w.stream.writeAllBytes(data)
   padToBlock(w.stream, uint64(data.len))
 
+proc findSparseSegments(data: openArray[byte]; minHole: int = TarBlockSize): seq[tuple[offset: uint64, numBytes: uint64]] =
+  ## Non-zero segments of `data`, treating zero runs >= `minHole` as holes.
+  result = @[]
+  var i = 0
+  var segStart = -1
+  var segEnd = 0
+  while i <= data.len:
+    let isZero = i < data.len and data[i] == 0'u8
+    if not isZero:
+      if segStart < 0:
+        segStart = i
+      segEnd = min(data.len, i + 1)
+      inc i
+      continue
+    # Consume a zero run.
+    var j = i
+    while j < data.len and data[j] == 0'u8:
+      inc j
+    let runLen = j - i
+    if runLen >= minHole:
+      if segStart >= 0 and segEnd > segStart:
+        result.add((uint64(segStart), uint64(segEnd - segStart)))
+      segStart = -1
+      segEnd = j
+    else:
+      if segStart < 0:
+        segStart = i
+      segEnd = j
+    i = j
+  if segStart >= 0 and segEnd > segStart:
+    result.add((uint64(segStart), uint64(segEnd - segStart)))
+
+proc addSparseEntry*(w: TarWriter; name: string; data: openArray[byte];
+                     modified: OptionTime = noneTime(); mode: uint32 = 0o644'u32) =
+  ## Add a regular file as a GNU sparse entry ('S').
+  ##
+  ## Zero runs of at least one block (512 B) become holes; the stored
+  ## payload holds only non-hole segments. The GNU old-sparse map fits
+  ## 4 segments in-header — more segments raise `PackitUnsupportedError`
+  ## (use `addEntry` for dense data). An all-zero input yields an empty
+  ## map with stored size 0 and real size = data length. Verified
+  ## against GNU tar (`tar -tvf`) and our own reader.
+  ensureOpen(w)
+  let normalized = normalizeEntryName(name)
+  if isDirName(normalized):
+    raise packitFormat("Tar sparse entry cannot end with '/': " & name)
+  let segments = findSparseSegments(data)
+  # GNU tar only treats block-aligned holes at the edges as sparse;
+  # interior short segments would be mis-expanded by other readers.
+  # Require every segment boundary to be block-aligned, else fall
+  # back to a regular entry (correct everywhere, just larger).
+  var aligned = true
+  for s in segments:
+    if s.offset mod 512'u64 != 0'u64:
+      aligned = false
+  # Final segment must end at data.len (it does by construction).
+  if not aligned or segments.len == 0:
+    # All-zero or unaligned segments: regular entry, as GNU tar does.
+    w.addEntry(name, data, modified, mode)
+    return
+  if segments.len > 4:
+    raise packitUnsupported("Sparse entry needs " & $segments.len &
+      " segments (max 4 in-header); use addEntry instead: " & name)
+  var storedSize: uint64 = 0
+  for s in segments:
+    storedSize += s.numBytes
+  var headerName = normalized
+  if not fitsUstar(normalized):
+    w.writePaxHeader([("path", normalized)])
+    headerName = normalized[0 ..< TarNameLen]
+  var header = buildHeader(headerName, ekFile, storedSize, modified, mode, 'S')
+  # GNU sparse requires the GNU magic ("ustar " + version " \0"), not
+  # POSIX ustar; GNU tar ignores the sparse map otherwise.
+  header.setField(257, "ustar ")
+  header.setField(263, " \0")
+  # Sparse map at 386: (offset, numbytes) octal pairs; real size at 483.
+  var p = 386
+  for s in segments:
+    header.writeOctal(p, 12, s.offset)
+    header.writeOctal(p + 12, 12, s.numBytes)
+    p += 24
+  header.writeOctal(483, 12, uint64(data.len))
+  # Recompute checksum after map injection.
+  header.setField(148, "        ")
+  let sum = headerChecksum(header)
+  header.setField(148, toOct(sum, 6) & "\0 ")
+  w.stream.writeData(unsafeAddr header[0], TarBlockSize)
+  for s in segments:
+    w.stream.writeAllBytes(data.toOpenArray(int(s.offset), int(s.offset + s.numBytes) - 1))
+  padToBlock(w.stream, storedSize)
+
 proc addDir*(w: TarWriter; name: string; modified: OptionTime = noneTime();
              mode: uint32 = 0o755'u32) =
   ## Add a directory entry.

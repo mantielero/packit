@@ -166,6 +166,26 @@ suite "tar container":
     check allZero
     t.close()
 
+  test "sparse write roundtrips (aligned segments, GNU magic)":
+    let tarPath = tempPath("sparse_write.tar")
+    defer:
+      if fileExists(tarPath): removeFile(tarPath)
+    var data = newSeq[byte](100007)
+    for i in 0 ..< 512:
+      data[98304 + i] = byte((i mod 251) + 1)
+    let tail = bytes("ENDDATA")
+    for i in 0 ..< 7:
+      data[100000 + i] = tail[i]
+    var w = newTarFileWriter(tarPath)
+    w.addSparseEntry("aligned.bin", data)
+    w.close()
+    check getFileSize(tarPath) < 10000'i64
+    var t = openTarFile(tarPath)
+    check t.entryCount() == 1
+    check t.entries[0].typeflag == 'S'
+    check t.readEntryData("aligned.bin") == data
+    t.close()
+
   test "reads Python tar.gz fixture":
     var t = openTarGzBytes(readFixture("python_ustar.tar.gz"))
     check t.entryCount() == 3
