@@ -7,6 +7,8 @@ Generated locally with Python 3 `tarfile` from deterministic inputs
 - `python_longname.tar`: GNU format with a 142-byte path (GNU `L` header).
 - `python_pax.tar`: PAX format with the same long path (pax `x` header).
 - `python_ustar.tar.gz`: gzip-wrapped copy of `python_ustar.tar`.
+- `gnu_sparse.tar`: GNU tar `--sparse` archive of a 100007-byte file
+  with a zero hole and trailing `ENDDATA` (typeflag `S`).
 
 Long-name payload is `long name payload`.
 

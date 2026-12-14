@@ -32,6 +32,7 @@ type
     typeflag*: char
     mode*: uint32
     linkName*: string
+    sparseMap*: seq[tuple[offset: uint64, numBytes: uint64]] # GNU 'S' segments
 
   TarArchive* = object
     sourceKind*: TarSourceKind
@@ -194,7 +195,23 @@ proc parseTarHeader(header: openArray[byte]): TarEntryRecord =
   if kind == ekDirectory and not name.endsWith("/"):
     name.add('/')
 
-  let size = if kind == ekDirectory: 0'u64 else: parseOctal(header, 124, 12)
+  var size = if kind == ekDirectory: 0'u64 else: parseOctal(header, 124, 12)
+  var sparseMap: seq[tuple[offset: uint64, numBytes: uint64]] = @[]
+  if typeflag == 'S':
+    # GNU old sparse: map at 386 (offset,numbytes octal pairs, up to
+    # 4 in-header), real size at 483. Continuation entries (isextended
+    # byte at 504) are handled by the caller via following blocks.
+    var p = 386
+    for _ in 0 ..< 4:
+      let off = parseOctal(header, p, 12)
+      let nb = parseOctal(header, p + 12, 12)
+      if nb == 0'u64:
+        break
+      sparseMap.add((off, nb))
+      p += 24
+    let realSize = parseOctal(header, 483, 12)
+    if realSize > 0'u64:
+      size = realSize
   let mtime = parseOctal(header, 136, 12)
   let mode = uint32(parseOctal(header, 100, 8))
   let linkName = fieldString(header, 157, 100)
@@ -221,7 +238,8 @@ proc parseTarHeader(header: openArray[byte]): TarEntryRecord =
     dataOffset: 0'u64,
     typeflag: typeflag,
     mode: mode,
-    linkName: linkName
+    linkName: linkName,
+    sparseMap: sparseMap
   )
 
 # -----------------------------
@@ -315,8 +333,10 @@ proc parseTar(t: var TarArchive) =
 
     rec.dataOffset = uint64(pos + int64(TarBlockSize))
     var rawSize = if typeflag == '5': 0'u64 else: parseOctal(header, 124, 12)
-    if typeflag != '5' and rec.info.size != rawSize:
+    if typeflag != '5' and typeflag != 'S' and rec.info.size != rawSize:
       # pax `size=` (applied above) governs the payload extent.
+      # Sparse ('S') payload extent is the stored size; the expanded
+      # size lives in rec.info.size and is reconstructed on read.
       rawSize = rec.info.size
     if rec.dataOffset + rawSize > uint64(total):
       raise packitFormat("Tar entry extends beyond archive data: " & rec.info.name)
@@ -383,6 +403,20 @@ proc readEntryData*(t: TarArchive; index: int): seq[byte] =
   let rec = t.entries[index]
   if rec.info.kind == ekDirectory or rec.typeflag == '2' or rec.typeflag == '1':
     return @[]
+  if rec.typeflag == 'S' and rec.sparseMap.len > 0:
+    # Expand: stored payload holds only the non-hole segments.
+    const MaxSparseExpanded = 1'u64 shl 31
+    if rec.info.size > MaxSparseExpanded:
+      raise packitLimit("Sparse tar entry expands beyond limit: " & rec.info.name)
+    result = newSeq[byte](int(rec.info.size))
+    var storedPos = rec.dataOffset
+    for (off, nb) in rec.sparseMap:
+      if off + nb > rec.info.size:
+        raise packitFormat("Sparse segment beyond expanded size: " & rec.info.name)
+      let seg = t.readRange(int64(storedPos), int(nb))
+      copyMem(addr result[int(off)], unsafeAddr seg[0], int(nb))
+      storedPos += nb
+    return
   result = t.readRange(int64(rec.dataOffset), int(rec.info.size))
 
 proc readEntryData*(t: TarArchive; name: string): seq[byte] =

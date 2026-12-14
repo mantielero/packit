@@ -152,6 +152,20 @@ suite "tar container":
     check asString(t.readEntryData(longName)) == "long name payload"
     t.close()
 
+  test "reads GNU sparse fixture and expands holes":
+    var t = openTarBytes(readFixture("gnu_sparse.tar"))
+    check t.entryCount() == 1
+    let data = t.readEntryData(0)
+    check data.len == 100007
+    check asString(data[data.len - 7 ..< data.len]) == "ENDDATA"
+    var allZero = true
+    for i in 0 ..< 100000:
+      if data[i] != 0'u8:
+        allZero = false
+        break
+    check allZero
+    t.close()
+
   test "reads Python tar.gz fixture":
     var t = openTarGzBytes(readFixture("python_ustar.tar.gz"))
     check t.entryCount() == 3
