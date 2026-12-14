@@ -144,6 +144,36 @@ suite "ZipCrypto encryption":
 
 suite "WinZip AES encryption":
   when defined(packitAes):
+    test "streaming AES roundtrip (chunked deflate + store)":
+      let zipPath = getTempDir() / "packit_aes_stream.zip"
+      defer:
+        if fileExists(zipPath): removeFile(zipPath)
+      var payload = bytes("streaming aes payload ")
+      for i in 0 ..< 4000:
+        payload.add(bytes("xyz-"))
+      var wopts = defaultZipWriteOptions()
+      wopts.encryption = encAes
+      wopts.password = "S3cretPw"
+      var w = newZipFileWriter(zipPath, wopts)
+      let e = w.startEntry("data.txt", compression = ccDeflate)
+      var off = 0
+      while off < payload.len:
+        let n = min(733, payload.len - off)
+        e.writeEntry(payload.toOpenArray(off, off + n - 1))
+        off += n
+      discard e.finishEntry()
+      let es = w.startEntry("stored.txt", compression = ccStore)
+      es.writeEntry(bytes("aes stored streaming"))
+      discard es.finishEntry()
+      w.close()
+
+      var ropts = defaultZipReadOptions()
+      ropts.password = "S3cretPw"
+      var z = openZipFile(zipPath, ropts)
+      check z.readEntryData("data.txt") == payload
+      check asString(z.readEntryData("stored.txt")) == "aes stored streaming"
+      z.close()
+
     test "write/read roundtrip (AES-256)":
       let zipPath = getTempDir() / "packit_aes.zip"
       defer:

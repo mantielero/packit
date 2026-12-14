@@ -33,6 +33,8 @@ import ./zip_format
 import ./zip_writer
 import ./zip_ranges
 import ./zip_crypto
+when defined(packitAes):
+  import ./zip_aes
 import ./zip_reader
 
 export zip_format
