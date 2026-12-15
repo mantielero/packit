@@ -136,9 +136,12 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
   reference remains as `*Ref` fallback/oracle. Measured ≤1.2×
   libdeflate decompression on this x86_64 machine (release, median
   of 5; see `PERFORMANCE.md`), pending ARM repetition. The
-  incremental `InflateStream` (`deflate_stream.nim`) still uses the
-  reference cursor — migrating it to the fast core without breaking
-  its per-block rollback contract is the remaining Task A item.
+  incremental `InflateStream` (`deflate_stream.nim`) now decodes one
+  complete block at a time through the same fast core with a
+  persistent bit-reader state (`FastBlockState`: cursor + shared
+  window), keeping its snapshot/rollback contract; measured ~1.0-1.1×
+  libdeflate (from 5.0× with the reference cursor). Remaining: ARM
+  repetition.
 - Own compressor size (Task B, `codecs/deflate_dyn.nim`): one-shot
   path with per-block stored/fixed/dynamic choice and 15-bit-limited
   optimal lengths is the pure codec's `compress` for levels 1..9.

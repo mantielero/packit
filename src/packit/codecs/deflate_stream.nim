@@ -1,12 +1,19 @@
-## Incremental DEFLATE decompression with a persistent cursor.
+## Incremental DEFLATE decompression with a persistent bit cursor.
 ##
 ## `InflateStream` consumes compressed chunks as they arrive and
 ## emits decompressed output to a sink, without requiring the
-## whole compressed stream in memory. Suspension happens only at
-## complete DEFLATE block boundaries: the bit reader, Huffman
-## trees and window state are rebuilt/resumed there, so the
-## retained input is bounded by (current block + one read chunk)
-## plus the 32 KiB history window — not by the total stream size.
+## whole compressed stream in memory. Decoding is done one complete
+## DEFLATE block at a time by the fast table core (`inflate_fast`),
+## whose bit-reader state (`FastBlockState`) persists across blocks:
+## unread bits stay buffered and the next block continues exactly
+## where the previous one stopped (no byte rounding, no rebuild).
+##
+## Suspension is only allowed at complete block boundaries. A block
+## attempt snapshots the cursor and the history length; on truncated
+## input the snapshot is restored and the block is retried when more
+## bytes arrive. A completed block appends its output to the 32 KiB
+## history (used by the next block's back-references) and to the
+## caller sink.
 ##
 ## This complements `inflateToSink` (whole-buffer input, bounded
 ## output): use `InflateStream` when the *input* arrives
@@ -18,44 +25,39 @@ import ../errors
 import ../types
 import ../io
 import ./codec_base
-import ./deflate_common
-import ./deflate_inflate
+import ./inflate_fast
 
 type
   InflateStream* = object
     ## Stateful incremental inflate decoder. Keep in a `var`.
-    buf: seq[byte]        # unconsumed compressed bytes
-    br: BitReader         # cursor over `buf` (rebuilt on discard)
-    st: InflateState      # output window/sink state
-    finalBlock: bool      # BFINAL of the block being decoded
-    inBlock: bool         # currently inside a block
-    blockType: int        # 0 stored, 1 fixed, 2 dynamic
-    litTree: HuffTree
-    distTree: HuffTree
-    done: bool            # final block finished
-    started: bool
+    buf: seq[byte]         # unconsumed compressed bytes
+    cursor: FastBlockState ## persistent bit-reader state over `buf`
+    total: uint64          # total decompressed bytes emitted
+    maxOut: uint64
+    sink: DataSink
+    done: bool             # final block finished
 
 proc initInflateStream*(sink: DataSink; maxOut: uint64 = 0'u64): InflateStream =
   ## Create a decoder emitting to `sink` with output limit `maxOut`.
-  result.st = InflateState(sink: sink, maxOut: maxOut)
+  result.sink = sink
+  result.maxOut = maxOut
   result.buf = @[]
-  result.br = initBitReader(result.buf)
+  result.cursor = initFastBlockState()
+  result.total = 0'u64
+  result.done = false
 
 proc totalOut*(s: InflateStream): uint64 =
   ## Total decompressed bytes emitted so far.
-  s.st.total
+  s.total
 
 proc consumedBytes*(s: InflateStream): int =
   ## Compressed bytes fully consumed (whole bytes before the bit
-  ## cursor). Valid at block boundaries / when `isDone`; bytes in
-  ## `bitBuf` below one full byte are not counted. Relative to the
-  ## cursor's *current* buffer (after internal discards).
-  s.br.pos - (s.br.bitCount div 8)
+  ## cursor). Valid at block boundaries / when `isDone`.
+  s.cursor.pos - (s.cursor.cnt div 8)
 
 proc unconsumedTail*(s: InflateStream): seq[byte] =
   ## Bytes fed but not yet consumed (trailer / next member).
-  ## Copy of the remaining buffer from the cursor position.
-  let start = s.br.pos - (s.br.bitCount div 8)
+  let start = s.cursor.pos - (s.cursor.cnt div 8)
   if start >= s.buf.len:
     @[]
   else:
@@ -65,100 +67,50 @@ proc isDone*(s: InflateStream): bool =
   ## True once the final block has been fully decoded.
   s.done
 
+proc decodeOneBlock(s: var InflateStream): bool =
+  ## Decode the next complete block if enough input is buffered.
+  ##
+  ## Snapshot/rollback contract: the decoder state (bit cursor +
+  ## window) is saved before decoding. On truncated input it is
+  ## restored and the block is retried once more data arrives; only
+  ## a completed block emits to the sink.
+  let saved = s.cursor
+  let savedTotal = s.total
+  let remaining = if s.maxOut > 0'u64: s.maxOut - min(s.total, s.maxOut) else: 0'u64
+  try:
+    let res = inflateFastBlock(s.buf, s.cursor, remaining)
+    let producedLen = s.cursor.window.len - res.producedStart
+    if producedLen > 0:
+      s.sink(s.cursor.window.data.toOpenArray(res.producedStart,
+                                             s.cursor.window.len - 1))
+    s.total += uint64(producedLen)
+    if res.isFinal:
+      s.done = true
+    # Keep match history amortized: compact only when the window grew to
+    # several 32 KiB spans (moving 32 KiB per block measured slower).
+    if s.cursor.window.len > 128 * 1024:
+      s.cursor.compactWindow(32 * 1024)
+    true
+  except PackitCodecError as e:
+    s.cursor = saved
+    s.total = savedTotal
+    if e.msg.contains("Unexpected end of deflate stream") or
+       e.msg.contains("Truncated"):
+      false
+    else:
+      raise
+
 proc discardConsumed(s: var InflateStream) =
-  ## Drop bytes before the bit cursor (only called at block
-  ## boundaries, where bitBuf holds < 8 bits of the next byte).
-  let consumedWhole = s.br.pos - (s.br.bitCount div 8)
+  ## Drop bytes before the bit cursor; unread bits stay in the cursor
+  ## (only called at block boundaries).
+  let consumedWhole = s.cursor.pos - (s.cursor.cnt div 8)
   if consumedWhole <= 0:
     return
   if consumedWhole >= s.buf.len:
     s.buf.setLen(0)
-    s.br.data = s.buf
-    s.br.pos = 0
   else:
     s.buf = s.buf[consumedWhole ..< s.buf.len]
-    s.br.data = s.buf
-    s.br.pos = s.br.bitCount div 8
-
-proc decodeOneBlock(s: var InflateStream): bool =
-  ## Decode the next complete block if enough input is buffered.
-  ##
-  ## Snapshot/rollback contract: the full bit cursor (pos, bitBuf,
-  ## bitCount) plus output lengths are saved before decoding. On a
-  ## truncated-input error the cursor and `InflateState` lengths
-  ## are rewound and the block is retried once more input arrives.
-  ## Output produced inside the block stays in `st.pending` and is
-  ## flushed to the external sink only when the block completes,
-  ## so rollback never has to retract bytes already delivered.
-  let savePos = s.br.pos
-  let saveBuf = s.br.bitBuf
-  let saveBits = s.br.bitCount
-  let savedTotal = s.st.total
-  let savedWindowLen = s.st.window.len
-  let savedPendingLen = s.st.pending.len
-  let wasInBlock = s.inBlock
-  var blockCompleted = false
-  try:
-    if not s.inBlock:
-      # Need at least the 3 block-header bits available.
-      if s.br.bitCount < 3:
-        if s.br.pos >= s.buf.len:
-          return false
-      let bfinal = readBits(s.br, 1)
-      let btype = readBits(s.br, 2)
-      s.finalBlock = (bfinal == 1'u32)
-      s.blockType = int(btype)
-      s.inBlock = true
-      if s.blockType == 1:
-        s.litTree = FixedLitLenTree
-        s.distTree = FixedDistTree
-      elif s.blockType == 2:
-        let hlit = int(readBits(s.br, 5)) + 257
-        let hdist = int(readBits(s.br, 5)) + 1
-        let hclen = int(readBits(s.br, 4)) + 4
-        let (lt, dt) = decodeCodeLengths(s.br, hlit, hdist, hclen)
-        s.litTree = lt
-        s.distTree = dt
-      elif s.blockType != 0:
-        raise packitCodec("Invalid deflate block type")
-    case s.blockType
-    of 0:
-      var probe = s.br
-      probe.alignToByte()
-      if probe.bitCount != 0:
-        probe.bitBuf = 0
-        probe.bitCount = 0
-      if probe.pos + 4 > probe.data.len:
-        return false
-      let blen = int(probe.data[probe.pos]) or (int(probe.data[probe.pos + 1]) shl 8)
-      if probe.pos + 4 + blen > probe.data.len:
-        return false
-      inflateStoredToSink(s.br, s.st)
-    of 1, 2:
-      inflateBlockToSink(s.br, s.st, s.litTree, s.distTree)
-    else:
-      raise packitCodec("Invalid deflate block type")
-    blockCompleted = true
-  except PackitCodecError as e:
-    if e.msg.contains("Unexpected end of deflate stream") or
-       e.msg.contains("Truncated"):
-      s.br.pos = savePos
-      s.br.bitBuf = saveBuf
-      s.br.bitCount = saveBits
-      s.st.total = savedTotal
-      s.st.window.setLen(savedWindowLen)
-      s.st.pending.setLen(savedPendingLen)
-      s.inBlock = wasInBlock
-      return false
-    raise
-  if blockCompleted:
-    s.inBlock = false
-    # Block is complete: now it is safe to deliver pending output.
-    s.st.flushPending()
-    if s.finalBlock:
-      s.done = true
-    return true
-  false
+  s.cursor.pos -= consumedWhole
 
 proc write*(s: var InflateStream; chunk: openArray[byte]): uint64 =
   ## Feed one compressed chunk. Returns total bytes emitted so far.
@@ -166,29 +118,26 @@ proc write*(s: var InflateStream; chunk: openArray[byte]): uint64 =
   if s.done:
     if chunk.len > 0:
       raise packitCodec("InflateStream already finished")
-    return s.st.total
+    return s.total
   if chunk.len > 0:
     let oldLen = s.buf.len
     s.buf.setLen(oldLen + chunk.len)
     copyMem(addr s.buf[oldLen], unsafeAddr chunk[0], chunk.len)
-    s.br.data = s.buf
   while not s.done:
     if not s.decodeOneBlock():
       break
     s.discardConsumed()
-  s.st.total
+  s.total
 
 proc finish*(s: var InflateStream): uint64 =
   ## Signal end of input. Raises if the stream is truncated.
   if not s.done:
-    # One last attempt with whatever remains buffered.
     while not s.done:
       if not s.decodeOneBlock():
         raise packitCodec("Truncated deflate stream")
       s.discardConsumed()
-  s.st.flushPending()
   s.done = true
-  s.st.total
+  s.total
 
 proc inflateStreamFrom*(input: Stream; sink: DataSink;
                         maxOut: uint64 = 0'u64): uint64 =

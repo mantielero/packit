@@ -194,17 +194,26 @@ proc flushPending*(st: var InflateState) =
     st.pending.setLen(0)
 
 proc trimWindow(st: var InflateState) {.gcsafe.} =
-  # Keep a generous amount before compacting so the copy is amortized.
+  # Compact once the history is a few windows long: shift down by whole
+  # windows so the copy is amortized (perf: window.add dominated).
   if st.window.len > InflateWindowSize * 8:
-    st.window = st.window[st.window.len - InflateWindowSize ..< st.window.len]
+    let drop = st.window.len - InflateWindowSize * 4
+    copyMem(addr st.window[0], addr st.window[drop], InflateWindowSize * 4)
+    st.window.setLen(InflateWindowSize * 4)
 
 proc appendOutput(st: var InflateState; data: openArray[byte]) =
   if data.len == 0:
     return
   if st.maxOut > 0'u64 and st.total + uint64(data.len) > st.maxOut:
     raise packitLimit("Decompressed size exceeds limit (" & $st.maxOut & " bytes)")
-  st.pending.add(data)
-  st.window.add(data)
+  # Grow both buffers once, then copy the chunk in one go (avoids the
+  # per-byte `add`/setLen churn measured in the incremental profile).
+  let p0 = st.pending.len
+  let w0 = st.window.len
+  st.pending.setLen(p0 + data.len)
+  st.window.setLen(w0 + data.len)
+  copyMem(addr st.pending[p0], unsafeAddr data[0], data.len)
+  copyMem(addr st.window[w0], unsafeAddr data[0], data.len)
   inc st.total, uint64(data.len)
   st.trimWindow()
   if st.pending.len >= InflateFlushSize:
@@ -225,15 +234,26 @@ proc copyMatchToSink(st: var InflateState; dist, length: int) =
     raise packitCodec("Invalid back-reference distance")
   if st.maxOut > 0'u64 and st.total + uint64(length) > st.maxOut:
     raise packitLimit("Decompressed size exceeds limit (" & $st.maxOut & " bytes)")
-  # Build the match as one chunk (handles overlapping matches).
-  var match = newSeq[byte](length)
-  let start = st.window.len - dist
+  # Append the match directly to pending+window (handles overlaps by
+  # expanding into the target itself, dist bytes behind the write).
+  let p0 = st.pending.len
+  let w0 = st.window.len
+  st.pending.setLen(p0 + length)
+  st.window.setLen(w0 + length)
+  let start = w0 - dist
   if dist >= length:
-    copyMem(addr match[0], addr st.window[start], length)
+    copyMem(addr st.pending[p0], addr st.window[start], length)
+    copyMem(addr st.window[w0], addr st.window[start], length)
   else:
     for i in 0 ..< length:
-      match[i] = (if i < dist: st.window[start + i] else: match[i - dist])
-  st.appendOutput(match)
+      # Source may refer to bytes written earlier in this same match.
+      let b = st.window[start + i]
+      st.window[w0 + i] = b
+      st.pending[p0 + i] = b
+  inc st.total, uint64(length)
+  st.trimWindow()
+  if st.pending.len >= InflateFlushSize:
+    st.flushPending()
 
 proc inflateStoredToSink*(br: var BitReader; st: var InflateState) =
   br.alignToByte()

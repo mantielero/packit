@@ -201,61 +201,44 @@ type
   FastBR = object
     data: seq[byte]        # padded copy (real bytes + 8 zero bytes)
     realLen: int           # unpadded input length
-    pos: int               # next byte to load into `buf` (may enter padding)
-    buf: uint64
-    cnt: int               # valid bits in `buf` (may include padding bits)
+    pos: int               # next byte NOT yet loaded into `buf`
+    buf: uint64            # valid bits, LSB-first (real bits only)
+    cnt: int               # number of valid bits in `buf`
 
 proc initFastBR(data: openArray[byte]): FastBR =
-  # Pad with 8 zero bytes so the 8-byte fast load never overruns the
-  # allocation; `realLen` bounds how many loaded bits are real.
+  # Pad with 8 zero bytes so the 8-byte load never overruns the
+  # allocation; `realLen` bounds how many bytes are real.
   result.realLen = data.len
   result.data = newSeq[byte](data.len + 8)
   if data.len > 0:
     copyMem(addr result.data[0], unsafeAddr data[0], data.len)
 
 template refill(br: var FastBR) =
-  # Top up `buf` to >=57 bits whenever unread bytes remain. The
-  # buffer `data` always ends with 8 zero padding bytes, so an
-  # 8-byte load at `pos` never overruns the allocation; `pos` may
-  # advance into the padding. Padding bits are zero and are only
-  # ever *peeked* by table lookups at the very tail — any value
-  # read that would consume them fails the real-bits check in
-  # `readN`/`needValue` instead of returning fabricated data.
-  # Exact accounting: `added` bytes are masked in, nothing is
-  # duplicated, and `consumedBytes` clamps to `realLen`.
-  while br.cnt <= 56:
+  # Top up `buf` to >=57 bits using only REAL bytes: `cnt` never counts
+  # padding, so the persistent reader state is exact across blocks.
+  # The 8-byte load is masked to the bytes actually added.
+  while br.cnt <= 56 and br.pos < br.realLen:
     var w: uint64
     copyMem(addr w, addr br.data[br.pos], 8)
-    let added = (64 - br.cnt) div 8
-    br.buf = br.buf or (w shl br.cnt)
+    var added = (64 - br.cnt) div 8
+    if added > br.realLen - br.pos:
+      added = br.realLen - br.pos
+    let mask = if added >= 8: 0xffffffffffffffff'u64
+               else: (1'u64 shl (added * 8)) - 1'u64
+    br.buf = br.buf or ((w and mask) shl br.cnt)
     br.pos += added
     br.cnt += added * 8
-    if br.cnt > 56:
-      break
 
 template dropN(br: var FastBR; n: int) =
   br.buf = br.buf shr n
   br.cnt -= n
 
 proc availReal(br: FastBR): int =
-  ## Real (non-padding) bits not yet consumed, exact.
-  ##
-  ## Bit accounting (all in bits): loaded = pos*8 (bytes pulled into
-  ## `buf`, including padding). Consumed-from-buf = loaded - cnt.
-  ## Real bits consumed = consumed-from-buf minus padding bits
-  ## consumed (padding sits above `realLen*8` in the loaded stream,
-  ## and consumed bits are always the low ones, so padding bits are
-  ## consumed only after every real bit — i.e. realConsumed =
-  ## min(consumedFromBuf, realLen*8)). Hence:
-  ##   availReal = realLen*8 - realConsumed
-  ##             = max(0, realLen*8 - (pos*8 - cnt)).
-  let consumedFromBuf = br.pos * 8 - br.cnt
-  let realConsumed = min(consumedFromBuf, br.realLen * 8)
-  max(0, br.realLen * 8 - realConsumed)
+  ## Real bits not yet consumed (buffered + still loadable).
+  br.cnt + (br.realLen - br.pos) * 8
 
 proc need(br: var FastBR; n: int) =
-  ## Ensure `n` *peek* bits are available (padding allowed: table
-  ## lookups must not fail just past the last real symbol).
+  ## Ensure `n` bits are available for a lookahead.
   if br.cnt < n:
     refill(br)
     if br.cnt < n:
@@ -281,9 +264,11 @@ proc readN(br: var FastBR; n: int): int =
   dropN(br, n)
 
 proc consumedBytes(br: FastBR; realLen: int): int =
-  # Whole bytes fully consumed before the bit cursor.
+  # Whole bytes fully consumed: loaded bytes minus the unread ones that
+  # still form whole bytes. `cnt` only counts real bits, so no clamp
+  # beyond the input length is needed.
   let c = br.pos - (br.cnt div 8)
-  min(max(c, 0), realLen)
+  max(0, min(c, realLen))
 
 proc alignByte(br: var FastBR) =
   dropN(br, br.cnt and 7)
@@ -291,7 +276,12 @@ proc alignByte(br: var FastBR) =
 proc decodeEntry(br: var FastBR; t: FastTable; what: string): uint32 =
   if t.empty:
     raise packitCodec("Empty Huffman tree (" & what & ")")
-  need(br, t.bits)
+  # Peek may read past the last real bit (zero-filled): the symbol is
+  # only valid if the bits it actually consumes are real, checked
+  # below. This mirrors the old padded reader without fabricating
+  # consumable bits.
+  if br.cnt < t.bits:
+    refill(br)
   var e = t.entries[int(br.buf and ((1'u64 shl t.bits) - 1'u64))]
   if e == 0'u32:
     raise packitCodec("Invalid Huffman code (" & what & ")")
@@ -301,7 +291,8 @@ proc decodeEntry(br: var FastBR; t: FastTable; what: string): uint32 =
       raise packitCodec("Invalid Huffman subtable (" & what & ")")
     needValue(br, t.bits)
     dropN(br, t.bits)
-    need(br, sb)
+    if br.cnt < sb:
+      refill(br)
     let base = int(e shr 16)
     let subIdx = base + int(br.buf and ((1'u64 shl sb) - 1'u64))
     if subIdx < 0 or subIdx >= t.sub.len:
@@ -381,23 +372,25 @@ proc buildFastPair*(br: var FastBR): FastBlockTables =
 # ------------------------------------------------------------------
 
 type
-  GrowBuf = object
+  GrowBuf* = object
     ## Output buffer with logical length kept separately from
     ## `seq.len`: avoids `setLen` zero-filling on every match
     ## (perf: ~43% of repetitive-case time). `data` is allocated
     ## uninitialised with spare capacity; `len` is the written
     ## prefix. Published once at the end via `setLen(len)`.
-    data: seq[byte]
-    len: int
+    data*: seq[byte]
+    len*: int
 
 proc ensureCap(b: var GrowBuf; need: int) =
   if need <= b.data.len:
     return
-  var cap = max(need, max(b.data.len * 2, 4096))
+  let cap = max(need, max(b.data.len * 2, 4096))
   var nd = newSeqUninit[byte](cap)
   if b.len > 0:
     copyMem(addr nd[0], addr b.data[0], b.len)
-  b.data = nd
+  # move: assigning a seq copies in ORC and showed up as ~30% of the
+  # incremental profile (eqcopy_); a move transfers ownership instead.
+  b.data = move(nd)
 
 proc appendByteGB(b: var GrowBuf; x: byte) =
   ensureCap(b, b.len + 1)
@@ -588,6 +581,75 @@ proc inflateFastConsumed*(input: openArray[byte];
     gb.data = newSeqUninit[byte](gb.len)
   gb.data.setLen(gb.len)
   (gb.data, consumedBytes(br, input.len))
+
+type
+  FastBlockState* = object
+    ## Persistent decoder state across blocks: one bit-reader and one
+    ## output window, shared by every caller (no duplicate buffer
+    ## contracts). Meaning is exact:
+    ##   pos: next byte NOT yet loaded into `buf`
+    ##   buf: valid bits, LSB-first (DEFLATE order), real bits only
+    ##   cnt: number of valid bits in `buf`
+    ##   window: decompressed bytes; the tail beyond 32 KiB is the
+    ##           current block's output, the head is match history.
+    ## After a block, unread bits stay in `buf` and the next block
+    ## keeps reading from this same state (no byte rounding).
+    pos*: int
+    buf*: uint64
+    cnt*: int
+    window*: GrowBuf
+
+proc initFastBlockState*(): FastBlockState {.gcsafe.} =
+  FastBlockState(pos: 0, buf: 0'u64, cnt: 0,
+                 window: GrowBuf(data: @[], len: 0))
+
+proc compactWindow*(state: var FastBlockState; keep: int) {.gcsafe.} =
+  ## Keep only the last `keep` output bytes (match history) in place.
+  if state.window.len > keep:
+    let drop = state.window.len - keep
+    copyMem(addr state.window.data[0], addr state.window.data[drop], keep)
+    state.window.len = keep
+
+proc inflateFastBlock*(input: openArray[byte]; state: var FastBlockState;
+                       maxOut: uint64 = 0'u64):
+    tuple[producedStart: int, isFinal: bool] {.gcsafe.} =
+  ## Decode exactly ONE deflate block from `input` continuing at
+  ## `state` (bit-reader cursor + window). Output is appended to
+  ## `state.window`; `producedStart` is its first new byte so the
+  ## caller can consume `window[producedStart ..< window.len]`.
+  ## `isFinal` is BFINAL. The caller owns history trimming
+  ## (`compactWindow`).
+  ##
+  ## Raises PackitCodecError on truncated/corrupt input, so callers
+  ## can retry with more input (the incremental stream contract).
+  ## On error `state` may be partially advanced: callers must
+  ## snapshot it before the attempt and restore on retry.
+  when cpuEndian == bigEndian:
+    raise packitUnsupported("inflateFast requires a little-endian host")
+  if state.pos < 0 or state.pos > input.len:
+    raise packitCodec("Invalid inflate position")
+  var br = initFastBR(input)
+  br.pos = state.pos
+  br.buf = state.buf
+  br.cnt = state.cnt
+  result.producedStart = state.window.len
+  let isFinal = br.readN(1) == 1
+  let btype = br.readN(2)
+  case btype
+  of 0:
+    inflateStoredInto(br, state.window, maxOut)
+  of 1:
+    inflateBlockInto(br, state.window, buildFixedFastPair(), maxOut)
+  of 2:
+    let tabs = buildFastPair(br)
+    inflateBlockInto(br, state.window, tabs, maxOut)
+  else:
+    raise packitCodec("Invalid deflate block type")
+  # Persist the reader and window state for the next block.
+  state.pos = br.pos
+  state.buf = br.buf
+  state.cnt = br.cnt
+  result.isFinal = isFinal
 
 proc inflateFast*(input: openArray[byte]; maxOut: uint64 = 0'u64): seq[byte] {.gcsafe.} =
   ## Decompress a raw DEFLATE stream (fast tables, safe checks).

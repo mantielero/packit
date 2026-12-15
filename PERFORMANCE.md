@@ -165,7 +165,15 @@ Before/after of the fast core (same machine): the previous pure
 decompressor took ~2.2 ms (1MiB text) / ~19.7 ms (8MiB); now
 0.71 / 3.49 ms (~3.1× / ~5.6×). Task A threshold: ≤1.2× libdeflate —
 met on this x86_64 machine in all four cases; ARM repetition still
-pending before closing it. Validation:
+pending before closing it.
+
+Incremental `InflateStream` (persistent `FastBlockState` bit-reader +
+shared window, one block per attempt with snapshot/rollback), median
+of 5 on 1 MiB text: **~1.0-1.1×** libdeflate (0.60-0.71 ms vs
+0.61-0.63 ms), down from **5.02×** with the reference cursor. The
+remaining cost was `seq` copies: using `move` in `ensureCap` and the
+window in place removed the `eqcopy_`/`setLen` hotspots from the
+profile. Validation:
 `tests/test_inflate_fast.nim` (differential vs reference and vs
 libdeflate/nim outputs at levels 0/1/6/9, limits, truncation,
 300 hostile cases + 300 mutations) in release and with checks,
