@@ -1,7 +1,7 @@
 ## Deflate codec backend using libdeflate 1.26 (vendored, FFI).
 ##
 ## Default backend since Paso 3: libdeflate sources are vendored
-## under `third_party/libdeflate/` and compiled statically with
+## under `src/packit/third_party/libdeflate/` and compiled statically with
 ## `{.compile.}`, so no system package is required. Build variants:
 ##   (default)                vendored libdeflate, statically compiled
 ##   -d:packitLibdeflateSystem  link system `-ldeflate` instead
@@ -13,6 +13,7 @@
 ## `registry.makeCodec` for precedence. The vendored copy also
 ## provides `libdeflateCrc32` for the ZIP layer (fast CRC path).
 
+import std/os
 import ../errors
 import ../types
 import ./codec_base
@@ -23,17 +24,18 @@ when defined(packitLibdeflateSystem):
   else:
     {.passL: "-ldeflate".}
 else:
-  {.passC: "-Ithird_party/libdeflate".}
+  const libdeflateRoot = currentSourcePath().parentDir() / "../third_party/libdeflate"
+  {.passC: "-I" & libdeflateRoot.}
   # NOTE: crc32.c and cpu_features.c are compiled by io.nim (CRC path);
   # compiling them again here would duplicate symbols at link time.
-  {.compile: "third_party/libdeflate/lib/adler32.c".}
-  {.compile: "third_party/libdeflate/lib/deflate_compress.c".}
-  {.compile: "third_party/libdeflate/lib/deflate_decompress.c".}
-  {.compile: "third_party/libdeflate/lib/gzip_compress.c".}
-  {.compile: "third_party/libdeflate/lib/gzip_decompress.c".}
-  {.compile: "third_party/libdeflate/lib/utils.c".}
-  {.compile: "third_party/libdeflate/lib/zlib_compress.c".}
-  {.compile: "third_party/libdeflate/lib/zlib_decompress.c".}
+  {.compile: "../third_party/libdeflate/lib/adler32.c".}
+  {.compile: "../third_party/libdeflate/lib/deflate_compress.c".}
+  {.compile: "../third_party/libdeflate/lib/deflate_decompress.c".}
+  {.compile: "../third_party/libdeflate/lib/gzip_compress.c".}
+  {.compile: "../third_party/libdeflate/lib/gzip_decompress.c".}
+  {.compile: "../third_party/libdeflate/lib/utils.c".}
+  {.compile: "../third_party/libdeflate/lib/zlib_compress.c".}
+  {.compile: "../third_party/libdeflate/lib/zlib_decompress.c".}
 
 type
   LibdeflateCompressor {.importc: "struct libdeflate_compressor", incompleteStruct, header: "libdeflate.h".} = object

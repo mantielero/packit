@@ -201,21 +201,20 @@ proc gzipDecompressToSink*(data: openArray[byte]; sink: DataSink;
       inc memberSize, uint64(chunk.len)
       sink(chunk)
 
-    if true:
-      # Concatenated members need consumed-byte tracking, which only
-      # the pure-Nim inflate exposes; correct for every default
-      # deflate backend (libdeflate/zippy/pure).
-      var maxOut: uint64 = 0'u64
-      if maxDecompressed > 0'u64:
-        if result >= maxDecompressed:
-          raise packitLimit("Gzip decompressed size exceeds limit")
-        maxOut = maxDecompressed - result
-      let avail = if data.len - 8 > payloadStart: data.len - 8 - payloadStart else: 0
-      var payload: seq[byte] = @[]
-      if avail > 0:
-        payload = data.toOpenArray(payloadStart, payloadStart + avail - 1).toSeq()
-      let consumed = deflate_codec.inflateToSinkConsumed(payload, sinkWithCrc, maxOut).consumed
-      payloadEnd = payloadStart + consumed
+    # Concatenated members need consumed-byte tracking, which only
+    # the pure-Nim inflate exposes; correct for every default
+    # deflate backend (libdeflate/zippy/pure).
+    var maxOut: uint64 = 0'u64
+    if maxDecompressed > 0'u64:
+      if result >= maxDecompressed:
+        raise packitLimit("Gzip decompressed size exceeds limit")
+      maxOut = maxDecompressed - result
+    let avail = if data.len - 8 > payloadStart: data.len - 8 - payloadStart else: 0
+    var payload: seq[byte] = @[]
+    if avail > 0:
+      payload = data.toOpenArray(payloadStart, payloadStart + avail - 1).toSeq()
+    let consumed = deflate_codec.inflateToSinkConsumed(payload, sinkWithCrc, maxOut).consumed
+    payloadEnd = payloadStart + consumed
 
     if payloadEnd < payloadStart or payloadEnd + 8 > data.len:
       raise packitFormat("Truncated gzip trailer")

@@ -48,6 +48,13 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
       ~1.7 GB/s here; slicing-by-16 measured *slower* (~1.5 GB/s,
       cache pressure) and zlib's ~3 GB/s needs asm/PCLMUL. No change
       merged without a measured, portable win.
+- [x] Task D (partial): own PCLMULQDQ/SSE4.1 folding CRC with
+      runtime detection + slicing-by-8 fallback (`codecs/crc32_fast.nim`,
+      now used by `crc32`/`crc32Update`). Measured 1.49× libdeflate on
+      16 MiB (was 12.2× with slicing); the ≤1.2× threshold is **not
+      met** and not lowered. libdeflate picks VPCLMULQDQ/AVX2 here;
+      porting that variant is the remaining step. Removing libdeflate
+      entirely waits on Tasks A–C.
 - [ ] Deflate backend selection still compile-time only (by design for now)
 
 ## Phase 2 - architecture, streaming, ZIP64
@@ -124,10 +131,34 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 - Gzip decompression supports concatenated members (pure-Nim inflate path).
   Compression and decompression from `Stream` are incremental
   (`*CompressToStream` / `InflateStream` cursor, bounded memory).
+- Own fast inflate (Task A, `codecs/inflate_fast.nim`) is the default
+  in `inflateConsumed`/`inflateToSinkConsumed`; the bit-by-bit
+  reference remains as `*Ref` fallback/oracle. Measured ≤1.2×
+  libdeflate decompression on this x86_64 machine (release, median
+  of 5; see `PERFORMANCE.md`), pending ARM repetition. The
+  incremental `InflateStream` (`deflate_stream.nim`) still uses the
+  reference cursor — migrating it to the fast core without breaking
+  its per-block rollback contract is the remaining Task A item.
+- Own compressor size (Task B, `codecs/deflate_dyn.nim`): one-shot
+  path with per-block stored/fixed/dynamic choice and 15-bit-limited
+  optimal lengths is the pure codec's `compress` for levels 1..9.
+  Measured ≤1.005× libdeflate output on the fixed corpus
+  (x86_64, release; see `PERFORMANCE.md`), pending ARM repetition.
+  The incremental `DeflateCompressor` still emits fixed blocks;
+  porting the dynamic choice there is part of Task C.
+- Own compressor speed (Task C, in progress): measured tokenization
+  optimizations (word-wise match extension, pre-reversed codes,
+  token reserve, chain early-exit, stored early-exit probe, 64-bit
+  bit writer, 4-byte hash, 2-way `ht` at level 1) bring text/
+  repetitive/large to ~1.1–1.3× and incompressible data to ≤0.6×
+  libdeflate, but mixed remains 5×–7× at levels 1/6 — the ≤1.3×
+  threshold is **not met** and is not lowered.
+  Closing it needs a segment-aware matchfinder for mixed data
+  (see `PERFORMANCE.md`).
 - TAR write emits USTAR, GNU longname (`L`/`K`) or a pax `x` header when the
-  name/link does not fit ustar. Sparse files are read (GNU 'S', holes expanded); sparse
-  writing is not supported. tar.gz is assembled in memory and
-  gzipped on `close`.
+  name/link does not fit ustar. Sparse files are read (GNU 'S', holes expanded) and
+  can be written as GNU sparse (`S`) when holes/segments fit the in-header map;
+  `addEntryFromStream` streams payloads. tar.gz is assembled in memory and gzipped on `close`.
 - Unix permissions are restored only when `preservePermissions` is enabled; only
   the 0o777 bits are applied and setuid/setgid/sticky bits are never restored.
 - zstd requires `-d:packitZstd` + system libzstd; WinZip AES requires
@@ -151,6 +182,8 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 - `tests/test_fuzz_smoke.nim` - deterministic mutation/truncation/random-input
   smoke tests for the parser and inflate path
 - `tests/test_single_stream.nim` - gzip/zlib wrappers, interop fixtures, limits
+- `tests/test_inflate_fast.nim` - fast inflate differential vs reference/libdeflate, hostile inputs
+- `tests/test_deflate_dyn.nim` - size-aware compressor roundtrips (reference/fast/libdeflate)
 - `tests/test_tar.nim` - tar roundtrips (files/dirs/binary/long names),
   Python USTAR/GNU/PAX/tar.gz fixtures, checksum and traversal rejection
 - `tests/test_metadata.nim` - Unix permission restoration, symlink policies

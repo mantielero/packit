@@ -58,7 +58,7 @@ Build a fast, safe, and extensible Nim archive library that:
 - **TAR container (read/write)**
   - create and read uncompressed tar archives (`newTarWriter`,
     `openTarBytes`/`openTarFile`)
-  - add files, directories, and entries from memory or disk
+  - add files, directories, and entries from memory or disk (or stream payloads with `addEntryFromStream`)
   - read entry payloads lazily from disk or from memory
   - extract all entries with path-safety checks and mtime restoration
   - tar.gz via `openTarGzBytes`/`openTarGzFile` and `newTarGzFileWriter`
@@ -83,6 +83,7 @@ Build a fast, safe, and extensible Nim archive library that:
 - **Deflate backends (explicit, documented in AGENTS.md)**
   - default: vendored libdeflate 1.26 compiled statically (no system package)
   - `-d:packitLibdeflateSystem`: link the system `-ldeflate` instead
+  - vendored sources live under `src/packit/third_party/libdeflate` (compiled via relative `{.compile.}` paths)
   - `-d:packitPure`: pure-Nim deflate; add `-d:packitZippyDeflate` for zippy
 
 ### Safety/robustness
@@ -105,7 +106,7 @@ Build a fast, safe, and extensible Nim archive library that:
 - note: incremental deflate streaming write applies to the pure-Nim
   backend (level > 0); vendored libdeflate/zippy buffer until `finishEntry`
 - additional containers (`7z`, ...)
-- tar sparse files (USTAR/GNU long names and pax metadata are read+written)
+- tar sparse write beyond in-header GNU map (4 segments) / non-aligned holes
 - additional codecs (`lzma`, `lz4`, etc.)
 
 ## Quick example

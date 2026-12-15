@@ -1,0 +1,214 @@
+## Hardware-accelerated CRC32 (IEEE/gzip polynomial) with runtime detection.
+##
+## x86_64 (GCC/Clang): CRC folding with PCLMULQDQ + SSE4.1, ported from
+## libdeflate's `lib/x86/crc32_pclmul_template.h` (128-bit path):
+##
+##   Copyright 2016 Eric Biggers
+##   Permission is hereby granted, free of charge, to any person
+##   obtaining a copy of this software and associated documentation
+##   files (the "Software"), to deal in the Software without
+##   restriction, including without limitation the rights to use, copy,
+##   modify, merge, publish, distribute, sublicense, and/or sell copies
+##   of the Software, and to permit persons to whom the Software is
+##   furnished to do so, subject to the following conditions:
+##   The above copyright notice and this permission notice shall be
+##   included in all copies or substantial portions of the Software.
+##   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+##   EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+##   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+##   NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+##   HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+##   WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+##   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+##   DEALINGS IN THE SOFTWARE.
+##
+## The polynomial is the IEEE 802.3 one used by zip/gzip. Availability is
+## checked at runtime (CPUID via `__builtin_cpu_supports`); callers must
+## fall back to the portable slicing-by-8 path when this returns false.
+## Other targets (ARM, MSVC, non-x86) keep the portable fallback.
+
+const PclmulSupported = defined(amd64) and (defined(gcc) or defined(clang))
+
+when PclmulSupported:
+  {.emit: """
+#include <stdint.h>
+#include <stddef.h>
+#include <emmintrin.h>
+#include <smmintrin.h>
+#include <wmmintrin.h>
+
+#define CRC32_X159_MODG 0xae689191
+#define CRC32_X95_MODG  0xccaa009e
+#define CRC32_X287_MODG 0xf1da05aa
+#define CRC32_X223_MODG 0x81256527
+#define CRC32_X543_MODG 0x8f352d95
+#define CRC32_X479_MODG 0x1d9513d7
+#define CRC32_X1055_MODG 0x33fff533
+#define CRC32_X991_MODG  0x910eeec1
+#define CRC32_BARRETT_CONSTANT_1 0xb4e5b025f7011641ULL
+#define CRC32_BARRETT_CONSTANT_2 0x00000001db710641ULL
+
+static const uint8_t packit_crc_shift_tab[48] = {
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+};
+
+static __attribute__((target("pclmul,sse4.1"))) __m128i
+packit_crc_fold(__m128i src, __m128i dst, __m128i mults)
+{
+    dst = _mm_xor_si128(dst, _mm_clmulepi64_si128(src, mults, 0x00));
+    dst = _mm_xor_si128(dst, _mm_clmulepi64_si128(src, mults, 0x11));
+    return dst;
+}
+
+static __attribute__((target("pclmul,sse4.1"))) __m128i
+packit_crc_fold_lessthan16(__m128i x, const uint8_t *p, size_t len, __m128i mults)
+{
+    __m128i lshift = _mm_loadu_si128((const void *)&packit_crc_shift_tab[len]);
+    __m128i rshift = _mm_loadu_si128((const void *)&packit_crc_shift_tab[len + 16]);
+    __m128i x0 = _mm_shuffle_epi8(x, lshift);
+    __m128i x1 = _mm_blendv_epi8(_mm_shuffle_epi8(x, rshift),
+                                _mm_loadu_si128((const void *)(p + len - 16)),
+                                rshift);
+    return packit_crc_fold(x0, x1, mults);
+}
+
+/* Precondition: len >= 16 (the Nim caller guards it); p != NULL. */
+static __attribute__((target("pclmul,sse4.1"))) uint32_t
+packit_crc32_pclmul_impl(uint32_t crc, const uint8_t *p, size_t len)
+{
+    const __m128i mults_8v = _mm_set_epi64x(CRC32_X991_MODG, CRC32_X1055_MODG);
+    const __m128i mults_4v = _mm_set_epi64x(CRC32_X479_MODG, CRC32_X543_MODG);
+    const __m128i mults_2v = _mm_set_epi64x(CRC32_X223_MODG, CRC32_X287_MODG);
+    const __m128i mults_1v = _mm_set_epi64x(CRC32_X95_MODG, CRC32_X159_MODG);
+    const __m128i mults_128b = _mm_set_epi64x(CRC32_X95_MODG, CRC32_X159_MODG);
+    const __m128i barrett = _mm_set_epi64x(CRC32_BARRETT_CONSTANT_2,
+                                          CRC32_BARRETT_CONSTANT_1);
+    __m128i v0, v1, v2, v3, v4, v5, v6, v7;
+    __m128i x0 = _mm_cvtsi32_si128((int)crc);
+    __m128i x1;
+
+    if (len < 8*16) {
+        v0 = _mm_xor_si128(_mm_loadu_si128((const void *)p), x0);
+        if (len < 2*16) {
+            p += 16;
+            goto less_than_vl_remaining;
+        }
+        v1 = _mm_loadu_si128((const void *)(p + 16));
+        if (len < 4*16) {
+            p += 32;
+            goto less_than_2vl_remaining;
+        }
+        v2 = _mm_loadu_si128((const void *)(p + 32));
+        v3 = _mm_loadu_si128((const void *)(p + 48));
+        p += 64;
+    } else {
+        v0 = _mm_xor_si128(_mm_loadu_si128((const void *)p), x0);
+        v1 = _mm_loadu_si128((const void *)(p + 16));
+        v2 = _mm_loadu_si128((const void *)(p + 32));
+        v3 = _mm_loadu_si128((const void *)(p + 48));
+        v4 = _mm_loadu_si128((const void *)(p + 64));
+        v5 = _mm_loadu_si128((const void *)(p + 80));
+        v6 = _mm_loadu_si128((const void *)(p + 96));
+        v7 = _mm_loadu_si128((const void *)(p + 112));
+        p += 8*16;
+
+        while (len >= 16*16) {
+            v0 = packit_crc_fold(v0, _mm_loadu_si128((const void *)(p +  0)), mults_8v);
+            v1 = packit_crc_fold(v1, _mm_loadu_si128((const void *)(p + 16)), mults_8v);
+            v2 = packit_crc_fold(v2, _mm_loadu_si128((const void *)(p + 32)), mults_8v);
+            v3 = packit_crc_fold(v3, _mm_loadu_si128((const void *)(p + 48)), mults_8v);
+            v4 = packit_crc_fold(v4, _mm_loadu_si128((const void *)(p + 64)), mults_8v);
+            v5 = packit_crc_fold(v5, _mm_loadu_si128((const void *)(p + 80)), mults_8v);
+            v6 = packit_crc_fold(v6, _mm_loadu_si128((const void *)(p + 96)), mults_8v);
+            v7 = packit_crc_fold(v7, _mm_loadu_si128((const void *)(p + 112)), mults_8v);
+            p += 8*16;
+            len -= 8*16;
+        }
+
+        v0 = packit_crc_fold(v0, v4, mults_4v);
+        v1 = packit_crc_fold(v1, v5, mults_4v);
+        v2 = packit_crc_fold(v2, v6, mults_4v);
+        v3 = packit_crc_fold(v3, v7, mults_4v);
+        if (len & 64) {
+            v0 = packit_crc_fold(v0, _mm_loadu_si128((const void *)(p +  0)), mults_4v);
+            v1 = packit_crc_fold(v1, _mm_loadu_si128((const void *)(p + 16)), mults_4v);
+            v2 = packit_crc_fold(v2, _mm_loadu_si128((const void *)(p + 32)), mults_4v);
+            v3 = packit_crc_fold(v3, _mm_loadu_si128((const void *)(p + 48)), mults_4v);
+            p += 64;
+        }
+    }
+    v0 = packit_crc_fold(v0, v2, mults_2v);
+    v1 = packit_crc_fold(v1, v3, mults_2v);
+    if (len & 32) {
+        v0 = packit_crc_fold(v0, _mm_loadu_si128((const void *)(p +  0)), mults_2v);
+        v1 = packit_crc_fold(v1, _mm_loadu_si128((const void *)(p + 16)), mults_2v);
+        p += 32;
+    }
+less_than_2vl_remaining:
+    v0 = packit_crc_fold(v0, v1, mults_1v);
+    if (len & 16) {
+        v0 = packit_crc_fold(v0, _mm_loadu_si128((const void *)p), mults_1v);
+        p += 16;
+    }
+less_than_vl_remaining:
+    x0 = v0;
+    len &= 15;
+    if (len)
+        x0 = packit_crc_fold_lessthan16(x0, p, len, mults_128b);
+
+    /* Multiply by x^32 and reduce modulo G(x) (Barrett). */
+    x0 = _mm_xor_si128(_mm_clmulepi64_si128(x0, mults_128b, 0x10),
+                      _mm_bsrli_si128(x0, 8));
+    x1 = _mm_clmulepi64_si128(x0, barrett, 0x00);
+    x1 = _mm_clmulepi64_si128(x1, barrett, 0x10);
+    x0 = _mm_xor_si128(x0, x1);
+    return (uint32_t)_mm_extract_epi32(x0, 2);
+}
+
+/* Non-const parameter to match Nim's `ptr byte` importc declaration. */
+uint32_t packit_crc32_pclmul(uint32_t crc, uint8_t *p, size_t len)
+{
+    return packit_crc32_pclmul_impl(crc, (const uint8_t *)p, len);
+}
+
+int packit_crc32_have_pclmul(void)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("pclmul") && __builtin_cpu_supports("sse4.1");
+#else
+    return 0;
+#endif
+}
+""".}
+
+  proc packitCrc32HavePclmul(): cint {.importc: "packit_crc32_have_pclmul".}
+  proc packitCrc32Pclmul(crc: uint32; p: ptr byte; len: csize_t): uint32
+    {.importc: "packit_crc32_pclmul".}
+
+  let pclmulReady = packitCrc32HavePclmul() != 0
+
+proc crc32HardwareAvailable*(): bool {.gcsafe.} =
+  ## True when a hardware CRC32 path is usable on this host.
+  when PclmulSupported:
+    pclmulReady
+  else:
+    false
+
+proc crc32HardwareFeed*(c: uint32; data: openArray[byte]): uint32 {.gcsafe.} =
+  ## Continue a raw (unfinalized) CRC32 state with the hardware path.
+  ## Only valid when `crc32HardwareAvailable()` is true and
+  ## `data.len >= 16`; otherwise returns `c` unchanged.
+  when PclmulSupported:
+    if pclmulReady and data.len >= 16:
+      # Raw state in, raw state out (same convention as crc32Feed);
+      # the public crc32()/crc32Update() invert around it.
+      return packitCrc32Pclmul(c, unsafeAddr data[0], csize_t(data.len))
+    c
+  else:
+    c

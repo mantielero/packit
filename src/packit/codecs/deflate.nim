@@ -11,7 +11,8 @@ import ./codec_base
 import ./deflate_common
 import ./deflate_inflate
 import ./deflate_compress
-export deflate_common, deflate_inflate, deflate_compress
+import ./deflate_dyn
+export deflate_common, deflate_inflate, deflate_compress, deflate_dyn
 
 type
   DeflateCodec* = ref object of Codec
@@ -28,7 +29,10 @@ method decompressToSink*(c: DeflateCodec; input: openArray[byte]; sink: DataSink
 
 method compress*(c: DeflateCodec; input: openArray[byte]; opts: CodecOptions = defaultCodecOptions()): seq[byte] {.gcsafe.} =
   let lvl = clampDeflateLevel(opts.level)
-  deflateCompress(input, lvl)
+  if lvl == 0:
+    deflateStored(input)
+  else:
+    deflateDynCompress(input, lvl)
 
 method decompress*(c: DeflateCodec; input: openArray[byte]; opts: CodecOptions = defaultCodecOptions()): seq[byte] {.gcsafe.} =
   result = inflate(input, opts.maxDecompressedSize)

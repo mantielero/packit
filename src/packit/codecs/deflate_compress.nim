@@ -20,22 +20,30 @@ export deflate_common
 type
   BitWriter* = object
     data*: seq[byte]
-    bitBuf*: uint32
+    bitBuf*: uint64      # 64-bit accumulator (never holds >= 64 bits)
     bitCount*: int
 
 proc initBitWriter*(): BitWriter {.gcsafe.} =
-  BitWriter(data: @[], bitBuf: 0'u32, bitCount: 0)
+  BitWriter(data: @[], bitBuf: 0'u64, bitCount: 0)
 
 proc writeBits*(bw: var BitWriter; value: uint32; count: int) {.gcsafe.} =
   ## Write `count` low bits of `value` LSB-first.
+  ##
+  ## 64-bit accumulator: `count <= 32` and `bitCount < 8` after the
+  ## flush below, so `bitCount + count <= 39 < 64` always.
   if count <= 0:
     return
-  bw.bitBuf = bw.bitBuf or ((value and ((1'u32 shl count) - 1'u32)) shl bw.bitCount)
+  bw.bitBuf = bw.bitBuf or ((uint64(value) and ((1'u64 shl count) - 1'u64)) shl bw.bitCount)
   bw.bitCount += count
   while bw.bitCount >= 8:
-    bw.data.add(byte(bw.bitBuf and 0xff'u32))
-    bw.bitBuf = bw.bitBuf shr 8
-    bw.bitCount -= 8
+    # Flush as many whole bytes as fit in one word store.
+    let nBytes = bw.bitCount div 8
+    var word = bw.bitBuf
+    let oldLen = bw.data.len
+    bw.data.setLen(oldLen + nBytes)
+    copyMem(addr bw.data[oldLen], addr word, nBytes)
+    bw.bitBuf = bw.bitBuf shr (nBytes * 8)
+    bw.bitCount -= nBytes * 8
 
 proc reverseBits*(code: uint32; count: int): uint32 {.gcsafe.} =
   ## Reverse `count` bits of `code` (bit 0 <-> bit count-1).
@@ -53,8 +61,8 @@ proc writeBitsReversed*(bw: var BitWriter; code: uint32; count: int) {.gcsafe.} 
 
 proc alignToByte*(bw: var BitWriter) {.gcsafe.} =
   if bw.bitCount > 0:
-    bw.data.add(byte(bw.bitBuf and 0xff'u32))
-    bw.bitBuf = 0
+    bw.data.add(byte(bw.bitBuf and 0xff'u64))
+    bw.bitBuf = 0'u64
     bw.bitCount = 0
 
 proc finish*(bw: var BitWriter): seq[byte] {.gcsafe.} =
@@ -96,6 +104,10 @@ proc findLengthCode*(length: int): (int, int, int) {.gcsafe.} =
   ## Return (code, extraBits, extraValue) for a match length.
   if length < 3 or length > 258:
     raise packitCodec("Invalid match length: " & $length)
+  # Length 258 has a dedicated code (285, no extra bits); the scan
+  # must not let code 284 (227..258 with 5 extra bits) claim it.
+  if length == 258:
+    return (285, 0, 0)
   # Linear scan is fine (29 entries).
   for code in 257 .. 285:
     let e = LengthTable[code - 257]
@@ -146,13 +158,23 @@ const
   MaxWindow* = 32768
   MinMatch* = 3
   MaxMatch* = 258
-  HashSize* = 1 shl 15 # 32768
+  HashSize* = 1 shl 16 # 65536: fewer false chain collisions
+                      # (perf on periodic text at equal size)
 
 proc hash3*(data: openArray[byte]; pos: int): int {.inline, gcsafe.} =
   if pos + 2 >= data.len:
     return 0
   let v = (uint32(data[pos]) shl 16) xor (uint32(data[pos + 1]) shl 8) xor uint32(data[pos + 2])
   # Use high bits of the Knuth multiplicative hash for better 3-byte mixing.
+  int(((v * 2654435761'u32) shr 17) and uint32(HashSize - 1))
+
+proc hash4*(data: openArray[byte]; pos: int): int {.inline, gcsafe.} =
+  ## 4-byte hash: fewer false chain hits than `hash3` at the same
+  ## table size (used by the one-shot dynamic tokenizer).
+  if pos + 3 >= data.len:
+    return hash3(data, pos)
+  var v: uint32
+  copyMem(addr v, unsafeAddr data[pos], 4)
   int(((v * 2654435761'u32) shr 17) and uint32(HashSize - 1))
 
 proc maxChainForLevel(level: int): int {.gcsafe.} =
@@ -281,7 +303,11 @@ proc deflateFixed*(input: openArray[byte]; level: int): seq[byte] {.gcsafe.} =
   bw.finish()
 
 proc deflateCompress*(input: openArray[byte]; level: int = 6): seq[byte] {.gcsafe.} =
-  ## Compress bytes into a raw deflate stream.
+  ## Compress bytes into a raw deflate stream (fixed Huffman).
+  ##
+  ## Kept as the fixed-only baseline; `deflateDynCompress`
+  ## (`deflate_dyn`, Task B) is the size-aware path the codec
+  ## facade selects for levels 1..9.
   let lvl = if level < 0: 0 elif level > 9: 9 else: level
   if lvl == 0:
     return deflateStored(input)

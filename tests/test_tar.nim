@@ -186,6 +186,24 @@ suite "tar container":
     check t.readEntryData("aligned.bin") == data
     t.close()
 
+  test "sparse write falls back to regular for all-zero or dense data":
+    let tarPath = tempPath("sparse_dense.tar")
+    defer:
+      if fileExists(tarPath): removeFile(tarPath)
+    let zeros = newSeq[byte](4096)
+    var dense = newSeq[byte](600)
+    for i in 0 ..< dense.len:
+      dense[i] = byte(i mod 251)
+    var w = newTarFileWriter(tarPath)
+    w.addSparseEntry("zeros.bin", zeros)
+    w.addSparseEntry("dense.bin", dense)
+    w.close()
+
+    var t = openTarFile(tarPath)
+    check t.readEntryData("zeros.bin") == zeros
+    check t.readEntryData("dense.bin") == dense
+    t.close()
+
   test "reads Python tar.gz fixture":
     var t = openTarGzBytes(readFixture("python_ustar.tar.gz"))
     check t.entryCount() == 3
@@ -264,4 +282,19 @@ suite "tar container":
 
     var t = openTarFile(tarPath)
     check asString(t.readEntryData("renamed/inside.txt")) == "from disk"
+    t.close()
+
+  test "addEntryFromStream streams payload":
+    let tarPath = tempPath("stream.tar")
+    defer:
+      if fileExists(tarPath): removeFile(tarPath)
+    let payload = "streamed tar payload\n"
+    let ss = newStringStream(payload)
+
+    var w = newTarFileWriter(tarPath)
+    w.addEntryFromStream("dir/file.txt", ss, uint64(payload.len))
+    w.close()
+
+    var t = openTarFile(tarPath)
+    check asString(t.readEntryData("dir/file.txt")) == payload
     t.close()

@@ -1,31 +1,31 @@
 # PERFORMANCE.md
 
-Baseline de rendimiento para `packit`, actualizado al estado actual
-(libdeflate 1.26 vendorizado por defecto, lectura mmap sin copias,
-paralelismo por entrada).
+Performance baseline for `packit`, updated to the current state
+(libdeflate 1.26 vendored by default, zero-copy mmap reads,
+per-entry parallelism).
 
-> Todos los números de este documento se midieron en la misma sesión
-> y máquina con los comandos indicados. El artefacto oficial
-> versionado es `benchmarks/baseline_release_orc.csv` (defecto
-> vendorizado, mediana de 5).
+> Every number in this document was measured in the same session and
+> machine with the commands shown. The official versioned artifact is
+> `benchmarks/baseline_release_orc.csv` (vendored default, median
+> of 5).
 
-## Entorno
+## Environment
 
-- Fecha: 2026-12-13
-- OS/CPU: Linux x86_64, 16 cores (máquina local de desarrollo)
+- Date: 2026-12-13
+- OS/CPU: Linux x86_64, 16 cores (local development machine)
 - Nim: `2.2.14`
-- Flags: `-d:release --mm:orc` (+ `--threads:on` donde se indica)
-- Backends deflate: vendored libdeflate 1.26 (defecto) ·
-  `-d:packitPure` (puro Nim) · zippy 0.10.20 (`-d:packitPure -d:packitZippyDeflate`)
-- Referencia Rust: `zip = 2` (zip-rs) vía `benchmarks/zip2bench_*.rs`, `cargo --release`
+- Flags: `-d:release --mm:orc` (+ `--threads:on` where noted)
+- Deflate backends: vendored libdeflate 1.26 (default) ·
+  `-d:packitPure` (pure Nim) · zippy 0.10.20 (`-d:packitPure -d:packitZippyDeflate`)
+- Rust reference: `zip = 2` (zip-rs) via `benchmarks/zip2bench_*.rs`, `cargo --release`
 
-## Cómo reproducir
+## How to reproduce
 
 ```bash
-# Baseline oficial (defecto vendorizado) -> artefacto versionado
+# Official baseline (vendored default) -> versioned artifact
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_baseline.nim --runs:5 --csv:benchmarks/baseline_release_orc.csv
 
-# Mismo baseline en modo puro y con zippy (mismo corpus)
+# Same baseline in pure mode and with zippy (same corpus)
 nim c -r -d:release --mm:orc -d:packitPure --path:src benchmarks/bench_baseline.nim --runs:5
 ZIPPY=$(nimble path zippy | head -n1)
 nim c -r -d:release --mm:orc -d:packitPure -d:packitZippyDeflate --path:src --path:"$ZIPPY" benchmarks/bench_baseline.nim --runs:5
@@ -33,21 +33,21 @@ nim c -r -d:release --mm:orc -d:packitPure -d:packitZippyDeflate --path:src --pa
 # ZIP end-to-end packit vs zip2 (Rust)
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_zip_compare.nim
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_zip_selective.nim
-# zip2: copiar benchmarks/zip2bench_main.rs (o _selective.rs) a un proyecto cargo y `cargo run --release`
+# zip2: copy benchmarks/zip2bench_main.rs (or _selective.rs) into a cargo project and `cargo run --release`
 
-# Paralelismo (requiere threads)
+# Parallelism (requires threads)
 nim c -r -d:release --mm:orc --threads:on --path:src benchmarks/bench_parallel.nim
 
-# Regresión vs libdeflate directo (gated en CI, umbral 1.1x/1.2x)
+# Regression vs direct libdeflate (gated in CI, threshold 1.1x/1.2x)
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_regression.nim
 ```
 
-## Baseline oficial (mediana de 5) — defecto vendorizado
+## Official baseline (median of 5) — vendored default
 
-`write` / `read+extract` en ms; `open+list` omitido por ser
-sub-ms en todos los casos salvo ficheros pequeños.
+`write` / `read+extract` in ms; `open+list` omitted because it is
+sub-ms in every case except small files.
 
-| Caso | Codec | Write (ms) | Read (ms) | Archive (bytes) |
+| Case | Codec | Write (ms) | Read (ms) | Archive (bytes) |
 |---|---|---:|---:|---:|
 | text 1MiB ×1 | store | 0.43 | 0.48 | 1,048,690 |
 | text 1MiB ×1 | deflate-6 | 1.95 | 0.16 | 3,793 |
@@ -56,14 +56,14 @@ sub-ms en todos los casos salvo ficheros pequeños.
 | mixed 64KiB ×20 | deflate-6 | 9.05 | 1.66 | 681,542 |
 | small 1KiB ×200 | deflate-6 | 18.10 | 1.73 | 37,202 |
 
-Nota honesta: el caso `small` (200 entradas × 1 KiB, niveles deflate
-por entrada vía `addEntry` secuencial) paga coste fijo por entrada
-en la ruta de escritura; no es comparable directamente con los
-casos de 1 entrada grande. El bench paralelo cubre ese perfil.
+Honest note: the `small` case (200 entries × 1 KiB, per-entry deflate
+levels through sequential `addEntry`) pays a fixed per-entry cost on
+the write path; it is not directly comparable with the single
+large-entry cases. The parallel bench covers that profile.
 
-## Mismos casos, tres backends (mediana de 5, ms)
+## Same cases, three backends (median of 5, ms)
 
-| Caso deflate-6 | Vendored (defecto) | Puro Nim | zippy |
+| deflate-6 case | Vendored (default) | Pure Nim | zippy |
 |---|---:|---:|---:|
 | text 1MiB write | 1.95 | 4.47 | 1.88 |
 | text 1MiB read | 0.16 | 3.06 | 0.80 |
@@ -74,13 +74,13 @@ casos de 1 entrada grande. El bench paralelo cubre ese perfil.
 | mixed 64KiB×20 read | 1.66 | 36.54 | 2.68 |
 | mixed 64KiB×20 archive | 681,542 B | 717,342 B | 681,642 B |
 
-Lectura: el vendored iguala o supera a zippy en descompresión y
-tamaño, y queda muy por delante del puro. El puro sigue disponible
-con `-d:packitPure` para builds sin C.
+Reading: the vendored backend matches or beats zippy in decompression
+and size, and is well ahead of the pure one. The pure backend stays
+available with `-d:packitPure` for C-free builds.
 
-## ZIP end-to-end vs zip-rs/zip2 (misma máquina, hoy)
+## ZIP end-to-end vs zip-rs/zip2 (same machine, today)
 
-| Caso | impl | Write (ms) | Read (ms) | Archive (bytes) |
+| Case | impl | Write (ms) | Read (ms) | Archive (bytes) |
 |---|---|---:|---:|---:|
 | 1KiB ×100 deflate | packit | 9.78 | 1.06 | 17,702 |
 | 1KiB ×100 deflate | zip2 | 11.34 | 1.00 | 17,702 |
@@ -91,20 +91,20 @@ con `-d:packitPure` para builds sin C.
 | 1MiB ×5 store | packit | 2.58 | 2.06 | 5,243,382 |
 | 1MiB ×5 store | zip2 | 2.39 | 0.78 | 5,243,382 |
 
-Con el backend vendorizado, packit queda dentro de ~1.0–1.2× de
-zip2 en escritura deflate y por delante en lectura deflate de
-estos casos; en `store` la lectura sigue pagando el camino por
-rangos frente al acceso directo de zip2 (2.06 vs 0.78 ms). Una
-sola corrida por caso en `bench_zip_compare`/`zip2bench`: úsese
-como referencia de orden de magnitud, no como puerta de CI. La
-puerta versionada es `bench_regression` (packit vs libdeflate
-directo, ratios 0.98–1.08 medidos, umbral 1.1×).
+With the vendored backend, packit stays within ~1.0–1.2× of zip2 on
+deflate writes and ahead on deflate reads for these cases; for
+`store` reads it still pays the range-based path against zip2's
+direct access (2.06 vs 0.78 ms). One run per case in
+`bench_zip_compare`/`zip2bench`: use it as an order-of-magnitude
+reference, not as a CI gate. The versioned gate is
+`bench_regression` (packit vs direct libdeflate, measured ratios
+0.98–1.08, threshold 1.1×).
 
-## ZIP selectivo (lectura lazy por rango + mmap)
+## Selective ZIP (lazy range reads + mmap)
 
-1000 entradas × 64 KiB deflate:
+1000 entries × 64 KiB deflate:
 
-| Operación | packit (hoy) | zip2 (hoy) |
+| Operation | packit (today) | zip2 (today) |
 |---|---:|---:|
 | archive | 684,802 B | 684,802 B |
 | build | 236.78 ms | 246.84 ms |
@@ -112,62 +112,197 @@ directo, ratios 0.98–1.08 medidos, umbral 1.1×).
 | extract one | 0.02 ms | 0.03 ms |
 | extract all | 13.78 ms | 24.20 ms |
 
-Los tamaños coinciden byte a byte: ambos usan el mismo nivel de
-compresión efectivo sobre el mismo payload. La lectura no copia
-payloads completos al abrir (EOCD+CD) ni al extraer (vistas mmap).
+Sizes match byte for byte: both use the same effective compression
+level over the same payload. Reads do not copy whole payloads when
+opening (EOCD+CD) or extracting (mmap views).
 
-## Paralelismo por entrada (`workers`, Fase 4)
+## Per-entry parallelism (`workers`, Phase 4)
 
-`benchmarks/bench_parallel.nim` (versión registrada; `--threads:on`,
-mediana de 5, 16 cores). Sintaxis: `write secuencial → ×8`,
-`read secuencial → ×8`.
+`benchmarks/bench_parallel.nim` (registered version; `--threads:on`,
+median of 5, 16 cores). Notation: `sequential write → ×8`,
+`sequential read → ×8`.
 
-| Caso | Backend | Write | Read |
+| Case | Backend | Write | Read |
 |---|---|---:|---:|
 | mixed 64KiB×40 | vendored | 18.44 → 2.43 ms (7.6×) | 3.41 → 0.81 ms (4.2×) |
 | random 256KiB×16 | vendored | 39.39 → 5.46 ms (7.2×) | 1.21 → 0.89 ms (1.4×) |
 | text 1MiB×8 | vendored | 15.98 → 4.00 ms (4.0×) | 1.37 → 1.63 ms (0.8×) |
-| mixed 64KiB×40 | puro | 44.26 → 3.85 ms (11×) | 72.35 → 0.70 ms (103×) |
-| random 256KiB×16 | puro | 127.47 → 7.88 ms (16×) | 219.79 → 1.13 ms (194×) |
-| text 1MiB×8 | puro | 34.73 → 8.92 ms (3.9×) | 23.23 → 1.52 ms (15×) |
+| mixed 64KiB×40 | pure | 44.26 → 3.85 ms (11×) | 72.35 → 0.70 ms (103×) |
+| random 256KiB×16 | pure | 127.47 → 7.88 ms (16×) | 219.79 → 1.13 ms (194×) |
+| text 1MiB×8 | pure | 34.73 → 8.92 ms (3.9×) | 23.23 → 1.52 ms (15×) |
 
-Conclusión estable: con 8 workers la escritura
-multi-entrada escala ~4–8× y la lectura deja de ser el cuello en
-casos con muchas entradas; en pocas entradas grandes el coste fijo
-del pool domina y conviene secuencial (`workers=0`, defecto).
+Stable conclusion: with 8 workers, multi-entry writes scale ~4–8× and
+reads stop being the bottleneck on many-entry cases; with few large
+entries the pool's fixed cost dominates and sequential
+(`workers=0`, default) is preferable.
 
-Linealidad verificada en el mismo bench (4 workers):
-1.000 entradas → 3.43 ms (fichero) / 4.29 ms (memoria);
-4.000 entradas → 15.41 ms / 17.14 ms. RSS estable al repetir
-llamadas (meseta de allocator tras warmup, sin fuga lineal).
+## Task A — Own fast decompressor (`inflate_fast`)
 
-## Regresión vs libdeflate directo
+New core `src/packit/codecs/inflate_fast.nim` (9/8-bit tables
++ secondary level, 64-bit buffer, safe tail with exact real-bit
+accounting). It is the default path in `inflateConsumed` /
+`inflateToSinkConsumed` (whole-buffer and sink); the bit-by-bit
+reference remains as `inflateConsumedRef`/`inflateToSinkConsumedRef`
+(test oracle and big-endian fallback). The incremental decoder
+(`deflate_stream.nim`, per-block retry) still uses the reference,
+pending migration to the same core.
 
-`benchmarks/bench_regression.nim` (mismo proceso, mismo corpus):
-ratios packit/directo **0.98–1.08** en compresión/descompresión y
-**1.08** en CRC32 16 MiB, con tamaños idénticos. Umbrales de CI:
-1.1× tiempo, 1.2× CRC. CRC32 por defecto (libdeflate): ~23 GB/s
-medidos en 64 MiB; slicing-by-8 puro: ~1.7 GB/s.
+```bash
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_inflate_fast.nim
+```
 
-## Streaming (memoria acotada)
+Median of 5, `-d:release --mm:orc`, same machine (2026-12-14).
+`fast_vs_libdeflate` < 1.0 means faster than direct libdeflate.
 
-- Escritura: `DeflateCompressor` incremental (ventana circular
-  32 KiB) para el backend puro en `startEntry/writeEntry/finishEntry`;
-  con libdeflate vendorizado la entrada streaming se bufferiza por
-  entrada en `finishEntry` (libdeflate no tiene API incremental).
-- Lectura: `readEntryTo`/`extractAll` emiten por bloques;
-  `gzipCompressToStream`/`zlibCompressToStream` comprimen por
-  bloques. La descompresión gzip/zlib desde `Stream` lee por
-  bloques pero el decoder consume el miembro completo (sin cursor
-  bit a bit todavía; ver STATUS.md).
+| Case | fast (ms) | reference (ms) | libdeflate (ms) | fast/libdeflate | fast/ref |
+|---|---:|---:|---:|---:|---:|
+| text 1MiB | 0.71 | 2.24 | 0.76 | 0.94 | 0.31 |
+| repetitive 1MiB | 0.26 | 2.24 | 0.48 | 0.54 | 0.11 |
+| binary 1MiB (stored) | 0.07 | 0.46 | 0.80 | 0.09 | 0.15 |
+| text 8MiB | 3.49 | 19.69 | 6.25 | 0.56 | 0.18 |
 
-## Notas de método
+Before/after of the fast core (same machine): the previous pure
+decompressor took ~2.2 ms (1MiB text) / ~19.7 ms (8MiB); now
+0.71 / 3.49 ms (~3.1× / ~5.6×). Task A threshold: ≤1.2× libdeflate —
+met on this x86_64 machine in all four cases; ARM repetition still
+pending before closing it. Validation:
+`tests/test_inflate_fast.nim` (differential vs reference and vs
+libdeflate/nim outputs at levels 0/1/6/9, limits, truncation,
+300 hostile cases + 300 mutations) in release and with checks,
+ARC and ORC.
 
-- Mediana de N corridas (5 salvo que se indique); una sola máquina:
-  no comparar cifras absolutas entre máquinas distintas.
-- Los benches `bench_compare`/`bench_zip*` históricos de una sola
-  corrida se retiraron de este documento: ya no describen el
-  backend por defecto. Sus scripts siguen en `benchmarks/` para
-  reproducir el histórico si hace falta.
-- `RESULTS.md` es el registro de sesiones anteriores; este fichero
-  es la fuente actual.
+Linearity verified in the same bench (4 workers):
+1.000 entries → 3.43 ms (file) / 4.29 ms (memory);
+4.000 entries → 15.41 ms / 17.14 ms. RSS stable across repeated
+calls (allocator plateau after warmup, no linear leak).
+
+## Task B — Own compressor output size (`deflate_dyn`)
+
+One-shot path `src/packit/codecs/deflate_dyn.nim`: greedy
+tokenization (hash chains), optimal Huffman lengths limited to
+15 bits (package-merge), exact bit cost per block (stored/fixed/
+dynamic, dynamic header included) and emission of the cheapest.
+256 KiB blocks; stored winners are re-chunked to ≤65535.
+Fixed `deflateCompress` stays as the baseline; the pure codec
+(`-d:packitPure`) uses the new path at levels 1..9. The incremental
+`DeflateCompressor` still emits fixed blocks (ported in Task C).
+
+```bash
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_codec_baseline.nim
+# size corpus (scratch): pure vs direct libdeflate, levels 1/6/9
+nim c -r -d:release --mm:orc --path:src tests/test_deflate_dyn.nim
+```
+
+Output size (bytes) and ratio vs libdeflate, `-d:release`,
+same machine (2026-12-14). Before (fixed only): text 1MiB 11753 B
+(3.20×), repetitive 11190 B (3.59×), large 93546 B (3.24×).
+
+| Case | Level 1 | Level 6 | Level 9 |
+|---|---:|---:|---:|
+| text 1MiB | 3686 (0.960×) | 3686 (1.002×) | 3686 (1.002×) |
+| binary 1MiB | 1048676 (1.000×) | 1048676 (1.000×) | 1048676 (1.000×) |
+| compressed 1MiB | 1048676 (1.000×) | 1048676 (1.000×) | 1048676 (1.000×) |
+| repetitive 1MiB | 3119 (0.030×)* | 3119 (1.001×) | 3119 (1.001×) |
+| mixed 1MiB | 543267 (0.988×) | 543263 (1.000×) | 543263 (1.000×) |
+| small 1KiB | 41 (0.976×) | 41 (0.976×) | 41 (0.976×) |
+| large 8MiB | 29033 (0.960×) | 29033 (1.005×) | 29033 (1.005×) |
+
+\* libdeflate level 1 uses its fast strategy (105210 B on the
+repetitive case); our level 1 searches more and finds the pattern.
+Task B threshold: ≤1.02× at levels 1/6/9 — met on this x86_64
+corpus (max 1.005× at levels 6/9). Verified by decoding with the
+reference, the fast core and libdeflate
+(`tests/test_deflate_dyn.nim`, ARC+ORC, release+checks).
+ARM repetition pending. Bug fixed along the way:
+`findLengthCode(258)` returned code 284 (+5 extra bits) instead of
+the dedicated 285 — it cost 5 bits per max-length match.
+
+### Compression speed (Task C, in progress — threshold NOT met)
+
+Median of 5, `-d:release --mm:orc`, same machine. Plan threshold:
+≤1.3× libdeflate at levels 1/6/9 **while meeting the size
+criterion**. Measured and kept optimizations: word-wise match
+extension, precomputed reversed codes, token capacity reserve,
+chain early-exit, distributed stored-first probe,
+4-byte hash and 64K hash table, 64-bit `BitWriter` with word
+flushing. Tried and reverted by measurement: 16 KiB window,
+period strided insertion, hash dedup, shorter `maxChain`, 4-way
+bucket, insertion from `i=1`, narrow 1-step lazy, 16 KiB decision
+sub-blocks. **Threshold not met on mixed** (levels 1 and 6) — it is
+not lowered; the figures are reported.
+
+| Case | Level | pure (ms) | libdeflate (ms) | ratio |
+|---|---:|---:|---:|---:|
+| text 1MiB | 1 | 1.12 | 0.90 | 1.26× |
+| text 1MiB | 6 | 2.22 | 1.87 | 1.19× |
+| text 1MiB | 9 | 2.21 | 1.84 | 1.20× |
+| binary 1MiB | 1/6/9 | ~3.8 | 6.3/9.3/9.5 | 0.4×–0.6× |
+| repetitive 1MiB | 6 | 1.65 | 2.27 | 0.73× |
+| mixed 1MiB | 1 | 24.81 | 3.67 | 6.76× |
+| mixed 1MiB | 6 | 28.62 | 5.53 | 5.17× |
+| mixed 1MiB | 9 | 28.00 | 17.13 | 1.64× |
+| large 8MiB | 6 | 17.25 | 14.95 | 1.15× |
+
+Before this pass: text level 6 1.68×, large 1.63×, binary
+8×–11×. Now text/repetitive/large/binary meet or beat the
+≤1.3× threshold; **mixed is still out** (6.8×/5.2× at levels 1/6).
+Remaining bottleneck in mixed: random stretches are fully
+tokenized; the level-1 hash is not sub-block aware.
+
+
+## Task D — Own hardware CRC32 (`crc32_fast`)
+
+`src/packit/codecs/crc32_fast.nim`: CRC folding with PCLMULQDQ + SSE4.1,
+port of libdeflate's 128-bit path (MIT, attribution in the module),
+runtime detection (`__builtin_cpu_supports`) and slicing-by-8 as
+fallback. `crc32`/`crc32Update` use it for ≥16 bytes; they no longer
+depend on libdeflate for CRC (it also works with `-d:packitPure`).
+
+16 MiB, `-d:release --mm:orc`, median of 7, same machine:
+
+| Implementation | ms | ratio vs libdeflate |
+|---|---:|---:|
+| slicing-by-8 (before, `-d:packitPure`) | 10.47 | 12.2× |
+| folding PCLMULQDQ/SSE (now) | 1.17 | 1.49× |
+| libdeflate (reference) | 0.79 | 1.0× |
+
+Plan threshold: ≤1.2×. **Not met with SSE (1.49×)**; not lowered.
+libdeflate selects VPCLMULQDQ/AVX2 (or AVX-512) on this CPU, which
+processes 32/64 B per instruction vs 16 B. An attempt to align loads
+on large buffers was reverted: it broke correctness and did not
+improve the measured time. Next step for the threshold: port the
+AVX2 (VPCLMULQDQ) variant with the same detection scheme.
+Validation: `tests/test_crc32_fast.nim` (differential vs slicing on
+lengths 0..70001, chained states) in release/checks,
+ARC/ORC and `-d:packitPure`.
+
+## Regression vs direct libdeflate
+
+`benchmarks/bench_regression.nim` (same process, same corpus):
+packit/direct ratios **0.98–1.08** for compression/decompression and
+**1.08** for CRC32 on 16 MiB, with identical sizes. CI thresholds:
+1.1× time, 1.2× CRC. Default CRC32 (libdeflate): ~23 GB/s measured
+on 64 MiB; pure slicing-by-8: ~1.7 GB/s.
+
+## Streaming (bounded memory)
+
+- Write: incremental `DeflateCompressor` (32 KiB circular window) for
+  the pure backend in `startEntry/writeEntry/finishEntry`; with the
+  vendored libdeflate, streamed input is buffered per entry in
+  `finishEntry` (libdeflate has no incremental API).
+- Read: `readEntryTo`/`extractAll` emit in chunks;
+  `gzipCompressToStream`/`zlibCompressToStream` compress in chunks.
+  Gzip/zlib decompression from a `Stream` reads in chunks but the
+  decoder consumes the whole member (no bit cursor yet; see
+  STATUS.md).
+
+## Method notes
+
+- Median of N runs (5 unless stated); single machine: do not compare
+  absolute numbers across different machines.
+- The historical one-run `bench_compare`/`bench_zip*` benches were
+  removed from this document: they no longer describe the default
+  backend. Their scripts remain in `benchmarks/` to reproduce the
+  history if needed.
+- `RESULTS.md` is the log of previous sessions; this file is the
+  current source.

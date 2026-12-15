@@ -790,6 +790,40 @@ proc addFile*(w: TarWriter; srcPath: string; archiveName: string = "") =
   else:
     w.addEntry(name, data.toOpenArrayByte(0, data.len - 1), mtime)
 
+proc addEntryFromStream*(w: TarWriter; name: string; src: Stream; size: uint64;
+                         modified: OptionTime = noneTime(); mode: uint32 = 0o644'u32) =
+  ## Add a regular file entry by copying exactly `size` bytes from `src`.
+  ##
+  ## The payload is streamed in chunks (no whole-buffer copy). The caller must
+  ## provide the exact size up front because tar headers store it.
+  ensureOpen(w)
+  if src.isNil:
+    raise packitIO("Source stream is nil")
+  let normalized = normalizeEntryName(name)
+  if isDirName(normalized):
+    raise packitFormat("Tar file entry cannot end with '/': " & name)
+
+  var headerName = normalized
+  var paxRecs: seq[(string, string)] = @[]
+  if not fitsUstar(normalized):
+    paxRecs.add(("path", normalized))
+    headerName = normalized[0 ..< TarNameLen]
+  if paxRecs.len > 0:
+    w.writePaxHeader(paxRecs)
+  let header = buildHeader(headerName, ekFile, size, modified, mode, '0')
+  w.stream.writeData(unsafeAddr header[0], TarBlockSize)
+
+  var remaining = size
+  var buf {.noinit.}: array[64 * 1024, byte]
+  while remaining > 0'u64:
+    let want = int(min(remaining, uint64(buf.len)))
+    let got = src.readData(addr buf[0], want)
+    if got <= 0:
+      raise packitIO("Unexpected end of source stream while adding tar entry: " & normalized)
+    w.stream.writeData(addr buf[0], got)
+    remaining -= uint64(got)
+  padToBlock(w.stream, size)
+
 proc newTarGzFileWriter*(path: string; level: int = 6): TarWriter =
   ## Create a writer that stores a gzip-compressed tar archive at `path`.
   ##

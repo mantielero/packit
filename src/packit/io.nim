@@ -6,6 +6,7 @@
 import std/streams
 import std/os
 import ./errors
+import ./codecs/crc32_fast
 
 type
   ByteReader* = object
@@ -172,7 +173,8 @@ when not defined(packitPure):
     else:
       {.passL: "-ldeflate".}
   else:
-    {.passC: "-Ithird_party/libdeflate".}
+    const libdeflateRoot = currentSourcePath().parentDir() & "/third_party/libdeflate"
+    {.passC: "-I" & libdeflateRoot.}
     {.compile: "third_party/libdeflate/lib/crc32.c".}
     when defined(amd64) or defined(i386):
       {.compile: "third_party/libdeflate/lib/x86/cpu_features.c".}
@@ -208,15 +210,19 @@ proc crc32*(data: openArray[byte]; start: uint32 = 0'u32): uint32 =
   ## Compute CRC-32 over `data`, optionally continuing from `start`.
   ## The returned value is the standard zip CRC32 (finalized).
   ##
-  ## Uses libdeflate_crc32 when the libdeflate backend is active
-  ## (default build); `-d:packitPure` keeps slicing-by-8.
-  when not defined(packitPure):
-    let ptrArg = if data.len == 0: nil else: unsafeAddr data[0]
-    result = uint32(cLibdeflateCrc32(cuint(start), ptrArg, csize_t(data.len)))
+  ## Prefers the hardware folding path (PCLMULQDQ/SSE4.1, detected
+  ## at runtime) for >=16 bytes; otherwise falls back to
+  ## libdeflate_crc32 when that backend is active, or slicing-by-8.
+  var c = not start
+  if crc32HardwareAvailable() and data.len >= 16:
+    c = crc32HardwareFeed(c, data)
   else:
-    var c = not start
-    c = crc32Feed(c, data)
-    result = not c
+    when not defined(packitPure):
+      let ptrArg = if data.len == 0: nil else: unsafeAddr data[0]
+      return uint32(cLibdeflateCrc32(cuint(start), ptrArg, csize_t(data.len)))
+    else:
+      c = crc32Feed(c, data)
+  result = not c
 
 const Adler32Mod = 65521'u32
 
@@ -239,9 +245,11 @@ proc adler32*(data: openArray[byte]; start: uint32 = 1'u32): uint32 =
 proc crc32Update*(state: uint32; data: openArray[byte]): uint32 =
   ## Update a running CRC32 state (already finalized form) with more data.
   ## This allows chunked computation: `crc32Update(crc32(chunk1), chunk2)`.
+  if data.len == 0:
+    return state
+  if crc32HardwareAvailable() and data.len >= 16:
+    return not crc32HardwareFeed(not state, data)
   when not defined(packitPure):
-    if data.len == 0:
-      return state
     result = uint32(cLibdeflateCrc32(cuint(state), unsafeAddr data[0],
                                      csize_t(data.len)))
   else:

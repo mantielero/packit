@@ -7,6 +7,7 @@ import ../types
 import ../errors
 import ./codec_base
 import ./deflate_common
+import ./inflate_fast
 export deflate_common
 
 # Inflate (decompression)
@@ -114,8 +115,8 @@ proc inflateBlock(br: var BitReader; outBuf: var seq[byte]; maxOut: uint64; litT
       let dist = distFromCode(br, distCode)
       copyMatch(outBuf, dist, length, maxOut)
 
-proc inflateConsumed*(input: openArray[byte]; maxOut: uint64 = 0'u64): tuple[output: seq[byte], consumed: int] {.gcsafe.} =
-  ## Decompress a raw DEFLATE stream and report how many input bytes were consumed.
+proc inflateConsumedRef*(input: openArray[byte]; maxOut: uint64 = 0'u64): tuple[output: seq[byte], consumed: int] {.gcsafe.} =
+  ## Reference (bit-by-bit) decoder; kept as fallback/test oracle.
   ##
   ## `consumed` is the number of bytes the deflate stream occupies (rounded up
   ## to a whole byte when the stream ends mid-byte). This supports concatenated
@@ -148,6 +149,23 @@ proc inflateConsumed*(input: openArray[byte]; maxOut: uint64 = 0'u64): tuple[out
   # Bytes consumed = bytes advanced minus whole bytes still buffered as unread bits.
   let consumed = br.pos - (br.bitCount div 8)
   (outBuf, consumed)
+
+proc inflateConsumed*(input: openArray[byte]; maxOut: uint64 = 0'u64): tuple[output: seq[byte], consumed: int] {.gcsafe.} =
+  ## Decompress a raw DEFLATE stream and report consumed bytes.
+  ##
+  ## Fast table-driven core (`inflate_fast`, Task A); falls back to
+  ## the reference decoder only when the fast path is unavailable
+  ## on this host (e.g. big-endian). Corrupt input raises the same
+  ## PackitCodecError/PackitLimitError from either path.
+  if input.len == 0:
+    return (@[], 0)
+  when cpuEndian == bigEndian:
+    inflateConsumedRef(input, maxOut)
+  else:
+    try:
+      inflateFastConsumed(input, maxOut)
+    except PackitUnsupportedError:
+      inflateConsumedRef(input, maxOut)
 
 proc inflate*(input: openArray[byte]; maxOut: uint64 = 0'u64): seq[byte] {.gcsafe.} =
   ## Decompress a raw DEFLATE stream.
@@ -249,9 +267,9 @@ proc inflateBlockToSink*(br: var BitReader; st: var InflateState;
       let dist = distFromCode(br, distCode)
       st.copyMatchToSink(dist, length)
 
-proc inflateToSinkConsumed*(input: openArray[byte]; sink: DataSink;
+proc inflateToSinkConsumedRef*(input: openArray[byte]; sink: DataSink;
                             maxOut: uint64 = 0'u64): tuple[written: uint64, consumed: int] =
-  ## Decompress a raw DEFLATE stream to `sink` and report bytes consumed.
+  ## Reference sink decoder (bit-by-bit); fallback/test oracle.
   ##
   ## Only a 32 KiB back-reference window and a small flush buffer are kept.
   if input.len == 0:
@@ -281,6 +299,21 @@ proc inflateToSinkConsumed*(input: openArray[byte]; sink: DataSink;
   st.flushPending()
   let consumed = br.pos - (br.bitCount div 8)
   (st.total, consumed)
+
+proc inflateToSinkConsumed*(input: openArray[byte]; sink: DataSink;
+                            maxOut: uint64 = 0'u64): tuple[written: uint64, consumed: int] =
+  ## Decompress to `sink` via the fast core (Task A); see
+  ## `inflateConsumed` for fallback rules. Only a 32 KiB history
+  ## window and a small pending buffer are retained.
+  if input.len == 0:
+    return (0'u64, 0)
+  when cpuEndian == bigEndian:
+    inflateToSinkConsumedRef(input, sink, maxOut)
+  else:
+    try:
+      inflateFastToSinkConsumed(input, sink, maxOut)
+    except PackitUnsupportedError:
+      inflateToSinkConsumedRef(input, sink, maxOut)
 
 proc inflateToSink*(input: openArray[byte]; sink: DataSink;
                     maxOut: uint64 = 0'u64): uint64 =

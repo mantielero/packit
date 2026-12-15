@@ -29,9 +29,16 @@ task test, "Run test suite (ORC)":
       "tests/test_zstd.nim",
       "tests/test_encryption.nim",
       "tests/test_libdeflate.nim",
+      "tests/test_inflate_fast.nim",
+      "tests/test_deflate_dyn.nim",
+      "tests/test_crc32_fast.nim",
       "tests/test_parallel.nim"
     ]:
       exec "nim c -r --mm:orc --path:src " & t
+
+task benchCodec, "Run reproducible codec baseline benchmark (release, median CSV)":
+  withDir thisDir():
+    exec "nim c -r -d:release --mm:orc --path:src benchmarks/bench_codec_baseline.nim"
 
 task bench, "Run reproducible ZIP baseline benchmark (release, median CSV)":
   withDir thisDir():
