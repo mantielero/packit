@@ -15,7 +15,6 @@
 ##
 ## The streaming `DeflateCompressor` in `deflate_compress` still
 ## emits fixed blocks; it is ported in Task C.
-import std/tables
 import ../errors
 import ./deflate_common
 import ./deflate_compress
@@ -742,7 +741,9 @@ proc sampleIncompressible(input: openArray[byte]; startPos, sampleLen: int): boo
     return false
   var seenByte: array[256, bool]
   var nDistinct = 0
-  var seenTri = initTable[int, bool]()
+  # Fixed open-addressing set for 24-bit trigram keys (no hash-table alloc).
+  # 4096 slots for <= ~1022 trigrams keeps load < 0.25.
+  var seenTri: array[4096, uint32] # stores key+1, 0 = empty
   var repeats = 0
   let endPos = startPos + sampleLen
   for i in startPos ..< endPos:
@@ -751,11 +752,18 @@ proc sampleIncompressible(input: openArray[byte]; startPos, sampleLen: int): boo
       seenByte[b] = true
       inc nDistinct
     if i + 2 < endPos:
-      let key = (int(b) shl 16) or (int(input[i + 1]) shl 8) or int(input[i + 2])
-      if key in seenTri:
-        inc repeats
-      else:
-        seenTri[key] = true
+      let key = (uint32(b) shl 16) or (uint32(input[i + 1]) shl 8) or uint32(input[i + 2])
+      let stored = key + 1'u32
+      var slot = int((key * 2654435761'u32) and 4095'u32)
+      while true:
+        let v = seenTri[slot]
+        if v == stored:
+          inc repeats
+          break
+        if v == 0'u32:
+          seenTri[slot] = stored
+          break
+        slot = (slot + 1) and 4095
   nDistinct > 200 and repeats * 50 < sampleLen
 
 proc looksIncompressible(input: openArray[byte]; startPos, blockLen: int): bool {.gcsafe.} =
