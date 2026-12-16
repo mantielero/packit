@@ -638,13 +638,13 @@ proc emitStoredBlock(bw: var BitWriter; data: openArray[byte]; isFinal: bool) {.
     bw.writeBits(if isFinal and lastChunk: 1'u32 else: 0'u32, 1)
     bw.writeBits(0'u32, 2)
     bw.alignToByte()
-    bw.data.add(byte(chunk and 0xff))
-    bw.data.add(byte((chunk shr 8) and 0xff))
+    bw.putByte(byte(chunk and 0xff))
+    bw.putByte(byte((chunk shr 8) and 0xff))
     let nlen = chunk xor 0xffff
-    bw.data.add(byte(nlen and 0xff))
-    bw.data.add(byte((nlen shr 8) and 0xff))
-    for i in 0 ..< chunk:
-      bw.data.add(data[pos + i])
+    bw.putByte(byte(nlen and 0xff))
+    bw.putByte(byte((nlen shr 8) and 0xff))
+    if chunk > 0:
+      bw.putBytes(data.toOpenArray(pos, pos + chunk - 1))
     pos += chunk
     if lastChunk:
       break

@@ -20,11 +20,35 @@ export deflate_common
 type
   BitWriter* = object
     data*: seq[byte]
+    outLen*: int         # valid bytes in `data` (capacity may be larger)
     bitBuf*: uint64      # 64-bit accumulator (never holds >= 64 bits)
     bitCount*: int
 
 proc initBitWriter*(): BitWriter {.gcsafe.} =
-  BitWriter(data: @[], bitBuf: 0'u64, bitCount: 0)
+  BitWriter(data: @[], outLen: 0, bitBuf: 0'u64, bitCount: 0)
+
+proc ensureOutCap(bw: var BitWriter; need: int) {.inline.} =
+  let req = bw.outLen + need
+  if req <= bw.data.len:
+    return
+  var cap = bw.data.len
+  if cap < 256:
+    cap = 256
+  while cap < req:
+    cap = cap * 2
+  bw.data.setLen(cap)
+
+proc putByte*(bw: var BitWriter; b: byte) {.inline.} =
+  bw.ensureOutCap(1)
+  bw.data[bw.outLen] = b
+  inc bw.outLen
+
+proc putBytes*(bw: var BitWriter; src: openArray[byte]) {.inline.} =
+  if src.len <= 0:
+    return
+  bw.ensureOutCap(src.len)
+  copyMem(addr bw.data[bw.outLen], unsafeAddr src[0], src.len)
+  inc bw.outLen, src.len
 
 proc writeBits*(bw: var BitWriter; value: uint32; count: int) {.gcsafe.} =
   ## Write `count` low bits of `value` LSB-first.
@@ -40,9 +64,9 @@ proc writeBits*(bw: var BitWriter; value: uint32; count: int) {.gcsafe.} =
     # a 32-bit write always fits (bitCount <= 31 + 32 < 64).
     let nBytes = bw.bitCount div 8
     var word = bw.bitBuf
-    let oldLen = bw.data.len
-    bw.data.setLen(oldLen + nBytes)
-    copyMem(addr bw.data[oldLen], addr word, nBytes)
+    bw.ensureOutCap(nBytes)
+    copyMem(addr bw.data[bw.outLen], addr word, nBytes)
+    inc bw.outLen, nBytes
     bw.bitBuf = bw.bitBuf shr (nBytes * 8)
     bw.bitCount -= nBytes * 8
 
@@ -62,18 +86,19 @@ proc writeBitsReversed*(bw: var BitWriter; code: uint32; count: int) {.gcsafe.} 
 
 proc alignToByte*(bw: var BitWriter) {.gcsafe.} =
   while bw.bitCount > 0:
-    bw.data.add(byte(bw.bitBuf and 0xff'u64))
+    bw.putByte(byte(bw.bitBuf and 0xff'u64))
     bw.bitBuf = bw.bitBuf shr 8
     bw.bitCount = max(0, bw.bitCount - 8)
   bw.bitBuf = 0'u64
 
 proc finish*(bw: var BitWriter): seq[byte] {.gcsafe.} =
   bw.alignToByte()
+  bw.data.setLen(bw.outLen)
   bw.data
 
 proc resetBitWriter*(bw: var BitWriter) {.gcsafe.} =
   ## Drop already-emitted bytes, keeping any partial byte in the bit buffer.
-  bw.data.setLen(0)
+  bw.outLen = 0
 
 # -----------------------------
 # Fixed Huffman encoding tables
@@ -210,8 +235,8 @@ proc deflateStored*(input: openArray[byte]): seq[byte] {.gcsafe.} =
     bw.writeBits(1'u32, 1) # BFINAL
     bw.writeBits(0'u32, 2) # BTYPE=00
     bw.alignToByte()
-    bw.data.add(0'u8); bw.data.add(0'u8) # LEN
-    bw.data.add(0xff'u8); bw.data.add(0xff'u8) # NLEN
+    bw.putByte(0'u8); bw.putByte(0'u8) # LEN
+    bw.putByte(0xff'u8); bw.putByte(0xff'u8) # NLEN
     return bw.finish()
   while pos < input.len:
     let remaining = input.len - pos
@@ -220,13 +245,13 @@ proc deflateStored*(input: openArray[byte]): seq[byte] {.gcsafe.} =
     bw.writeBits(if isFinal: 1'u32 else: 0'u32, 1)
     bw.writeBits(0'u32, 2) # BTYPE=00
     bw.alignToByte()
-    bw.data.add(byte(chunk and 0xff))
-    bw.data.add(byte((chunk shr 8) and 0xff))
+    bw.putByte(byte(chunk and 0xff))
+    bw.putByte(byte((chunk shr 8) and 0xff))
     let nlen = chunk xor 0xffff
-    bw.data.add(byte(nlen and 0xff))
-    bw.data.add(byte((nlen shr 8) and 0xff))
-    for i in 0 ..< chunk:
-      bw.data.add(input[pos + i])
+    bw.putByte(byte(nlen and 0xff))
+    bw.putByte(byte((nlen shr 8) and 0xff))
+    if chunk > 0:
+      bw.putBytes(input.toOpenArray(pos, pos + chunk - 1))
     pos += chunk
   bw.finish()
 
@@ -452,8 +477,8 @@ proc compress*(c: var DeflateCompressor; data: openArray[byte]): seq[byte] {.gcs
     raise packitCodec("Level 0 (stored) compression is not incremental; use deflateCompress")
   c.compressBlock(data, isFinal = false)
   # Emit all complete bytes; keep the partial byte (bitCount < 8) buffered.
-  let emitLen = c.bw.data.len
-  result = c.bw.data[0 ..< emitLen]
+  let emitLen = c.bw.outLen
+  result = if emitLen == 0: @[] else: c.bw.data[0 ..< emitLen]
   c.bw.resetBitWriter()
 
 proc finish*(c: var DeflateCompressor): seq[byte] {.gcsafe.} =
@@ -471,10 +496,10 @@ proc finish*(c: var DeflateCompressor): seq[byte] {.gcsafe.} =
     emitEndOfBlock(c.bw)
     result = c.bw.finish()
   else:
-    let before = c.bw.data.len
+    let before = c.bw.outLen
     c.bw.writeBits(1'u32, 1) # BFINAL
     c.bw.writeBits(1'u32, 2) # BTYPE=01 fixed
     emitEndOfBlock(c.bw)
     c.bw.alignToByte()
-    result = c.bw.data[before ..< c.bw.data.len]
+    result = if c.bw.outLen == before: @[] else: c.bw.data[before ..< c.bw.outLen]
   c.bw.resetBitWriter()
