@@ -233,16 +233,6 @@ template dropN(br: var FastBR; n: int) =
   br.buf = br.buf shr n
   br.cnt -= n
 
-proc availReal(br: FastBR): int =
-  ## Real bits not yet consumed (buffered + still loadable).
-  br.cnt + (br.realLen - br.pos) * 8
-
-proc need(br: var FastBR; n: int) =
-  ## Ensure `n` bits are available for a lookahead.
-  if br.cnt < n:
-    refill(br)
-    if br.cnt < n:
-      raise packitCodec("Unexpected end of deflate stream")
 
 proc needValue(br: var FastBR; n: int) =
   ## Ensure `n` *real* bits are available for a value read.
@@ -508,7 +498,7 @@ proc inflateBlockInto(br: var FastBR; outBuf: var GrowBuf;
       if e == 0'u32 or (e and SubFlag) != 0'u32:
         break
       let nbits = int(e and 0xff'u32)
-      if nbits < 1 or nbits > 15 or (br.cnt < 40 and br.availReal() < nbits):
+      if nbits < 1 or nbits > 15 or br.cnt < nbits:
         break
       dropN(br, nbits)
       if (e and InvalidFlag) != 0'u32:
@@ -526,8 +516,7 @@ proc inflateBlockInto(br: var FastBR; outBuf: var GrowBuf;
       let d = tabs.dist.entries[int(br.buf and distMask)]
       if d != 0'u32 and (d and SubFlag) == 0'u32:
         let dbits = int(d and 0xff'u32)
-        if dbits >= 1 and dbits <= 15 and
-           (br.cnt >= 40 or br.availReal() >= dbits):
+        if dbits >= 1 and dbits <= 15 and br.cnt >= dbits:
           dropN(br, dbits)
           if (d and InvalidFlag) != 0'u32:
             raise packitCodec("Invalid distance code")
