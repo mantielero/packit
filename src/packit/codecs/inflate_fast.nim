@@ -246,12 +246,12 @@ proc need(br: var FastBR; n: int) =
 
 proc needValue(br: var FastBR; n: int) =
   ## Ensure `n` *real* bits are available for a value read.
-  ## Fast path: with >=32 bits buffered and the cursor still more
-  ## than 4 bytes before `realLen`, the next <=15 bits are real.
-  ## (availReal stays the exact slow-path authority at the tail.)
-  if br.cnt >= 32 and br.pos - (br.cnt div 8) + 4 < br.realLen:
+  ## `br.cnt` counts real bits only (refill never loads padding), so a
+  ## buffered count is authoritative.
+  if br.cnt >= n:
     return
-  if br.availReal() < n:
+  refill(br)
+  if br.cnt < n:
     raise packitCodec("Unexpected end of deflate stream")
 
 proc readN(br: var FastBR; n: int): int =
