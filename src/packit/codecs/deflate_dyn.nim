@@ -503,27 +503,43 @@ proc storedCostBits(blockLen: int; startBit: int): int {.gcsafe.} =
       break
   bits
 
-proc dynHeaderCost(litLens, distLens: openArray[int]): tuple[bits: int, hlit, hdist, hclen: int] {.gcsafe.} =
-  ## Trim trailing zero lengths, RLE the combined sequence, build
-  ## code-length code (max 7 bits), and price the header exactly.
-  var hlit = litLens.len
-  while hlit > 257 and litLens[hlit - 1] == 0:
-    dec hlit
-  var hdist = distLens.len
-  while hdist > 1 and distLens[hdist - 1] == 0:
-    dec hdist
-  # Combined sequence
-  var seqLens: seq[int] = @[]
-  for i in 0 ..< hlit:
-    seqLens.add(litLens[i])
-  for i in 0 ..< hdist:
-    seqLens.add(distLens[i])
-  # RLE with symbols 16/17/18
-  type RleOp = object
+type
+  RleOp = object
     sym: int
     extraBits: int
     extraVal: int
-  var ops: seq[RleOp] = @[]
+
+  DynPlan = object
+    bits: int
+    hlit: int
+    hdist: int
+    hclen: int
+    litLens: seq[int]
+    distLens: seq[int]
+    clLens: seq[int]
+    litCodes: seq[RevCode]
+    distCodes: seq[RevCode]
+    clCodes: seq[RevCode]
+    ops: seq[RleOp]
+
+proc buildDynPlan(tokens: openArray[Token]; litLens, distLens: openArray[int]): DynPlan {.gcsafe.} =
+  ## Build the full dynamic-block plan (header + canonical codes) once so
+  ## costing and emission share the same RLE/header decision.
+  result.litLens = @litLens
+  result.distLens = @distLens
+  var hlit = result.litLens.len
+  while hlit > 257 and result.litLens[hlit - 1] == 0:
+    dec hlit
+  var hdist = result.distLens.len
+  while hdist > 1 and result.distLens[hdist - 1] == 0:
+    dec hdist
+  result.hlit = hlit
+  result.hdist = hdist
+  var seqLens: seq[int] = @[]
+  for i in 0 ..< hlit:
+    seqLens.add(result.litLens[i])
+  for i in 0 ..< hdist:
+    seqLens.add(result.distLens[i])
   var i = 0
   while i < seqLens.len:
     let v = seqLens[i]
@@ -536,47 +552,54 @@ proc dynHeaderCost(litLens, distLens: openArray[int]): tuple[bits: int, hlit, hd
         let take = min(rem, 138)
         if take < 11:
           break
-        ops.add(RleOp(sym: 18, extraBits: 7, extraVal: take - 11))
+        result.ops.add(RleOp(sym: 18, extraBits: 7, extraVal: take - 11))
         rem -= take
         i += take
       while rem >= 3:
         let take = min(rem, 10)
-        ops.add(RleOp(sym: 17, extraBits: 3, extraVal: take - 3))
+        result.ops.add(RleOp(sym: 17, extraBits: 3, extraVal: take - 3))
         rem -= take
         i += take
       while rem > 0:
-        ops.add(RleOp(sym: 0, extraBits: 0, extraVal: 0))
+        result.ops.add(RleOp(sym: 0, extraBits: 0, extraVal: 0))
         dec rem
         inc i
     else:
-      # first literal, then repeats via 16 (3..6)
-      ops.add(RleOp(sym: v, extraBits: 0, extraVal: 0))
+      result.ops.add(RleOp(sym: v, extraBits: 0, extraVal: 0))
       inc i
       var rem = run - 1
       while rem >= 3:
         let take = min(rem, 6)
-        ops.add(RleOp(sym: 16, extraBits: 2, extraVal: take - 3))
+        result.ops.add(RleOp(sym: 16, extraBits: 2, extraVal: take - 3))
         rem -= take
         i += take
       while rem > 0:
-        ops.add(RleOp(sym: v, extraBits: 0, extraVal: 0))
+        result.ops.add(RleOp(sym: v, extraBits: 0, extraVal: 0))
         dec rem
         inc i
-  # Code-length frequencies (only symbols used in ops)
   var clFreq = newSeq[int](19)
-  for op in ops:
+  for op in result.ops:
     inc clFreq[op.sym]
-  let clLens = limitedLengths(clFreq, 7)
-  # HCLEN: trim trailing zeros in order, minimum 4.
-  var hclen = 19
-  while hclen > 4 and clLens[CodeLenOrder[hclen - 1]] == 0:
-    dec hclen
-  var bits = 3 + 5 + 5 + 4 + hclen * 3
-  for op in ops:
-    bits += clLens[op.sym] + op.extraBits
-  (bits, hlit, hdist, hclen)
+  result.clLens = limitedLengths(clFreq, 7)
+  result.hclen = 19
+  while result.hclen > 4 and result.clLens[CodeLenOrder[result.hclen - 1]] == 0:
+    dec result.hclen
+  result.clCodes = canonicalCodes(result.clLens)
+  result.litCodes = canonicalCodes(result.litLens)
+  result.distCodes = canonicalCodes(result.distLens)
+  var bits = 3 + 5 + 5 + 4 + result.hclen * 3
+  for op in result.ops:
+    bits += result.clLens[op.sym] + op.extraBits
+  for tok in tokens:
+    if not isMatchTok(tok):
+      bits += result.litLens[int(litOf(tok))]
+    else:
+      bits += result.litLens[lenCodeOf(tok)] + lenExtraBitsOf(tok) +
+              result.distLens[distCodeOf(tok)] + distExtraBitsOf(tok)
+  bits += result.litLens[256]
+  result.bits = bits
 
-proc dynamicCostBits(tokens: openArray[Token]): tuple[bits: int, litLens, distLens: seq[int]] {.gcsafe.} =
+proc dynamicCostBits(tokens: openArray[Token]): DynPlan {.gcsafe.} =
   var litFreq = newSeq[int](LitAlphabet)
   var distFreq = newSeq[int](DistAlphabet)
   for tok in tokens:
@@ -599,16 +622,7 @@ proc dynamicCostBits(tokens: openArray[Token]): tuple[bits: int, litLens, distLe
   if not anyDist:
     distLens = newSeq[int](DistAlphabet)
     distLens[0] = 1
-  let hdr = dynHeaderCost(litLens, distLens)
-  var bits = hdr.bits
-  for tok in tokens:
-    if not isMatchTok(tok):
-      bits += litLens[int(litOf(tok))]
-    else:
-      bits += litLens[lenCodeOf(tok)] + lenExtraBitsOf(tok) +
-              distLens[distCodeOf(tok)] + distExtraBitsOf(tok)
-  bits += litLens[256]
-  (bits, litLens, distLens)
+  buildDynPlan(tokens, litLens, distLens)
 
 # ------------------------------------------------------------------
 # Emitters.
@@ -645,94 +659,30 @@ proc emitFixedTokens(bw: var BitWriter; tokens: openArray[Token]; isFinal: bool)
       bw.emitLengthDistance(lenOf(tok), distOf(tok))
   bw.emitEndOfBlock()
 
-proc emitDynamicBlock(bw: var BitWriter; tokens: openArray[Token];
-                      litLens, distLens: openArray[int]; isFinal: bool) {.gcsafe.} =
-  let litCodes = canonicalCodes(litLens)
-  let distCodes = canonicalCodes(distLens)
-  # Header geometry (same trimming as costing).
-  var hlit = litLens.len
-  while hlit > 257 and litLens[hlit - 1] == 0:
-    dec hlit
-  var hdist = distLens.len
-  while hdist > 1 and distLens[hdist - 1] == 0:
-    dec hdist
-  var seqLens: seq[int] = @[]
-  for i in 0 ..< hlit:
-    seqLens.add(litLens[i])
-  for i in 0 ..< hdist:
-    seqLens.add(distLens[i])
-  type RleOp = object
-    sym: int
-    extraBits: int
-    extraVal: int
-  var ops: seq[RleOp] = @[]
-  var i = 0
-  while i < seqLens.len:
-    let v = seqLens[i]
-    var run = 1
-    while i + run < seqLens.len and seqLens[i + run] == v:
-      inc run
-    if v == 0:
-      var rem = run
-      while rem >= 11:
-        let take = min(rem, 138)
-        if take < 11:
-          break
-        ops.add(RleOp(sym: 18, extraBits: 7, extraVal: take - 11))
-        rem -= take
-        i += take
-      while rem >= 3:
-        let take = min(rem, 10)
-        ops.add(RleOp(sym: 17, extraBits: 3, extraVal: take - 3))
-        rem -= take
-        i += take
-      while rem > 0:
-        ops.add(RleOp(sym: 0, extraBits: 0, extraVal: 0))
-        dec rem
-        inc i
-    else:
-      ops.add(RleOp(sym: v, extraBits: 0, extraVal: 0))
-      inc i
-      var rem = run - 1
-      while rem >= 3:
-        let take = min(rem, 6)
-        ops.add(RleOp(sym: 16, extraBits: 2, extraVal: take - 3))
-        rem -= take
-        i += take
-      while rem > 0:
-        ops.add(RleOp(sym: v, extraBits: 0, extraVal: 0))
-        dec rem
-        inc i
-  var clFreq = newSeq[int](19)
-  for op in ops:
-    inc clFreq[op.sym]
-  let clLens = limitedLengths(clFreq, 7)
-  let clCodes = canonicalCodes(clLens)
-  var hclen = 19
-  while hclen > 4 and clLens[CodeLenOrder[hclen - 1]] == 0:
-    dec hclen
+proc emitDynPlan(bw: var BitWriter; tokens: openArray[Token];
+                 plan: DynPlan; isFinal: bool) {.gcsafe.} =
   bw.writeBits(if isFinal: 1'u32 else: 0'u32, 1)
   bw.writeBits(2'u32, 2)
-  bw.writeBits(uint32(hlit - 257), 5)
-  bw.writeBits(uint32(hdist - 1), 5)
-  bw.writeBits(uint32(hclen - 4), 4)
-  for k in 0 ..< hclen:
-    bw.writeBits(uint32(clLens[CodeLenOrder[k]]), 3)
-  for op in ops:
-    bw.writeBits(clCodes[op.sym].rev, clCodes[op.sym].len)
+  bw.writeBits(uint32(plan.hlit - 257), 5)
+  bw.writeBits(uint32(plan.hdist - 1), 5)
+  bw.writeBits(uint32(plan.hclen - 4), 4)
+  for k in 0 ..< plan.hclen:
+    bw.writeBits(uint32(plan.clLens[CodeLenOrder[k]]), 3)
+  for op in plan.ops:
+    bw.writeBits(plan.clCodes[op.sym].rev, plan.clCodes[op.sym].len)
     if op.extraBits > 0:
       bw.writeBits(uint32(op.extraVal), op.extraBits)
   for tok in tokens:
     if not isMatchTok(tok):
-      bw.writeBits(litCodes[int(litOf(tok))].rev, litCodes[int(litOf(tok))].len)
+      bw.writeBits(plan.litCodes[int(litOf(tok))].rev, plan.litCodes[int(litOf(tok))].len)
     else:
-      bw.writeBits(litCodes[lenCodeOf(tok)].rev, litCodes[lenCodeOf(tok)].len)
+      bw.writeBits(plan.litCodes[lenCodeOf(tok)].rev, plan.litCodes[lenCodeOf(tok)].len)
       if lenExtraBitsOf(tok) > 0:
         bw.writeBits(uint32(lenExtraValOf(tok)), lenExtraBitsOf(tok))
-      bw.writeBits(distCodes[distCodeOf(tok)].rev, distCodes[distCodeOf(tok)].len)
+      bw.writeBits(plan.distCodes[distCodeOf(tok)].rev, plan.distCodes[distCodeOf(tok)].len)
       if distExtraBitsOf(tok) > 0:
         bw.writeBits(uint32(distExtraValOf(tok)), distExtraBitsOf(tok))
-  bw.writeBits(litCodes[256].rev, litCodes[256].len)
+  bw.writeBits(plan.litCodes[256].rev, plan.litCodes[256].len)
 
 proc sampleIncompressible(input: openArray[byte]; startPos, sampleLen: int): bool {.gcsafe.} =
   ## One-window probe: near-uniform byte histogram and few repeated
@@ -833,7 +783,7 @@ proc deflateDynCompress*(input: openArray[byte]; level: int): seq[byte] {.gcsafe
       emitFixedTokens(bw, tokens, isFinal)
       totalBits += costFixed
     else:
-      emitDynamicBlock(bw, tokens, dyn.litLens, dyn.distLens, isFinal)
+      emitDynPlan(bw, tokens, dyn, isFinal)
       totalBits += costDyn
     startPos = blockEnd
   bw.finish()
