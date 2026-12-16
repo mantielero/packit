@@ -4,6 +4,14 @@ Performance baseline for `packit`, updated to the current state
 (libdeflate 1.26 vendored by default, zero-copy mmap reads,
 per-entry parallelism).
 
+> **Real-data criterion (plan v2).** The synthetic tables below are
+> stress/micro cases and are **not** acceptance criteria. The
+> acceptance benchmark is `benchmarks/bench_real_corpus.nim` over the
+> deterministic corpus built by `benchmarks/make_corpus.nim` (>= 8 MB
+> of real sources, a compiled binary, derived JSON/CSV, a tar, and an
+> already-compressed file). Numbers below in that section are the
+> ones to use for threshold decisions.
+
 > Every number in this document was measured in the same session and
 > machine with the commands shown. The official versioned artifact is
 > `benchmarks/baseline_release_orc.csv` (vendored default, median
@@ -18,6 +26,41 @@ per-entry parallelism).
 - Deflate backends: vendored libdeflate 1.26 (default) ·
   `-d:packitPure` (pure Nim) · zippy 0.10.20 (`-d:packitPure -d:packitZippyDeflate`)
 - Rust reference: `zip = 2` (zip-rs) via `benchmarks/zip2bench_*.rs`, `cargo --release`
+
+## Real-data compression (Task 0, plan v2) — median of 7
+
+Corpus: `benchmarks/make_corpus.nim` (9.6 MB total: Nim/Markdown/C/H
+text, a compiled executable, derived JSON/CSV, a sources tar, and a
+gzip-compressed file). Same machine as above, `-d:release --mm:orc`,
+Nim 2.2.15, libdeflate vendored 1.26 in the same process. Command:
+
+```bash
+nim c -r benchmarks/make_corpus.nim
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_real_corpus.nim
+```
+
+Aggregate (all corpus files):
+
+| Level | packit (ms) | libdeflate (ms) | time ratio | size ratio |
+|---|---:|---:|---:|---:|
+| 1 | 90.97 | 36.59 | 2.49x | 1.033x |
+| 6 | 131.00 | 88.70 | 1.48x | 1.029x |
+| 9 | 132.16 | 195.78 | 0.68x | 1.034x |
+
+Per-file highlights (L6): `text.nim.md` 2.1x time / 1.046x size,
+`binary.bin` 2.3x / 1.074x, `data.csv` 2.2x / 1.056x, `already.gz`
+0.4x / 1.001x (stored/incompressible path). The binary case is the
+hardest for size (1.074x at L6).
+
+Reading: this is the baseline for Task 2+. It meets the Task 2
+intermediate time target for L6 (<= 2.5x) after the T2.1 changes
+(direct len/dist code tables, 32-bit bit-writer flush, `int32`
+match tables, packed `uint64` token). It does **not** meet the final
+section-6 thresholds (time 1.5x/1.3x/1.3x for L1/L6/L9, size <= 1.02x).
+The L9 time win vs libdeflate reflects libdeflate's much slower L9,
+not a packit L9 improvement (packit L6/L9 time is almost identical
+because the matcher does not scale with level yet). Synthetic cases
+below remain stress tests only.
 
 ## How to reproduce
 

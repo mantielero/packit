@@ -22,3 +22,7 @@ benchmarks/bench_*
 .idea/
 *.swp
 *~
+
+# Generated real-data corpus (Task 0)
+benchmarks/corpus/
+benchmarks/make_corpus

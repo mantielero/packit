@@ -23,15 +23,16 @@ This plan supersedes the previous policy wherever they conflict (including the v
 3. **Tasks in order:** Task 0 base (source-relative `{.compile.}` paths, `third_party` inside `src`, external-consumer CI, fixed median/CSV benchmark, docs); Task A own decompressor; Task B output size; Task C compression speed; Task D own CRC32 and libdeflate removal; Task E AES (nimcrypto) and zstd (evaluate zimstd), independent.
 4. **Rules:** one commit/PR per step with `nimble test` green (ARC/ORC); no performance change without before/after figures; publish with `-d:release` (danger as reference only) and repeat on ARM before declaring a threshold met; input data is untrusted (packit errors, not `doAssert`/compiler checks); never relax size limits or path/symlink validation; do not hand-roll crypto; do not lower thresholds.
 
-### Progress (2026-12-14)
+### Progress (2026-12-15)
 
 | Task | State | Evidence |
 |---|---|---|
 | 0 base | Done | `third_party` moved to `src/packit/third_party`; source-relative `{.compile.}` paths (consumer compile from an empty dir verified); fixed median/CSV codec baseline (`benchmarks/bench_codec_baseline.nim` + `baseline_codec_release_orc.csv`); external-consumer CI step. |
-| A decompressor | Mostly done | `codecs/inflate_fast.nim` is the default for `inflateConsumed`/`inflateToSinkConsumed`; measured 0.09×–0.94× libdeflate (release, median 5; `PERFORMANCE.md`). Remaining: incremental `InflateStream` still uses the reference cursor; ARM repetition pending. |
-| B output size | Done (corpus) | `codecs/deflate_dyn.nim`: limited-length Huffman (package-merge) + exact stored/fixed/dynamic choice; measured max 1.005× libdeflate at levels 1/6/9 (`tests/test_deflate_dyn.nim`). ARM repetition pending. |
-| C speed | Partial | Text/repetitive/large/binary meet ≤1.3× (or beat libdeflate); **mixed does not** (≈4.8×–6.8× at levels 1/6). Threshold not lowered. Kept: 4-byte hash, 64K table, word-wise extension, pre-reversed codes, token reserve, chain early-exit, dense tail insertion, `nice_len=16`, 64-bit bit writer, 2-way `ht` + sparse insertion at level 1. Reverted after measurement: 16 KiB windows/segments, flat period stride, hash dedup, 4-way buckets, narrow lazy. |
-| D CRC32 | Partial | `codecs/crc32_fast.nim`: own PCLMULQDQ/SSE4.1 folding CRC with runtime detection + slicing-by-8 fallback; `crc32`/`crc32Update` use it (also with `-d:packitPure`). Measured 1.49× libdeflate on 16 MiB (from 12.2×); ≤1.2× not met, not lowered. Full libdeflate removal waits on A–C. |
+| 0 real-corpus (plan v2) | Done | Deterministic >= 8 MB corpus builder (`benchmarks/make_corpus.nim`, output gitignored under `benchmarks/corpus/`) and real-corpus compression benchmark with gate/CSV (`benchmarks/bench_real_corpus.nim`, median of 7, per-file+aggregate, libdeflate roundtrip check). Synthetic benches remain stress-only. |
+| A decompressor | Done on x86_64 (ARM pending) | `inflate_fast.nim` fast core used by whole-buffer and incremental paths. `InflateStream` uses a persistent `FastBlockState` (bit cursor + shared window) with snapshot/rollback per complete block; measured ~1.0-1.1x libdeflate (1 MiB text, release median 5), down from 5.02x. ARM repetition pending. |
+| B output size | Done on synthetic corpus | `deflate_dyn.nim`: limited-length Huffman (package-merge) + exact stored/fixed/dynamic choice; measured max 1.005x libdeflate at levels 1/6/9. Real-corpus size currently 1.033/1.029/1.034 (L1/L6/L9) — over the 1.02x final threshold. |
+| C speed | Partial (real-corpus baseline) | Task 2.1 applied: O(1) len/dist code tables, 32-bit bit-writer flush, `int32` match tables, packed `uint64` token (dist stored as dist-1). Real corpus aggregate (release/ORC, median 7): 2.49x/1.48x/0.68x time and 1.033/1.029/1.034 size (L1/L6/L9) vs libdeflate; was 3.57x/1.90x/0.88x. L6 meets the T2 intermediate time target (<=2.5x); final section-6 thresholds not met. |
+| D CRC32 | Partial | `crc32_fast.nim`: own PCLMULQDQ/SSE4.1 folding CRC with runtime detection + slicing-by-8 fallback; `crc32`/`crc32Update` use it (also with `-d:packitPure`). Measured 1.49x libdeflate on 16 MiB (was 12.2x); <=1.2x not met, not lowered. |
 | E AES/zstd | Pending | Not started. |
 
 ### Next steps (planned)

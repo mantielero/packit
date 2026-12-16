@@ -1,6 +1,6 @@
 # packit status
 
-Last updated: 2026-12-13
+Last updated: 2026-12-15
 
 This file tracks roadmap progress. See `AGENTS.md` for the phases and
 `README.md` for user-facing capabilities.
@@ -36,6 +36,18 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 - [x] zippy adapter avoids extra copies (`ptr + len` overloads)
 - [x] Regression tests (`tests/test_phase1_regressions.nim`)
 - [x] Default-backend policy documented (pure Nim by default; zippy opt-in)
+
+- [x] Task 0 (plan v2): deterministic real-data corpus builder
+      (`benchmarks/make_corpus.nim`, >= 8 MB, gitignored output) and
+      real-corpus compression benchmark with thresholds
+      (`benchmarks/bench_real_corpus.nim`, per-file + aggregate,
+      median of 7, libdeflate roundtrip check, CSV/gate). Synthetic
+      benches remain stress-only (not acceptance).
+- [x] Task 2.1 (partial): direct len/dist code tables, 32-bit
+      bit-writer flush, `int32` match tables, packed `uint64` token.
+      Real-corpus aggregate (same machine, release/ORC): L1 2.49x /
+      1.033 size, L6 1.48x / 1.029, L9 0.68x / 1.034 vs libdeflate
+      (was 3.57x/1.90x/0.88x). Final section-6 thresholds not met.
 
 ### Phase 1 leftovers
 

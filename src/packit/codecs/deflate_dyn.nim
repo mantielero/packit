@@ -44,29 +44,50 @@ proc maxChainForLevelDyn(level: int): int {.gcsafe.} =
   else: 256
 
 type
-  TokenKind = enum tkLit, tkMatch
+  Token = uint64
+  ## Compact packed token (perf: the old object was ~80 bytes and the
+  ## token passes dominated cache misses).
+  ##
+  ## bit 63 = match flag. Literal: low byte is the literal value.
+  ## Match fields (fixed widths):
+  ##   len 9 | dist 15 | lenCode 5 | lenExtra 3 | distCode 5 | distExtra 4
+  ## Codes and extra-bit widths are derivable from len/dist with the
+  ## O(1) tables, so only the extra *values* widths are stored.
 
-  Token = object
-    kind: TokenKind
-    lit: byte
-    length: int       # tkMatch: 3..258
-    dist: int         # tkMatch: 1..32768
-    lenCode: int      # tkMatch: 257..285
-    lenExtraBits: int
-    lenExtraVal: int
-    distCode: int     # tkMatch: 0..29
-    distExtraBits: int
-    distExtraVal: int
+const
+  TokMatchBit = 1'u64 shl 63
+  TokLenShift = 54
+  TokDistShift = 39
+  TokLenCodeShift = 34
+  TokLenExtraShift = 31
+  TokDistCodeShift = 26
+  TokDistExtraShift = 22
 
 proc makeTokenLit(b: byte): Token {.gcsafe.} =
-  Token(kind: tkLit, lit: b)
+  Token(b)
 
 proc makeTokenMatch(length, dist: int): Token {.gcsafe.} =
-  let (lc, leb, lev) = findLengthCode(length)
-  let (dc, deb, dev) = findDistCode(dist)
-  Token(kind: tkMatch, length: length, dist: dist,
-        lenCode: lc, lenExtraBits: leb, lenExtraVal: lev,
-        distCode: dc, distExtraBits: deb, distExtraVal: dev)
+  let (lc, leb, _) = findLengthCode(length)
+  let (dc, deb, _) = findDistCode(dist)
+  # dist is 1..32768: store dist-1 so 32768 fits in 15 bits.
+  TokMatchBit or
+    (uint64(length) shl TokLenShift) or
+    (uint64(dist - 1) shl TokDistShift) or
+    (uint64(lc - 257) shl TokLenCodeShift) or
+    (uint64(leb) shl TokLenExtraShift) or
+    (uint64(dc) shl TokDistCodeShift) or
+    (uint64(deb) shl TokDistExtraShift)
+
+template isMatchTok(t: Token): bool = (t and TokMatchBit) != 0'u64
+template litOf(t: Token): byte = byte(t and 0xff'u64)
+template lenOf(t: Token): int = int((t shr TokLenShift) and 0x1ff'u64)
+template distOf(t: Token): int = int((t shr TokDistShift) and 0x7fff'u64) + 1
+template lenCodeOf(t: Token): int = int((t shr TokLenCodeShift) and 0x1f'u64) + 257
+template lenExtraBitsOf(t: Token): int = int((t shr TokLenExtraShift) and 0x7'u64)
+template distCodeOf(t: Token): int = int((t shr TokDistCodeShift) and 0x1f'u64)
+template distExtraBitsOf(t: Token): int = int((t shr TokDistExtraShift) and 0xf'u64)
+template lenExtraValOf(t: Token): int = lenOf(t) - LengthTable[lenCodeOf(t) - 257].baseLen
+template distExtraValOf(t: Token): int = distOf(t) - DistTable[distCodeOf(t)].baseDist
 
 # ------------------------------------------------------------------
 # Length-limited Huffman lengths (boundary package-merge).
@@ -204,7 +225,7 @@ proc matchLenWords(input: openArray[byte]; cand, pos, maxM: int): int {.gcsafe.}
   matchLenWordsPtr(cast[ptr UncheckedArray[byte]](unsafeAddr input[0]), cand, pos, maxM)
 
 proc findMatchAtPtr(input: ptr UncheckedArray[byte]; n: int; pos: int;
-                    head, prev: var seq[int]; maxChain: int;
+                    head, prev: var seq[int32]; maxChain: int;
                     doInsert: bool = true): (int, int) {.gcsafe.} =
   ## Longest match at `pos` (inserts `pos` into the hash first,
   ## unless `doInsert` is false for sparse-insertion stretches).
@@ -212,10 +233,10 @@ proc findMatchAtPtr(input: ptr UncheckedArray[byte]; n: int; pos: int;
   if pos + MinMatch > n:
     return (0, 0)
   let h = hash4Ptr(input, pos)
-  var candidate = head[h]
+  var candidate = int(head[h])
   if doInsert:
-    prev[pos and (MaxWindow - 1)] = candidate
-    head[h] = pos
+    prev[pos and (MaxWindow - 1)] = int32(candidate)
+    head[h] = int32(pos)
   let maxM = min(MaxMatch, n - pos)
   var bestLen = 0
   var bestDist = 0
@@ -258,20 +279,20 @@ proc findMatchAtPtr(input: ptr UncheckedArray[byte]; n: int; pos: int;
     else:
       inc sinceImprovement
       inc precheckMisses
-    candidate = prev[candidate and (MaxWindow - 1)]
+    candidate = int(prev[candidate and (MaxWindow - 1)])
     inc tries
   if bestLen >= MinMatch:
     (bestLen, bestDist)
   else:
     (0, 0)
 
-proc findMatchAt(input: openArray[byte]; pos: int; head, prev: var seq[int];
+proc findMatchAt(input: openArray[byte]; pos: int; head, prev: var seq[int32];
                  maxChain: int; doInsert: bool = true): (int, int) {.gcsafe.} =
   ## openArray wrapper (kept for callers outside the hot loop).
   findMatchAtPtr(cast[ptr UncheckedArray[byte]](unsafeAddr input[0]),
                  input.len, pos, head, prev, maxChain, doInsert)
 
-proc peekMatchAt(input: openArray[byte]; pos: int; head, prev: openArray[int];
+proc peekMatchAt(input: openArray[byte]; pos: int; head, prev: openArray[int32];
                  maxChain: int): (int, int) {.gcsafe.} =
   ## Like findMatchAt but does not insert `pos` (for lazy lookahead).
   ## Uses a snapshot head: candidate chain head is the last inserted
@@ -280,7 +301,7 @@ proc peekMatchAt(input: openArray[byte]; pos: int; head, prev: openArray[int];
   if pos + MinMatch > n:
     return (0, 0)
   let h = hash4(input, pos)
-  var candidate = head[h]
+  var candidate = int(head[h])
   let maxM = min(MaxMatch, n - pos)
   var bestLen = 0
   var bestDist = 0
@@ -301,7 +322,7 @@ proc peekMatchAt(input: openArray[byte]; pos: int; head, prev: openArray[int];
         bestDist = pos - candidate
         if bestLen == MaxMatch:
           break
-    candidate = prev[candidate and (MaxWindow - 1)]
+    candidate = int(prev[candidate and (MaxWindow - 1)])
     inc tries
   if bestLen >= MinMatch:
     (bestLen, bestDist)
@@ -309,7 +330,7 @@ proc peekMatchAt(input: openArray[byte]; pos: int; head, prev: openArray[int];
     (0, 0)
 
 proc tokenizeBlock(input: openArray[byte]; startPos: int; level: int;
-                   head, prev: var seq[int]; endPos: int = -1): seq[Token] {.gcsafe.} =
+                   head, prev: var seq[int32]; endPos: int = -1): seq[Token] {.gcsafe.} =
   ## Tokenize input[startPos ..< end) where end is min(len, start+DynBlockMax)
   ## but matches may extend to input end only within the block slice:
   ## we tokenize the slice [startPos, blockEnd) using matches inside
@@ -351,7 +372,7 @@ proc tokenizeBlock(input: openArray[byte]; startPos: int; level: int;
         let s0 = head[h]
         let s1 = head[h + 1]
         head[h + 1] = s0
-        head[h] = pos
+        head[h] = int32(pos)
         let maxM = min(MaxMatch, blockEnd - pos)
         if s0 >= 0 and pos - s0 <= MaxWindow:
           mLen = matchLenWordsPtr(ip, s0, pos, maxM)
@@ -370,7 +391,7 @@ proc tokenizeBlock(input: openArray[byte]; startPos: int; level: int;
           let q = pos + i
           let hh = (hash4Ptr(ip, q) and bucketMask) * 2
           head[hh + 1] = head[hh]
-          head[hh] = q
+          head[hh] = int32(q)
           i += 4
         pos += mLen
       else:
@@ -394,7 +415,7 @@ proc tokenizeBlock(input: openArray[byte]; startPos: int; level: int;
       if pos + MinMatch <= blockEnd:
         let h = hash4Ptr(ip, pos)
         prev[pos and (MaxWindow - 1)] = head[h]
-        head[h] = pos
+        head[h] = int32(pos)
     else:
       # Sparse insertion in long literal runs: keep chains short
       # on incompressible stretches (perf, Task C).
@@ -436,12 +457,12 @@ proc tokenizeBlock(input: openArray[byte]; startPos: int; level: int;
         if i < denseHead or i >= denseTailFrom:
           let hh = hash4(input, p)
           prev[p and (MaxWindow - 1)] = head[hh]
-          head[hh] = p
+          head[hh] = int32(p)
           inc i
         else:
           let hh = hash4(input, p)
           prev[p and (MaxWindow - 1)] = head[hh]
-          head[hh] = p
+          head[hh] = int32(p)
           i += mDist
       pos += mLen
     else:
@@ -461,10 +482,10 @@ proc alignPadBits(soFar: int): int {.gcsafe.} =
 proc fixedCostBits(tokens: openArray[Token]): int {.gcsafe.} =
   var bits = 3 + fixedLitLen(256)   # header + EOB
   for tok in tokens:
-    if tok.kind == tkLit:
-      bits += fixedLitLen(int(tok.lit))
+    if not isMatchTok(tok):
+      bits += fixedLitLen(int(litOf(tok)))
     else:
-      bits += fixedLitLen(tok.lenCode) + tok.lenExtraBits + 5 + tok.distExtraBits
+      bits += fixedLitLen(lenCodeOf(tok)) + lenExtraBitsOf(tok) + 5 + distExtraBitsOf(tok)
   bits
 
 proc storedCostBits(blockLen: int; startBit: int): int {.gcsafe.} =
@@ -560,11 +581,11 @@ proc dynamicCostBits(tokens: openArray[Token]): tuple[bits: int, litLens, distLe
   var litFreq = newSeq[int](LitAlphabet)
   var distFreq = newSeq[int](DistAlphabet)
   for tok in tokens:
-    if tok.kind == tkLit:
-      inc litFreq[int(tok.lit)]
+    if not isMatchTok(tok):
+      inc litFreq[int(litOf(tok))]
     else:
-      inc litFreq[tok.lenCode]
-      inc distFreq[tok.distCode]
+      inc litFreq[lenCodeOf(tok)]
+      inc distFreq[distCodeOf(tok)]
   inc litFreq[256]
   let litLens = limitedLengths(litFreq, MaxHuffBits)
   var distLens = limitedLengths(distFreq, MaxHuffBits)
@@ -582,11 +603,11 @@ proc dynamicCostBits(tokens: openArray[Token]): tuple[bits: int, litLens, distLe
   let hdr = dynHeaderCost(litLens, distLens)
   var bits = hdr.bits
   for tok in tokens:
-    if tok.kind == tkLit:
-      bits += litLens[int(tok.lit)]
+    if not isMatchTok(tok):
+      bits += litLens[int(litOf(tok))]
     else:
-      bits += litLens[tok.lenCode] + tok.lenExtraBits +
-              distLens[tok.distCode] + tok.distExtraBits
+      bits += litLens[lenCodeOf(tok)] + lenExtraBitsOf(tok) +
+              distLens[distCodeOf(tok)] + distExtraBitsOf(tok)
   bits += litLens[256]
   (bits, litLens, distLens)
 
@@ -619,10 +640,10 @@ proc emitFixedTokens(bw: var BitWriter; tokens: openArray[Token]; isFinal: bool)
   bw.writeBits(if isFinal: 1'u32 else: 0'u32, 1)
   bw.writeBits(1'u32, 2)
   for tok in tokens:
-    if tok.kind == tkLit:
-      bw.emitLiteral(tok.lit)
+    if not isMatchTok(tok):
+      bw.emitLiteral(litOf(tok))
     else:
-      bw.emitLengthDistance(tok.length, tok.dist)
+      bw.emitLengthDistance(lenOf(tok), distOf(tok))
   bw.emitEndOfBlock()
 
 proc emitDynamicBlock(bw: var BitWriter; tokens: openArray[Token];
@@ -703,15 +724,15 @@ proc emitDynamicBlock(bw: var BitWriter; tokens: openArray[Token];
     if op.extraBits > 0:
       bw.writeBits(uint32(op.extraVal), op.extraBits)
   for tok in tokens:
-    if tok.kind == tkLit:
-      bw.writeBits(litCodes[int(tok.lit)].rev, litCodes[int(tok.lit)].len)
+    if not isMatchTok(tok):
+      bw.writeBits(litCodes[int(litOf(tok))].rev, litCodes[int(litOf(tok))].len)
     else:
-      bw.writeBits(litCodes[tok.lenCode].rev, litCodes[tok.lenCode].len)
-      if tok.lenExtraBits > 0:
-        bw.writeBits(uint32(tok.lenExtraVal), tok.lenExtraBits)
-      bw.writeBits(distCodes[tok.distCode].rev, distCodes[tok.distCode].len)
-      if tok.distExtraBits > 0:
-        bw.writeBits(uint32(tok.distExtraVal), tok.distExtraBits)
+      bw.writeBits(litCodes[lenCodeOf(tok)].rev, litCodes[lenCodeOf(tok)].len)
+      if lenExtraBitsOf(tok) > 0:
+        bw.writeBits(uint32(lenExtraValOf(tok)), lenExtraBitsOf(tok))
+      bw.writeBits(distCodes[distCodeOf(tok)].rev, distCodes[distCodeOf(tok)].len)
+      if distExtraBitsOf(tok) > 0:
+        bw.writeBits(uint32(distExtraValOf(tok)), distExtraBitsOf(tok))
   bw.writeBits(litCodes[256].rev, litCodes[256].len)
 
 proc sampleIncompressible(input: openArray[byte]; startPos, sampleLen: int): bool {.gcsafe.} =
@@ -767,10 +788,10 @@ proc deflateDynCompress*(input: openArray[byte]; level: int): seq[byte] {.gcsafe
     bw.writeBits(1'u32, 2)
     bw.emitEndOfBlock()
     return bw.finish()
-  var head = newSeq[int](HashSize)
+  var head = newSeq[int32](HashSize)
   for i in 0 ..< head.len:
     head[i] = -1
-  var prev = newSeq[int](MaxWindow)
+  var prev = newSeq[int32](MaxWindow)
   for i in 0 ..< prev.len:
     prev[i] = -1
   var startPos = 0

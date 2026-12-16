@@ -35,8 +35,9 @@ proc writeBits*(bw: var BitWriter; value: uint32; count: int) {.gcsafe.} =
     return
   bw.bitBuf = bw.bitBuf or ((uint64(value) and ((1'u64 shl count) - 1'u64)) shl bw.bitCount)
   bw.bitCount += count
-  while bw.bitCount >= 8:
-    # Flush as many whole bytes as fit in one word store.
+  if bw.bitCount >= 32:
+    # Flush whole bytes in one word store; keep <32 bits buffered so
+    # a 32-bit write always fits (bitCount <= 31 + 32 < 64).
     let nBytes = bw.bitCount div 8
     var word = bw.bitBuf
     let oldLen = bw.data.len
@@ -60,10 +61,11 @@ proc writeBitsReversed*(bw: var BitWriter; code: uint32; count: int) {.gcsafe.} 
   bw.writeBits(reverseBits(code, count), count)
 
 proc alignToByte*(bw: var BitWriter) {.gcsafe.} =
-  if bw.bitCount > 0:
+  while bw.bitCount > 0:
     bw.data.add(byte(bw.bitBuf and 0xff'u64))
-    bw.bitBuf = 0'u64
-    bw.bitCount = 0
+    bw.bitBuf = bw.bitBuf shr 8
+    bw.bitCount = max(0, bw.bitCount - 8)
+  bw.bitBuf = 0'u64
 
 proc finish*(bw: var BitWriter): seq[byte] {.gcsafe.} =
   bw.alignToByte()
@@ -100,35 +102,45 @@ proc fixedDistCode*(sym: int): HuffCode {.gcsafe.} =
     raise packitCodec("Invalid distance symbol: " & $sym)
   HuffCode(code: uint32(sym), len: 5)
 
+const LenCodeTab = block:
+  var tab: array[259, uint8]
+  for L in 3 .. 258:
+    var code = 0
+    for c in 0 .. 28:
+      let e = LengthTable[c]
+      let hi = if c == 28: 258 else: e.baseLen + (1 shl e.extraBits) - 1
+      if L >= e.baseLen and L <= hi and not (c == 27 and L == 258):
+        code = c
+    tab[L] = uint8(code)
+  tab
+
+const DistCodeTab = block:
+  var tab: array[512, uint8]
+  for i in 0 .. 511:
+    let d = if i < 256: i + 1 else: ((i - 256) shl 7) + 1
+    for c in 0 .. 29:
+      let e = DistTable[c]
+      if d >= e.baseDist and d <= e.baseDist + (1 shl e.extraBits) - 1:
+        tab[i] = uint8(c)
+  tab
+
 proc findLengthCode*(length: int): (int, int, int) {.gcsafe.} =
   ## Return (code, extraBits, extraValue) for a match length.
   if length < 3 or length > 258:
     raise packitCodec("Invalid match length: " & $length)
-  # Length 258 has a dedicated code (285, no extra bits); the scan
-  # must not let code 284 (227..258 with 5 extra bits) claim it.
-  if length == 258:
-    return (285, 0, 0)
-  # Linear scan is fine (29 entries).
-  for code in 257 .. 285:
-    let e = LengthTable[code - 257]
-    let maxLen = e.baseLen + ((1 shl e.extraBits) - 1)
-    let upper = if code == 285: 258 else: maxLen
-    if length >= e.baseLen and length <= upper:
-      let extraVal = length - e.baseLen
-      return (code, e.extraBits, extraVal)
-  raise packitCodec("Could not encode length: " & $length)
+  # O(1) lookup (LenCodeTab already maps 258 to the dedicated 285).
+  let c = int(LenCodeTab[length])
+  let e = LengthTable[c]
+  (257 + c, e.extraBits, length - e.baseLen)
 
 proc findDistCode*(dist: int): (int, int, int) {.gcsafe.} =
   ## Return (code, extraBits, extraValue) for a distance.
   if dist < 1 or dist > 32768:
     raise packitCodec("Invalid match distance: " & $dist)
-  for code in 0 .. 29:
-    let e = DistTable[code]
-    let maxDist = e.baseDist + ((1 shl e.extraBits) - 1)
-    if dist >= e.baseDist and dist <= maxDist:
-      let extraVal = dist - e.baseDist
-      return (code, e.extraBits, extraVal)
-  raise packitCodec("Could not encode distance: " & $dist)
+  let c = int(if dist <= 256: DistCodeTab[dist - 1]
+              else: DistCodeTab[256 + ((dist - 1) shr 7)])
+  let e = DistTable[c]
+  (c, e.extraBits, dist - e.baseDist)
 
 proc emitLiteral*(bw: var BitWriter; b: byte) {.gcsafe.} =
   let hc = fixedLitCode(int(b))
