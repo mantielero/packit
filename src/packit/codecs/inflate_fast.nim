@@ -481,20 +481,20 @@ proc inflateStoredInto(br: var FastBR; outBuf: var GrowBuf; maxOut: uint64) =
 
 proc inflateBlockInto(br: var FastBR; outBuf: var GrowBuf;
                       tabs: FastBlockTables; maxOut: uint64) =
-  # Hot loop: peek the 9-bit literal entry directly (no per-symbol
-  # refill/needValue calls while the buffer is comfortably full).
-  # Reserve output margin so literal stores avoid per-byte ensureCap.
-  # Falls into decodeEntry for secondary/invalid entries & the tail.
+  # Hot loop: reserve output margin, refill once per outer iteration,
+  # then decode symbols while buffered bits and margin are sufficient.
+  # The fast path skips per-symbol maxOut/ensureCap checks when there is
+  # >=280 bytes of output margin and we are not near the configured
+  # output limit (a 258-byte match + literal slack fits). Correctness:
+  # distance/length are still validated, and real-bit availability is
+  # enforced (cnt counts real bits only).
   let litMask = (1'u64 shl LitBits) - 1'u64
   let distMask = (1'u64 shl DistBits) - 1'u64
   while true:
-    # Reserve margin for one full symbol (literal or 258-byte match +
-    # overlap tail). The common case skips ensureCap/copyMatchInto.
+    let nearLimit = maxOut > 0'u64 and uint64(outBuf.len + 280) > maxOut
     if outBuf.data.len - outBuf.len < 280:
       let want = outBuf.len + 280
-      if maxOut > 0'u64 and uint64(want) > maxOut:
-        # Near the limit: grow only to the allowed max (+0 slack for
-        # literal; matches will still go through checkOut).
+      if nearLimit:
         let allowed = int(maxOut)
         if outBuf.data.len < allowed:
           ensureCap(outBuf, allowed)
@@ -502,64 +502,56 @@ proc inflateBlockInto(br: var FastBR; outBuf: var GrowBuf;
         ensureCap(outBuf, want)
     if br.cnt < 24:
       refill(br)
-    if br.cnt >= LitBits:
+    # Fast path: margin reserved and no output-limit boundary.
+    while (not nearLimit) and outBuf.data.len - outBuf.len >= 280 and br.cnt >= LitBits:
       let e = tabs.lit.entries[int(br.buf and litMask)]
-      if e != 0'u32 and (e and SubFlag) == 0'u32:
-        let nbits = int(e and 0xff'u32)
-        if nbits >= 1 and nbits <= 15 and
-           (br.cnt >= 40 or br.availReal() >= nbits):
-          dropN(br, nbits)
-          if (e and InvalidFlag) != 0'u32:
-            raise packitCodec("Invalid literal/length code")
-          if (e and LitFlag) != 0'u32:
-            checkOut(outBuf.len, 1, maxOut)
-            outBuf.data[outBuf.len] = byte(e shr 16)
-            inc outBuf.len
-            # Emit a second literal in the same reload when possible.
-            if br.cnt >= LitBits and outBuf.data.len - outBuf.len >= 1:
-              let eLit2 = tabs.lit.entries[int(br.buf and litMask)]
-              if eLit2 != 0'u32 and (eLit2 and SubFlag) == 0'u32 and
-                 (eLit2 and LitFlag) != 0'u32 and (eLit2 and InvalidFlag) == 0'u32:
-                let n2 = int(eLit2 and 0xff'u32)
-                if n2 >= 1 and n2 <= 15 and (br.cnt >= 40 or br.availReal() >= n2):
-                  dropN(br, n2)
-                  checkOut(outBuf.len, 1, maxOut)
-                  outBuf.data[outBuf.len] = byte(eLit2 shr 16)
-                  inc outBuf.len
-            continue
-          if (e and EobFlag) != 0'u32:
-            break
-          # length match: extra bits + distance (fast peek too)
-          let length = int(e shr 16) + br.readN(int((e shr 8) and 0xff'u32))
-          if br.cnt < 24:
-            refill(br)
-          let d = tabs.dist.entries[int(br.buf and distMask)]
-          if d != 0'u32 and (d and SubFlag) == 0'u32:
-            let dbits = int(d and 0xff'u32)
-            if dbits >= 1 and dbits <= 15 and
-               (br.cnt >= 40 or br.availReal() >= dbits):
-              dropN(br, dbits)
-              if (d and InvalidFlag) != 0'u32:
-                raise packitCodec("Invalid distance code")
-              let dist = int(d shr 16) + br.readN(int((d shr 8) and 0xff'u32))
-              if dist <= 0 or dist > outBuf.len:
-                raise packitCodec("Invalid back-reference distance")
-              checkOut(outBuf.len, length, maxOut)
-              let start = outBuf.len - dist
-              let oldLen = outBuf.len
-              if oldLen + length <= outBuf.data.len:
-                copyMatchBody(outBuf, start, oldLen, length, dist)
-              else:
-                copyMatchInto(outBuf, dist, length, maxOut)
-              continue
-          # fall through to the checked decoder for distances
-          let d2 = decodeEntry(br, tabs.dist, "distance")
-          if (d2 and InvalidFlag) != 0'u32:
+      if e == 0'u32 or (e and SubFlag) != 0'u32:
+        break
+      let nbits = int(e and 0xff'u32)
+      if nbits < 1 or nbits > 15 or (br.cnt < 40 and br.availReal() < nbits):
+        break
+      dropN(br, nbits)
+      if (e and InvalidFlag) != 0'u32:
+        raise packitCodec("Invalid literal/length code")
+      if (e and LitFlag) != 0'u32:
+        outBuf.data[outBuf.len] = byte(e shr 16)
+        inc outBuf.len
+        continue
+      if (e and EobFlag) != 0'u32:
+        return
+      # Match: read length extra bits, then distance.
+      let length = int(e shr 16) + br.readN(int((e shr 8) and 0xff'u32))
+      if br.cnt < 24:
+        refill(br)
+      let d = tabs.dist.entries[int(br.buf and distMask)]
+      if d != 0'u32 and (d and SubFlag) == 0'u32:
+        let dbits = int(d and 0xff'u32)
+        if dbits >= 1 and dbits <= 15 and
+           (br.cnt >= 40 or br.availReal() >= dbits):
+          dropN(br, dbits)
+          if (d and InvalidFlag) != 0'u32:
             raise packitCodec("Invalid distance code")
-          let dist2 = int(d2 shr 16) + br.readN(int((d2 shr 8) and 0xff'u32))
-          copyMatchInto(outBuf, dist2, length, maxOut)
+          let dist = int(d shr 16) + br.readN(int((d shr 8) and 0xff'u32))
+          if dist <= 0 or dist > outBuf.len:
+            raise packitCodec("Invalid back-reference distance")
+          let start = outBuf.len - dist
+          let oldLen = outBuf.len
+          copyMatchBody(outBuf, start, oldLen, length, dist)
           continue
-    # Slow/checked path (tail, secondary tables, invalid entries).
+      # Rare/secondary distance: checked decoder from current state.
+      let d2 = decodeEntry(br, tabs.dist, "distance")
+      if (d2 and InvalidFlag) != 0'u32:
+        raise packitCodec("Invalid distance code")
+      let dist2 = int(d2 shr 16) + br.readN(int((d2 shr 8) and 0xff'u32))
+      if dist2 <= 0 or dist2 > outBuf.len:
+        raise packitCodec("Invalid back-reference distance")
+      let start2 = outBuf.len - dist2
+      let oldLen2 = outBuf.len
+      copyMatchBody(outBuf, start2, oldLen2, length, dist2)
+      continue
+    # Slow/checked path (tail, secondary tables, output limit, low bits).
+    if br.cnt < LitBits:
+      refill(br)
     let e2 = decodeEntry(br, tabs.lit, "literal/length")
     if (e2 and InvalidFlag) != 0'u32:
       raise packitCodec("Invalid literal/length code")
