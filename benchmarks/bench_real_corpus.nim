@@ -14,6 +14,7 @@
 ## cases remain stress tests in tests/, not acceptance criteria.
 import std/[strutils, times, os, algorithm, strformat]
 import packit/codecs/deflate_dyn
+import packit/codecs/deflate_inflate
 import packit/types
 import packit/io
 import packit/codecs/libdeflate_deflate as ld
@@ -58,11 +59,13 @@ when isMainModule:
   let gate = hasFlag("gate")
   let csvPath = parseStrArg("csv", "")
   let runs = 7
-  var lines = @["file,level,pure_ms,lib_ms,time_ratio,pure_bytes,lib_bytes,size_ratio"]
+  var lines = @["file,level,pure_ms,lib_ms,time_ratio,pure_bytes,lib_bytes,size_ratio,pure_dec_ms,lib_dec_ms,dec_ratio"]
   var aggPure = [0.0, 0.0, 0.0]
   var aggLib = [0.0, 0.0, 0.0]
   var aggPureBytes = [0, 0, 0]
   var aggLibBytes = [0, 0, 0]
+  var aggPureDec = [0.0, 0.0, 0.0]
+  var aggLibDec = [0.0, 0.0, 0.0]
   var failures = 0
   let ldCodec = newLibdeflateCodec()
 
@@ -83,31 +86,43 @@ when isMainModule:
       # Correctness: our stream must decode with libdeflate.
       doAssert ldCodec.decompress(outPure, opts) == data,
         "roundtrip mismatch: " & name & " L" & $lvl
+      # Decompression on libdeflate-compressed bytes (reference stream).
+      var outDec: seq[byte] = @[]
+      let pureDecMs = timeMs(runs, proc() =
+        outDec = inflateConsumed(outLib).output)
+      doAssert outDec == data, "decompress mismatch: " & name & " L" & $lvl
+      var outDecLib: seq[byte] = @[]
+      let libDecMs = timeMs(runs, proc() =
+        outDecLib = ldCodec.decompress(outLib, opts))
       let timeRatio = if libMs > 0: pureMs / libMs else: 0.0
       let sizeRatio = if outLib.len > 0: float(outPure.len) / float(outLib.len) else: 0.0
+      let decRatio = if libDecMs > 0: pureDecMs / libDecMs else: 0.0
       aggPure[li] += pureMs
       aggLib[li] += libMs
       aggPureBytes[li] += outPure.len
       aggLibBytes[li] += outLib.len
+      aggPureDec[li] += pureDecMs
+      aggLibDec[li] += libDecMs
       let timeLimit = if lvl == 1: 1.5 else: 1.3
-      let over = timeRatio > timeLimit or sizeRatio > 1.02
+      let over = timeRatio > timeLimit or sizeRatio > 1.02 or decRatio > 1.2
       if over and gate:
         inc failures
       let tag = if over: " OVER" else: ""
-      echo fmt"{name:<18} L{lvl} pure={pureMs:8.2f}ms lib={libMs:8.2f}ms time={timeRatio:5.2f}x size={outPure.len}/{outLib.len}={sizeRatio:5.3f}x{tag}"
-      lines.add(fmt"{name},{lvl},{pureMs:.4f},{libMs:.4f},{timeRatio:.4f},{outPure.len},{outLib.len},{sizeRatio:.4f}")
+      echo fmt"{name:<18} L{lvl} comp={timeRatio:5.2f}x size={sizeRatio:5.3f}x dec={decRatio:5.2f}x ({pureDecMs:7.2f}/{libDecMs:7.2f} ms){tag}"
+      lines.add(fmt"{name},{lvl},{pureMs:.4f},{libMs:.4f},{timeRatio:.4f},{outPure.len},{outLib.len},{sizeRatio:.4f},{pureDecMs:.4f},{libDecMs:.4f},{decRatio:.4f}")
 
   echo "--- aggregate ---"
   for li, lvl in [1, 6, 9]:
     let tr = if aggLib[li] > 0: aggPure[li] / aggLib[li] else: 0.0
     let sr = if aggLibBytes[li] > 0: float(aggPureBytes[li]) / float(aggLibBytes[li]) else: 0.0
+    let dr = if aggLibDec[li] > 0: aggPureDec[li] / aggLibDec[li] else: 0.0
     let timeLimit = if lvl == 1: 1.5 else: 1.3
-    let over = tr > timeLimit or sr > 1.02
+    let over = tr > timeLimit or sr > 1.02 or dr > 1.2
     if over and gate:
       inc failures
     let tag = if over: " OVER" else: ""
-    echo fmt"ALL L{lvl} pure={aggPure[li]:8.2f}ms lib={aggLib[li]:8.2f}ms time={tr:5.2f}x size={aggPureBytes[li]}/{aggLibBytes[li]}={sr:5.3f}x{tag}"
-    lines.add(fmt"ALL,{lvl},{aggPure[li]:.4f},{aggLib[li]:.4f},{tr:.4f},{aggPureBytes[li]},{aggLibBytes[li]},{sr:.4f}")
+    echo fmt"ALL L{lvl} comp={tr:5.2f}x size={sr:5.3f}x dec={dr:5.2f}x ({aggPureDec[li]:7.2f}/{aggLibDec[li]:7.2f} ms){tag}"
+    lines.add(fmt"ALL,{lvl},{aggPure[li]:.4f},{aggLib[li]:.4f},{tr:.4f},{aggPureBytes[li]},{aggLibBytes[li]},{sr:.4f},{aggPureDec[li]:.4f},{aggLibDec[li]:.4f},{dr:.4f}")
   if csvPath.len > 0:
     writeFile(csvPath, lines.join("\n") & "\n")
     echo "csv_written=", csvPath

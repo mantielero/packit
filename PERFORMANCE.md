@@ -62,6 +62,11 @@ not a packit L9 improvement (packit L6/L9 time is almost identical
 because the matcher does not scale with level yet). Synthetic cases
 below remain stress tests only.
 
+Real-corpus decompression (same bench, inflate of libdeflate-compressed
+streams, median 7): aggregate **1.84x / 2.09x / 2.01x** (L1/L6/L9) vs
+libdeflate decompression. This misses the <=1.2x section-6 threshold
+and is the baseline for Task 1 (real-data inflate).
+
 ## How to reproduce
 
 ```bash

@@ -48,6 +48,8 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
       Real-corpus aggregate (same machine, release/ORC): L1 2.49x /
       1.033 size, L6 1.48x / 1.029, L9 0.68x / 1.034 vs libdeflate
       (was 3.57x/1.90x/0.88x). Final section-6 thresholds not met.
+- [x] Real-corpus decompression baseline measured (same bench): 1.84x /
+      2.09x / 2.01x (L1/L6/L9) vs libdeflate; Task 1 (<=1.2x) not met.
 
 ### Phase 1 leftovers
 

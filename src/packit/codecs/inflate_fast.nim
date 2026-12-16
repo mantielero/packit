@@ -482,10 +482,21 @@ proc inflateBlockInto(br: var FastBR; outBuf: var GrowBuf;
                       tabs: FastBlockTables; maxOut: uint64) =
   # Hot loop: peek the 9-bit literal entry directly (no per-symbol
   # refill/needValue calls while the buffer is comfortably full).
+  # Reserve output margin so literal stores avoid per-byte ensureCap.
   # Falls into decodeEntry for secondary/invalid entries & the tail.
   let litMask = (1'u64 shl LitBits) - 1'u64
   let distMask = (1'u64 shl DistBits) - 1'u64
   while true:
+    if outBuf.data.len - outBuf.len < 280:
+      let want = outBuf.len + 280
+      if maxOut > 0'u64 and uint64(want) > maxOut:
+        # Near the limit: grow only to the allowed max (+0 slack for
+        # literal; matches will still go through checkOut).
+        let allowed = int(maxOut)
+        if outBuf.data.len < allowed:
+          ensureCap(outBuf, allowed)
+      else:
+        ensureCap(outBuf, want)
     if br.cnt < 24:
       refill(br)
     if br.cnt >= LitBits:
@@ -499,7 +510,19 @@ proc inflateBlockInto(br: var FastBR; outBuf: var GrowBuf;
             raise packitCodec("Invalid literal/length code")
           if (e and LitFlag) != 0'u32:
             checkOut(outBuf.len, 1, maxOut)
-            appendByteGB(outBuf, byte(e shr 16))
+            outBuf.data[outBuf.len] = byte(e shr 16)
+            inc outBuf.len
+            # Emit a second literal in the same reload when possible.
+            if br.cnt >= LitBits and outBuf.data.len - outBuf.len >= 1:
+              let eLit2 = tabs.lit.entries[int(br.buf and litMask)]
+              if eLit2 != 0'u32 and (eLit2 and SubFlag) == 0'u32 and
+                 (eLit2 and LitFlag) != 0'u32 and (eLit2 and InvalidFlag) == 0'u32:
+                let n2 = int(eLit2 and 0xff'u32)
+                if n2 >= 1 and n2 <= 15 and (br.cnt >= 40 or br.availReal() >= n2):
+                  dropN(br, n2)
+                  checkOut(outBuf.len, 1, maxOut)
+                  outBuf.data[outBuf.len] = byte(eLit2 shr 16)
+                  inc outBuf.len
             continue
           if (e and EobFlag) != 0'u32:
             break
@@ -531,7 +554,10 @@ proc inflateBlockInto(br: var FastBR; outBuf: var GrowBuf;
       raise packitCodec("Invalid literal/length code")
     if (e2 and LitFlag) != 0'u32:
       checkOut(outBuf.len, 1, maxOut)
-      appendByteGB(outBuf, byte(e2 shr 16))
+      if outBuf.len >= outBuf.data.len:
+        ensureCap(outBuf, outBuf.len + 1)
+      outBuf.data[outBuf.len] = byte(e2 shr 16)
+      inc outBuf.len
     elif (e2 and EobFlag) != 0'u32:
       break
     elif e2 == 0'u32:
