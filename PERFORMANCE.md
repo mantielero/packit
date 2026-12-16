@@ -63,9 +63,11 @@ because the matcher does not scale with level yet). Synthetic cases
 below remain stress tests only.
 
 Real-corpus decompression (same bench, inflate of libdeflate-compressed
-streams, median 7): aggregate **1.84x / 2.09x / 2.01x** (L1/L6/L9) vs
-libdeflate decompression. This misses the <=1.2x section-6 threshold
-and is the baseline for Task 1 (real-data inflate).
+streams, median 7): aggregate **1.53x / 1.67x / 1.63x** (L1/L6/L9) vs
+libdeflate decompression (improved from 1.84x / 2.09x / 2.01x baseline
+after a margin-guarded literal hot loop and an inlined match-copy
+fast path; noisy across runs, but consistently ~1.5-1.7x). This still
+misses the <=1.2x section-6 threshold and remains the Task 1 gap.
 
 ## How to reproduce
 

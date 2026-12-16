@@ -401,21 +401,14 @@ proc checkOut(curLen: int; add: int; maxOut: uint64) =
   if maxOut > 0'u64 and uint64(curLen) + uint64(add) > maxOut:
     raise packitLimit("Decompressed size exceeds limit (" & $maxOut & " bytes)")
 
-proc copyMatchInto(outBuf: var GrowBuf; dist, length: int; maxOut: uint64) =
-  if dist <= 0 or dist > outBuf.len:
-    raise packitCodec("Invalid back-reference distance")
-  checkOut(outBuf.len, length, maxOut)
-  let start = outBuf.len - dist
-  let oldLen = outBuf.len
-  ensureCap(outBuf, oldLen + length)
-  outBuf.len = oldLen + length
+template copyMatchBody(outBuf: var GrowBuf; start, oldLen, length, dist: int) =
+  ## Raw match copy. Caller must have validated dist/length and
+  ## ensured `oldLen + length <= outBuf.data.len`.
+  let stop = oldLen + length
+  outBuf.len = stop
   if dist >= 8 and length >= 8:
-    # Word copies only while a full word fits before `stop` (no
-    # overrun past the grown tail); `dist >= 8` guarantees the 8
-    # source bytes are already final. Remainder goes bytewise.
     var s = start
     var q = oldLen
-    let stop = oldLen + length
     while q + 8 <= stop:
       var w: uint64
       copyMem(addr w, addr outBuf.data[s], 8)
@@ -427,9 +420,6 @@ proc copyMatchInto(outBuf: var GrowBuf; dist, length: int; maxOut: uint64) =
       inc q
       inc s
   else:
-    # Overlapping (dist < length, or short): expand one period
-    # bytewise into a small stack template, then tile it.
-    let stop = oldLen + length
     var q = oldLen
     if dist < length and length >= 16:
       var tmpl: array[32, byte]
@@ -451,6 +441,17 @@ proc copyMatchInto(outBuf: var GrowBuf; dist, length: int; maxOut: uint64) =
         outBuf.data[q] = outBuf.data[s]
         inc q
         inc s
+
+proc copyMatchInto(outBuf: var GrowBuf; dist, length: int; maxOut: uint64) =
+  if dist <= 0 or dist > outBuf.len:
+    raise packitCodec("Invalid back-reference distance")
+  checkOut(outBuf.len, length, maxOut)
+  let start = outBuf.len - dist
+  let oldLen = outBuf.len
+  let need = oldLen + length
+  if need > outBuf.data.len:
+    ensureCap(outBuf, need)
+  copyMatchBody(outBuf, start, oldLen, length, dist)
 
 proc inflateStoredInto(br: var FastBR; outBuf: var GrowBuf; maxOut: uint64) =
   alignByte(br)
@@ -487,6 +488,8 @@ proc inflateBlockInto(br: var FastBR; outBuf: var GrowBuf;
   let litMask = (1'u64 shl LitBits) - 1'u64
   let distMask = (1'u64 shl DistBits) - 1'u64
   while true:
+    # Reserve margin for one full symbol (literal or 258-byte match +
+    # overlap tail). The common case skips ensureCap/copyMatchInto.
     if outBuf.data.len - outBuf.len < 280:
       let want = outBuf.len + 280
       if maxOut > 0'u64 and uint64(want) > maxOut:
@@ -539,7 +542,15 @@ proc inflateBlockInto(br: var FastBR; outBuf: var GrowBuf;
               if (d and InvalidFlag) != 0'u32:
                 raise packitCodec("Invalid distance code")
               let dist = int(d shr 16) + br.readN(int((d shr 8) and 0xff'u32))
-              copyMatchInto(outBuf, dist, length, maxOut)
+              if dist <= 0 or dist > outBuf.len:
+                raise packitCodec("Invalid back-reference distance")
+              checkOut(outBuf.len, length, maxOut)
+              let start = outBuf.len - dist
+              let oldLen = outBuf.len
+              if oldLen + length <= outBuf.data.len:
+                copyMatchBody(outBuf, start, oldLen, length, dist)
+              else:
+                copyMatchInto(outBuf, dist, length, maxOut)
               continue
           # fall through to the checked decoder for distances
           let d2 = decodeEntry(br, tabs.dist, "distance")
