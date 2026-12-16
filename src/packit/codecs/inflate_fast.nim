@@ -234,22 +234,20 @@ template dropN(br: var FastBR; n: int) =
   br.cnt -= n
 
 
-proc needValue(br: var FastBR; n: int) =
-  ## Ensure `n` *real* bits are available for a value read.
-  ## `br.cnt` counts real bits only (refill never loads padding), so a
-  ## buffered count is authoritative.
-  if br.cnt >= n:
-    return
-  refill(br)
+template needValue(br: var FastBR; n: int) =
+  ## Ensure `n` real bits are available for a value read.
   if br.cnt < n:
-    raise packitCodec("Unexpected end of deflate stream")
+    refill(br)
+    if br.cnt < n:
+      raise packitCodec("Unexpected end of deflate stream")
 
-proc readN(br: var FastBR; n: int): int =
+proc readN(br: var FastBR; n: int): int {.inline.} =
   if n == 0:
     return 0
   if br.cnt < n:
     refill(br)
-  needValue(br, n)
+    if br.cnt < n:
+      raise packitCodec("Unexpected end of deflate stream")
   result = int(br.buf and ((1'u64 shl n) - 1'u64))
   dropN(br, n)
 
@@ -263,7 +261,7 @@ proc consumedBytes(br: FastBR; realLen: int): int =
 proc alignByte(br: var FastBR) =
   dropN(br, br.cnt and 7)
 
-proc decodeEntry(br: var FastBR; t: FastTable; what: string): uint32 =
+proc decodeEntry(br: var FastBR; t: FastTable; what: string): uint32 {.inline.} =
   if t.empty:
     raise packitCodec("Empty Huffman tree (" & what & ")")
   # Peek may read past the last real bit (zero-filled): the symbol is
@@ -304,7 +302,7 @@ proc decodeEntry(br: var FastBR; t: FastTable; what: string): uint32 =
   dropN(br, nbits)
   e
 
-proc decodeCodeLenLengthsInto(br: var FastBR; lens: var openArray[int]) =
+proc decodeCodeLenLengthsInto(br: var FastBR; lens: var openArray[int]) {.inline.} =
   ## Fill `lens` (length+distance alphabet) using the fast code-length
   ## table; validates repeats.
   var clLens: array[19, int]
@@ -346,7 +344,7 @@ proc decodeCodeLenLengthsInto(br: var FastBR; lens: var openArray[int]) =
     else:
       raise packitCodec("Invalid code length symbol")
 
-proc buildFastPair*(br: var FastBR): FastBlockTables =
+proc buildFastPair*(br: var FastBR): FastBlockTables {.inline.} =
   ## Dynamic block header: HLIT/HDIST/HCLEN + code lengths.
   let hlit = br.readN(5) + 257
   let hdist = br.readN(5) + 1
