@@ -423,7 +423,15 @@ chain early-exit, distributed stored-first probe,
 flushing. Tried and reverted by measurement: 16 KiB window,
 period strided insertion, hash dedup, shorter `maxChain`, 4-way
 bucket, insertion from `i=1`, narrow 1-step lazy, 16 KiB decision
-sub-blocks. **Threshold not met on mixed** (levels 1 and 6) — it is
+sub-blocks. Also reverted 2026-12-17 (isolated Task C1): a level-1
+fast block choice that skipped optimal dynamic-Huffman planning and
+emitted stored/fixed only. Real-corpus release/ORC median 9
+(`bench_real_codec_compare`): L1 time geo 2.14x -> 1.92x but text
+absolute was within noise (60.2 -> 59.5 ms), while size regressed
+geo 1.040x -> 1.177x (text 1.058x -> 1.245x; binary/json/tar
++0.10-0.19). Dynamic Huffman planning is therefore size-load-bearing
+and is not the L1 time bottleneck; the experiment was discarded, not
+committed. **Threshold not met on mixed** (levels 1 and 6) — it is
 not lowered; the figures are reported.
 
 | Case | Level | pure (ms) | libdeflate (ms) | ratio |
