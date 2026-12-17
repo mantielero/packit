@@ -103,6 +103,32 @@ ZIPPY=$(nimble path zippy | head -n1)
 nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" benchmarks/bench_inflate_fast2.nim
 ```
 
+## Incremental streaming (Task A2) — InflateStream vs libdeflate
+
+`benchmarks/bench_inflate_stream_corpus.nim`, 64 KiB input chunks, median 9,
+release/ORC, real corpus. Ratio is InflateStream time over direct libdeflate
+known-size preallocated decompress (lower is better); before = previous
+`inflate_fast` block core, after = persistent resumable `inflate_state`
+core, same committed script and machine (2026-12-17).
+
+| File | Before | After |
+|---|---:|---:|
+| text.nim.md | 10.72x | 5.17x |
+| already.gz | 6.35x | 5.08x |
+| binary.bin | 5.88x | 4.28x |
+| data.csv | 5.40x | 4.63x |
+| data.json | 6.18x | 4.97x |
+| sources.tar | 6.21x | 4.68x |
+| **geo mean** | **6.60x** | **4.79x** |
+
+Whole-input and 1-byte/4 KiB feeds improve much more: the old path re-decoded
+an incomplete block on every chunk boundary and re-copied the buffered input
+per block; the persistent core suspends/resumes at symbol boundaries and
+keeps one compacted input tail. Covered by
+`tests/test_inflate_incremental.nim`. Known-size whole-buffer fast2 is
+unchanged (~1.12-1.15x). ARM and the final per-class/meta thresholds are
+pending.
+
 ## Deflate compression — real corpus (packit and zippy vs libdeflate)
 
 Median of 9, release/ORC, same corpus files and levels for all three codecs
@@ -194,11 +220,14 @@ reusable decode tables.
 
 ## Current limitations
 
-- Task A1 covers the known-size whole-buffer path only
-  (`inflateInto(..., expectedSize)` and `DeflateCodec` with
-  `opts.expectedSize`). Incremental `InflateStream`, sink/streaming paths,
-  and unknown-size `inflateConsumed` still use the previous
-  `inflate_fast.nim` implementation.
+- Known-size whole-buffer (Task A1, `inflateInto(..., expectedSize)` /
+  `DeflateCodec` with `opts.expectedSize`) uses `inflate_fast2`. Task A2
+  moved the incremental `InflateStream`, the sink path
+  (`inflateToSinkConsumed`) and the unknown-size growable `inflateInto`
+  onto the persistent resumable `inflate_state.nim` core (reusing the
+  fast2 tables); `inflate_fast.nim` and the bit-by-bit reference remain
+  fallback/oracle. The raw `inflateConsumed` seq API still goes through
+  the `inflate_fast` fallback engine.
 - ARM measurements are pending; do not treat the x86_64 figures as final
   threshold proof.
 - Compression, CRC32 and the remaining roadmap items are tracked in

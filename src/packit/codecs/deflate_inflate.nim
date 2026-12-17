@@ -9,6 +9,7 @@ import ./codec_base
 import ./deflate_common
 import ./inflate_fast
 import ./inflate_fast2
+import ./inflate_state
 export deflate_common
 
 # Inflate (decompression)
@@ -220,7 +221,7 @@ proc inflateInto*(input: openArray[byte]; dst: var seq[byte];
     return r.output.len
   else:
     try:
-      return inflateFastInto(input, dst, maxOut).written
+      return inflateStatefulInto(input, dst, maxOut)
     except PackitUnsupportedError:
       let r = inflateConsumedRef(input, maxOut)
       dst = r.output
@@ -386,7 +387,7 @@ proc inflateToSinkConsumed*(input: openArray[byte]; sink: DataSink;
     inflateToSinkConsumedRef(input, sink, maxOut)
   else:
     try:
-      inflateFastToSinkConsumed(input, sink, maxOut)
+      inflateStatefulConsumed(input, sink, maxOut)
     except PackitUnsupportedError:
       inflateToSinkConsumedRef(input, sink, maxOut)
 

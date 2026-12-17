@@ -24,24 +24,24 @@ import ./codec_base
 {.push boundChecks: off, overflowChecks: off, rangeChecks: off.}
 
 const
-  LitFlag = 1'u32 shl 31
-  ExcFlag = 1'u32 shl 15
-  SubFlag = 1'u32 shl 14
-  EobFlag = 1'u32 shl 13
-  InvalidFlag = 1'u32 shl 12
-  InvalidEntry = ExcFlag or InvalidFlag
-  LitBits = 11
-  DistBits = 8
-  PreBits = 7
+  LitFlag* = 1'u32 shl 31
+  ExcFlag* = 1'u32 shl 15
+  SubFlag* = 1'u32 shl 14
+  EobFlag* = 1'u32 shl 13
+  InvalidFlag* = 1'u32 shl 12
+  InvalidEntry* = ExcFlag or InvalidFlag
+  LitBits* = 11
+  DistBits* = 8
+  PreBits* = 7
   LitEnough = 2048 + 288 * 16
   DistEnough = 256 + 32 * 128
   PreEnough = 128
-  LBase = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258]
-  LExt  = [0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0]
-  DBase = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577]
-  DExt  = [0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13]
-  CodeLenOrder = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15]
-  BitMasks = block:
+  LBase* = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258]
+  LExt*  = [0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0]
+  DBase* = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577]
+  DExt*  = [0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13]
+  CodeLenOrder* = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15]
+  BitMasks* = block:
     var a: array[32, uint32]
     for i in 0 .. 31:
       a[i] = uint32((1'u64 shl i) - 1'u64)
@@ -57,15 +57,15 @@ const
     a
 
 type
-  Fast2Table = object
-    bits: int
-    entries: seq[uint32]   # main table followed by subtables
-    empty: bool
+  Fast2Table* = object
+    bits*: int
+    entries*: seq[uint32]   # main table followed by subtables
+    empty*: bool
 
-  Fast2Tables = object
-    lit: Fast2Table
-    dist: Fast2Table
-    pre: Fast2Table
+  Fast2Tables* = object
+    lit*: Fast2Table
+    dist*: Fast2Table
+    pre*: Fast2Table
 
   BR2 = object
     pos: int      # next byte to load
@@ -147,7 +147,7 @@ proc reverseCode(c, l: int): int {.inline.} =
   ((int(Reverse8[c and 0xff]) shl 8) or
    int(Reverse8[(c shr 8) and 0x7f])) shr (16 - l)
 
-proc initTables(tabs: var Fast2Tables) =
+proc initTables*(tabs: var Fast2Tables) =
   tabs.lit.bits = LitBits
   tabs.lit.entries = newSeqUninit[uint32](LitEnough)
   tabs.lit.empty = false
@@ -158,7 +158,7 @@ proc initTables(tabs: var Fast2Tables) =
   tabs.pre.entries = newSeqUninit[uint32](PreEnough)
   tabs.pre.empty = false
 
-proc buildTable(t: var Fast2Table; lens: openArray[int]; tableBits, kind: int) =
+proc buildTable*(t: var Fast2Table; lens: openArray[int]; tableBits, kind: int) =
   if lens.len == 0:
     raise packitCodec("Empty Huffman alphabet")
   if lens.len > 320:
@@ -308,7 +308,7 @@ proc buildTable(t: var Fast2Table; lens: openArray[int]; tableBits, kind: int) =
       t.entries[idx] = fill
       i += step
 
-proc buildFixedTables(tabs: var Fast2Tables) =
+proc buildFixedTables*(tabs: var Fast2Tables) =
   var litLens: array[288, int]
   for i in 0 ..< 144: litLens[i] = 8
   for i in 144 ..< 256: litLens[i] = 9
@@ -428,7 +428,7 @@ proc buildDynamicTables(br: var BR2; ip: ptr UncheckedArray[byte];
   buildTable(tabs.lit, lens.toOpenArray(0, hlit - 1), LitBits, 0)
   buildTable(tabs.dist, lens.toOpenArray(hlit, numLens - 1), DistBits, 1)
 
-proc copyMatchFast(op: ptr UncheckedArray[byte]; o: int;
+proc copyMatchFast*(op: ptr UncheckedArray[byte]; o: int;
                    dist, length: int): int {.inline.} =
   # Fast-loop match copy. Unrolls word copies like libdeflate and may
   # write past the match end; the caller's 320-byte output margin keeps
