@@ -1,27 +1,43 @@
-## ZIP container benchmark (packit) - comparable to zip2 bench.
-## Run: nim c -r -d:release --path:src --mm:orc benchmarks/bench_zip_compare.nim
-import std/[times, strformat, os]
+## Real-corpus ZIP container benchmark (packit) - comparable to zip2 bench.
+##
+## Build the corpus first:  nim c -r benchmarks/make_corpus.nim
+## Run:
+##   nim c -r -d:release --path:src --mm:orc benchmarks/bench_zip_compare.nim
+##
+## The archive contains every non-empty file in `benchmarks/corpus` as one
+## deflate-6 entry (and the same with store). `benchmarks/zip2bench_main.rs`
+## builds and reads the same archive layout with zip2-rs.
+import std/[times, strformat, os, algorithm]
 import packit
 
-proc bytes(s: string): seq[byte] =
-  result = newSeq[byte](s.len)
-  if s.len > 0: copyMem(addr result[0], unsafeAddr s[0], s.len)
+const CorpusDir = "benchmarks/corpus"
 
-proc makePayload(size: int): seq[byte] =
-  result = newSeq[byte](size)
-  let pattern = bytes("The quick brown fox jumps over the lazy dog. Packit ZIP benchmark. ")
-  for i in 0 ..< size:
-    result[i] = pattern[i mod pattern.len]
+proc loadCorpus(): seq[tuple[name: string, data: seq[byte]]] =
+  var files: seq[string] = @[]
+  for f in walkDirRec(CorpusDir):
+    files.add(f)
+  files.sort()
+  for path in files:
+    let data = cast[seq[byte]](readFile(path))
+    if data.len > 0:
+      result.add((extractFilename(path), data))
 
-proc benchZip(label: string; payload: seq[byte]; entries: int; compression: CodecKind) =
+proc benchZip(label: string; files: seq[tuple[name: string, data: seq[byte]]];
+              compression: CodecKind) =
   let tmp = getTempDir() / "packit_bench_cmp.zip"
   defer:
     if fileExists(tmp): removeFile(tmp)
 
+  let totalExpected = block:
+    var total = 0
+    for (_, data) in files: total += data.len
+    total
+
   let t0 = cpuTime()
-  var w = newZipFileWriter(tmp, ZipWriteOptions(compression: compression, level: CompressionLevel(6)))
-  for i in 0 ..< entries:
-    w.addEntry("file_" & $i & ".txt", payload, compression = compression)
+  var w = newZipFileWriter(tmp, ZipWriteOptions(compression: compression,
+                                                level: CompressionLevel(6)))
+  for (name, data) in files:
+    w.addEntry(name, data, compression = compression)
   w.close()
   let t1 = cpuTime()
 
@@ -33,14 +49,12 @@ proc benchZip(label: string; payload: seq[byte]; entries: int; compression: Code
     if e.kind == ekFile:
       total += z.readEntryData(e.name).len
   let t3 = cpuTime()
-  doAssert total == payload.len * entries
-  echo fmt"packit-zip {label:20} write={(t1-t0)*1000:8.2f} ms  read={(t3-t2)*1000:8.2f} ms  archive={archiveSize:10} bytes  entries={entries}"
+  doAssert total == totalExpected
+  echo fmt"packit-zip {label:20} write={(t1-t0)*1000:8.2f} ms  read={(t3-t2)*1000:8.2f} ms  archive={archiveSize:10} bytes  entries={files.len}"
 
 when isMainModule:
-  let p1 = makePayload(1024)        # 1 KiB
-  let p64 = makePayload(64 * 1024)   # 64 KiB
-  let p1m = makePayload(1024 * 1024) # 1 MiB
-  benchZip("1KiB x 100 deflate", p1, 100, ccDeflate)
-  benchZip("64KiB x 20 deflate", p64, 20, ccDeflate)
-  benchZip("1MiB x 5 deflate", p1m, 5, ccDeflate)
-  benchZip("1MiB x 5 store", p1m, 5, ccStore)
+  if not dirExists(CorpusDir):
+    quit("corpus missing: run `nim c -r benchmarks/make_corpus.nim` first")
+  let files = loadCorpus()
+  benchZip("real corpus deflate-6", files, ccDeflate)
+  benchZip("real corpus store", files, ccStore)

@@ -1,5 +1,11 @@
 # Benchmarks
 
+> **Historical snapshot (2026-12-12, synthetic micro-cases).** Current
+> comparisons use the deterministic real corpus and live in
+> `PERFORMANCE.md`; methodology/history is in `PERFORMANCE_HISTORY.md`.
+> Some benchmark commands below were later converted to the real corpus
+> and no longer reproduce these old synthetic tables.
+
 Quick, non-statistical single-run benchmarks on the same machine.
 
 - Date: 2026-12-12 (updated)

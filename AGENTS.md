@@ -46,7 +46,7 @@ This plan supersedes the previous policy wherever they conflict (including the v
 ### Workflow notes (agent sessions)
 
 - Project text (code comments, markdown docs, commit messages) is written in **English**; conversation with the user may be in Spanish.
-- `PERFORMANCE.md` is the concise current snapshot (packit vs libdeflate, zippy, zip2); historical detail/methodology/evolution lives in `PERFORMANCE_HISTORY.md`.
+- `PERFORMANCE.md` is the concise current real-corpus snapshot (packit vs libdeflate, zippy, zip2); historical detail/methodology/evolution lives in `PERFORMANCE_HISTORY.md`. Synthetic micro-benchmarks are history/stress only, not current comparisons.
 - Do not commit build artifacts (`.gitignore` already covers compiled test/bench binaries). `.commandcode/` is local session state and is never committed.
 - Commit only validated states: `nimble test` green (ORC) and the ARC key suites green.
 

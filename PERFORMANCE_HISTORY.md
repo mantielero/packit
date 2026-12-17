@@ -362,6 +362,15 @@ libdeflate, limits/mismatch/truncation/empty/Into), full `nimble test`
 3000 junk) through the integrated path in release and debug/checks builds.
 CI now runs `test_inflate_fast2` in the main matrix and in pure mode.
 
+Real-corpus benchmark set used for the current snapshot:
+`bench_inflate_fast2.nim` (packit fast2 vs libdeflate vs zippy),
+`bench_inflate_direct.nim` (integrated known-size path),
+`bench_real_corpus.nim` (compression/decompression per class/level),
+`bench_real_codec_compare.nim` (real-corpus compression packit/libdeflate/
+zippy + CRC32), `bench_zip_compare.nim` + `zip2bench_main.rs` (real-corpus
+ZIP end-to-end). The older `bench_compare.nim` synthetic micro-cases and
+`RESULTS.md` synthetic tables are kept as history only.
+
 ## Task B — Own compressor output size (`deflate_dyn`)
 
 One-shot path `src/packit/codecs/deflate_dyn.nim`: greedy

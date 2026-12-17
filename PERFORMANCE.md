@@ -51,69 +51,73 @@ ZIPPY=$(nimble path zippy | head -n1)
 nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" benchmarks/bench_inflate_fast2.nim
 ```
 
-## Deflate compression — real corpus (packit / libdeflate)
+## Deflate compression — real corpus (packit and zippy vs libdeflate)
 
-Pure-Nim `deflateDynCompress` vs libdeflate; each cell is
-`time ratio / size ratio` (lower is better for both). Compression was not
-changed by the Task A1 decompression integration.
+Median of 9, release/ORC, same corpus files and levels for all three codecs
+(`benchmarks/bench_real_codec_compare.nim`), every compression output
+round-trip checked. Cells are ratios against libdeflate (lower is better);
+packit is the pure-Nim codec (`newDeflateCodec`), zippy is 0.10.20.
+Compression was not changed by Task A1.
+
+Time ratio (packit / zippy):
 
 | Class | L1 | L6 | L9 |
 |---|---:|---:|---:|
-| text | 3.04x / 1.058x | 1.56x / 1.046x | 0.71x / 1.056x |
-| binary | 3.17x / 1.039x | 1.87x / 1.074x | 0.85x / 1.081x |
-| json-csv | 3.39x / 1.045x | 1.50x / 1.060x | 0.36x / 1.085x |
-| tar | 3.20x / 1.053x | 1.61x / 1.038x | 0.64x / 1.053x |
-| compressed | 0.30x / 1.001x | 0.19x / 1.001x | 0.19x / 1.001x |
-| **overall geo mean** | **2.17x / 1.040x** | **1.12x / 1.046x** | **0.46x / 1.060x** |
+| text | 2.90x / 1.08x | 1.58x / 1.72x | 0.71x / 1.09x |
+| binary | 3.22x / 0.79x | 1.96x / 2.01x | 0.83x / 3.12x |
+| json-csv | 3.17x / 1.12x | 1.62x / 1.45x | 0.36x / 0.56x |
+| tar | 3.11x / 1.07x | 1.62x / 1.54x | 0.64x / 1.49x |
+| compressed | 0.30x / 0.07x | 0.19x / 1.69x | 0.19x / 1.68x |
+| **overall geo mean** | **2.11x / 0.65x** | **1.16x / 1.63x** | **0.46x / 1.18x** |
+
+Size ratio (packit / zippy):
+
+| Class | L1 | L6 | L9 |
+|---|---:|---:|---:|
+| text | 1.058x / 1.193x | 1.046x / 1.052x | 1.056x / 1.057x |
+| binary | 1.039x / 1.097x | 1.074x / 1.106x | 1.081x / 1.110x |
+| json-csv | 1.045x / 1.137x | 1.060x / 1.056x | 1.085x / 1.076x |
+| tar | 1.053x / 1.177x | 1.038x / 1.032x | 1.053x / 1.039x |
+| compressed | 1.001x / 1.001x | 1.001x / 1.001x | 1.001x / 1.001x |
+| **overall geo mean** | **1.040x / 1.122x** | **1.046x / 1.050x** | **1.060x / 1.059x** |
 
 Compression time/size thresholds remain **not met** on the real corpus.
-
-## Raw DEFLATE codec — packit pure vs zippy (1 MiB synthetic, single run)
-
-`benchmarks/bench_compare.nim` (not an acceptance benchmark). Times include
-the codec call; packit decompression uses `-d:packitPure` and the known-size
-whole-buffer path.
-
-| Case | Impl | Comp (ms) | Decomp (ms) | Size (B) | Ratio |
-|---|---|---:|---:|---:|---:|
-| text-1MiB | packit | 2.34 | 0.54 | 3,685 | 0.35% |
-| text-1MiB | zippy | 1.31 | 0.85 | 3,637 | 0.35% |
-| random-1MiB | packit | 2.94 | 0.05 | 1,048,676 | 100.01% |
-| random-1MiB | zippy | 16.20 | 0.58 | 1,048,661 | 100.01% |
-| zeros-1MiB | packit | 2.63 | 0.09 | 1,078 | 0.10% |
-| zeros-1MiB | zippy | 1.52 | 0.18 | 1,033 | 0.10% |
+A quick single-run real-corpus packit-vs-zippy check is also available via
+`benchmarks/bench_compare.nim`.
 
 ```bash
+nim c -r benchmarks/make_corpus.nim
 ZIPPY=$(nimble path zippy | head -n1)
-nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" benchmarks/bench_compare.nim
+nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" benchmarks/bench_real_codec_compare.nim
 ```
 
-## ZIP end-to-end — packit vs zip2-rs (single run each)
+## ZIP end-to-end — real corpus (packit vs zip2-rs, single run each)
 
-`benchmarks/bench_zip_compare.nim` (packit) and
-`benchmarks/zip2bench_main.rs` (Rust `zip = 2`, `--release`):
+`benchmarks/bench_zip_compare.nim` (packit, default vendored libdeflate) and
+`benchmarks/zip2bench_main.rs` (Rust `zip = 2`, `--release`). Both archives
+contain all 6 non-empty `benchmarks/corpus` files.
 
-| Case | Impl | Write (ms) | Read (ms) | Archive (B) |
-|---|---|---:|---:|---:|
-| 1KiB x 100 deflate | packit | 10.07 | 1.12 | 17,702 |
-| 1KiB x 100 deflate | zip2-rs | 11.90 | 1.01 | 17,702 |
-| 64KiB x 20 deflate | packit | 4.98 | 0.43 | 8,062 |
-| 64KiB x 20 deflate | zip2-rs | 5.01 | 0.68 | 8,062 |
-| 1MiB x 5 deflate | packit | 10.57 | 1.04 | 18,887 |
-| 1MiB x 5 deflate | zip2-rs | 12.16 | 3.36 | 18,692 |
-| 1MiB x 5 store | packit | 3.06 | 2.25 | 5,243,382 |
-| 1MiB x 5 store | zip2-rs | 2.51 | 1.33 | 5,243,382 |
+| Case | Impl | Write (ms) | Read (ms) | Archive (B) | Entries |
+|---|---|---:|---:|---:|---:|
+| real corpus deflate-6 | packit | 97.06 | 13.67 | 3,701,537 | 6 |
+| real corpus deflate-6 | zip2-rs | 271.41 | 22.09 | 3,714,664 | 6 |
+| real corpus store | packit | 5.64 | 4.07 | 9,596,652 | 6 |
+| real corpus store | zip2-rs | 4.75 | 4.97 | 9,596,652 | 6 |
 
 ```bash
+nim c -r benchmarks/make_corpus.nim
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_zip_compare.nim
 # zip2: build benchmarks/zip2bench_main.rs in a cargo project with
-# zip = { version = "2", default-features = false, features = ["deflate"] }
+# zip = { version = "2", default-features = false, features = ["deflate"] },
+# run from the repository root.
 ```
 
-## CRC32 (unchanged by Task A1)
+## CRC32 — real corpus
 
-16 MiB, median of 7: own PCLMULQDQ/SSE4.1 folding CRC 1.17 ms vs
-libdeflate 0.79 ms (**1.49x**); the <=1.2x threshold is not met.
+Concatenated corpus bytes (9,596,056 B), median of 9, same
+`bench_real_codec_compare` run: own PCLMULQDQ/SSE4.1 folding CRC
+0.642 ms vs libdeflate 0.320 ms (**2.01x**); the <=1.2x threshold is not
+met.
 
 ## Memory usage — text.nim.md L6 single decode
 
