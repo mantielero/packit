@@ -87,6 +87,19 @@ const
   ZstdEContinue = 0
   ZstdEFlush = 1
   ZstdEEnd = 2
+  ZstdMaxExpansionRatio = 32768'u64
+  ZstdExpansionSlack = 128'u64 * 1024'u64
+
+proc maxZstdExpandedSize(inputLen: int): uint64 =
+  ## Conservative upper bound for a zstd frame of `inputLen` bytes
+  ## (blocks are <=128 KiB and an RLE block payload is one byte).
+  if inputLen <= 0:
+    return ZstdExpansionSlack
+  let n = uint64(inputLen)
+  if n > (high(uint64) - ZstdExpansionSlack) div ZstdMaxExpansionRatio:
+    high(uint64)
+  else:
+    n * ZstdMaxExpansionRatio + ZstdExpansionSlack
 
 proc checkZstd(result: csize_t; context: string) =
   if cZstdIsError(result) != 0'u32:
@@ -132,7 +145,7 @@ method compress*(c: ZstdCodec; input: openArray[byte];
   result.setLen(int(n))
 
 method decompress*(c: ZstdCodec; input: openArray[byte];
-                   opts: CodecOptions = defaultCodecOptions()): seq[byte] =
+                   opts: CodecOptions = defaultCodecOptions()): seq[byte] {.gcsafe.} =
   if input.len == 0:
     raise packitCodec("zstd decompress failed: empty input")
   let contentSize = cZstdGetFrameContentSize(unsafeAddr input[0],
@@ -146,14 +159,37 @@ method decompress*(c: ZstdCodec; input: openArray[byte];
     raise packitLimit("Decompressed size exceeds limit (" &
       $opts.maxDecompressedSize & " bytes)")
   if contentSize == ZstdContentsizeUnknown:
-    # Fall back to streaming decompression into a growing buffer.
+    # Streaming fallback into a growing buffer (bounded by maxDecompressedSize).
+    let dctx = cZstdCreateDCtx()
+    if dctx.isNil:
+      raise packitCodec("zstd decompress failed: cannot create decompression context")
+    defer:
+      discard cZstdFreeDCtx(dctx)
+    let srcPtr = unsafeAddr input[0]
+    var inBuf = ZstdInBuffer(src: srcPtr, size: csize_t(input.len), pos: 0)
+    var outChunk = newSeq[byte](int(cZstdDStreamOutSize()))
     var sinkData: seq[byte] = @[]
-    let sink: DataSink = proc(chunk: openArray[byte]) =
-      if chunk.len > 0:
-        sinkData.add(chunk)
-    discard c.decompressToSink(input, sink, opts)
+    while inBuf.pos < inBuf.size:
+      var outBuf = ZstdOutBuffer(dst: addr outChunk[0],
+                                 size: csize_t(outChunk.len), pos: 0)
+      let ret = cZstdDecompressStream(dctx, addr outBuf, addr inBuf)
+      checkZstd(ret, "decompressStream")
+      if outBuf.pos > 0:
+        let n = int(outBuf.pos)
+        if opts.maxDecompressedSize > 0'u64 and
+           uint64(sinkData.len) + uint64(n) > opts.maxDecompressedSize:
+          raise packitLimit("Decompressed size exceeds limit (" &
+            $opts.maxDecompressedSize & " bytes)")
+        let oldLen = sinkData.len
+        sinkData.setLen(oldLen + n)
+        copyMem(addr sinkData[oldLen], addr outChunk[0], n)
     return sinkData
-  result = newSeq[byte](int(contentSize))
+  let declared = uint64(contentSize)
+  if declared > uint64(high(int)):
+    raise packitLimit("Decompressed size exceeds limit")
+  if declared > maxZstdExpandedSize(input.len):
+    raise packitCodec("zstd frame content size exceeds maximum expansion for input")
+  result = newSeqUninit[byte](int(declared))
   let dstPtr = if result.len == 0: nil else: addr result[0]
   let n = cZstdDecompress(dstPtr, csize_t(result.len),
                           unsafeAddr input[0], csize_t(input.len))

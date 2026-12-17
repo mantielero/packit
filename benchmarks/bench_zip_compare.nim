@@ -7,10 +7,20 @@
 ## The archive contains every non-empty file in `benchmarks/corpus` as one
 ## deflate-6 entry (and the same with store). `benchmarks/zip2bench_main.rs`
 ## builds and reads the same archive layout with zip2-rs.
-import std/[times, strformat, os, algorithm]
+import std/[times, strformat, os, algorithm, strutils]
 import packit
 
 const CorpusDir = "benchmarks/corpus"
+
+proc vmHwmKb(): int =
+  when defined(linux):
+    if fileExists("/proc/self/status"):
+      for line in lines("/proc/self/status"):
+        if line.startsWith("VmHWM:"):
+          let parts = line.splitWhitespace()
+          if parts.len >= 2:
+            return parseInt(parts[1])
+  -1
 
 proc loadCorpus(): seq[tuple[name: string, data: seq[byte]]] =
   var files: seq[string] = @[]
@@ -58,3 +68,6 @@ when isMainModule:
   let files = loadCorpus()
   benchZip("real corpus deflate-6", files, ccDeflate)
   benchZip("real corpus store", files, ccStore)
+  let hwm = vmHwmKb()
+  if hwm >= 0:
+    echo "vmhwm_kb=", hwm

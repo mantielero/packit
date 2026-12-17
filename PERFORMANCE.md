@@ -15,6 +15,57 @@ Packit's default deflate backend is still vendored libdeflate 1.26, so a
 default build is at ~1.0x libdeflate by construction. The packit figures
 below are the own-codec path (`-d:packitPure` / `inflate_fast2`).
 
+## Unified real-corpus comparison vs libdeflate
+
+All numbers below are measured on `benchmarks/corpus` (median 9 for raw
+DEFLATE; single run for ZIP end-to-end). Ratios are time/output ratios
+against libdeflate = 1.00x; lower is better; **bold** marks the best
+implementation in that column. L1/L6/L9.
+
+### Times (ratio vs libdeflate)
+
+| Implementation | Deflate compress L1/L6/L9 | Deflate decompress L1/L6/L9 | ZIP write/read L6 |
+|---|---:|---:|---:|
+| libdeflate / packit default backend | 1.00 / **1.00** / 1.00 | **1.00 / 1.00 / 1.00** | **1.00 / 1.00** |
+| packit own codec | 2.11 / 1.16 / **0.46** | 1.12 / 1.14 / 1.15 | - |
+| zippy | **0.65** / 1.63 / 1.18 | 2.11 / 1.95 / 1.91 | - |
+| zip2-rs | - | - | 2.68 / 1.53 |
+
+ZIP times use packit's default libdeflate backend as the libdeflate row.
+zip2-rs is a ZIP container (no raw-codec row); raw-codec benchmarks are
+packit own, libdeflate and zippy.
+
+### Compression efficiency (output bytes / libdeflate bytes)
+
+| Implementation | Deflate L1/L6/L9 | ZIP archive L6 |
+|---|---:|---:|
+| libdeflate / packit default backend | **1.000 / 1.000 / 1.000** | **1.000** |
+| packit own codec | 1.040 / 1.046 / 1.060 | - |
+| zippy | 1.122 / 1.050 / 1.059 | - |
+| zip2-rs | - | 1.004 |
+
+### Memory (peak RSS, KB; lower is better)
+
+| Implementation | Workload | Peak RSS (KB) | Delta vs input+output baseline | Best |
+|---|---|---:|---:|---|
+| libdeflate | raw decode text L6 | 10,360 | +136 | **decoder** |
+| packit integrated | raw decode text L6 | 11,976 | +1,752 | |
+| zippy | raw decode text L6 | 20,484 | +10,260 | |
+| packit ZIP default (libdeflate) | ZIP write+read real corpus | 29,052 | - | |
+| zip2-rs | ZIP write+read real corpus | 20,860 | - | **ZIP** |
+
+Raw-decode baseline (compressed input + decoded output only) is 10,224 KB;
+packit's extra RSS is dominated by the required padded compressed-input
+copy. ZIP memory includes all 9.6 MB of corpus input files loaded in the
+process (Linux `/proc/self/status` VmHWM; packit benchmark prints
+`vmhwm_kb`, zip2 Rust benchmark prints `vmhwm_kb`).
+
+Best per axis: **libdeflate** for raw-deflate decompression time/size and
+decoder memory; **zippy** for L1 compression time (but ~12% larger output);
+**packit own** for L9 compression time (but ~6% larger output);
+**packit ZIP with libdeflate backend** for ZIP write/read time and archive
+size; **zip2-rs** for ZIP process memory.
+
 ## Deflate decompression — real corpus (packit / libdeflate)
 
 Geometric mean per file class, integrated whole-buffer known-size path
@@ -40,7 +91,8 @@ repetition is pending.
 Zippy reference (whole-buffer pure-Nim API; its timing includes allocating
 the output because it has no known-size/preallocated inflate):
 fast2/zippy was 0.47-0.75x per class and **0.53x / 0.58x / 0.59x overall**
-(L1/L6/L9).
+(L1/L6/L9); directly against libdeflate on the same real corpus, zippy was
+**2.11x / 1.95x / 1.91x** slower.
 
 Reproduce:
 
@@ -99,10 +151,12 @@ contain all 6 non-empty `benchmarks/corpus` files.
 
 | Case | Impl | Write (ms) | Read (ms) | Archive (B) | Entries |
 |---|---|---:|---:|---:|---:|
-| real corpus deflate-6 | packit | 97.06 | 13.67 | 3,701,537 | 6 |
-| real corpus deflate-6 | zip2-rs | 271.41 | 22.09 | 3,714,664 | 6 |
-| real corpus store | packit | 5.64 | 4.07 | 9,596,652 | 6 |
-| real corpus store | zip2-rs | 4.75 | 4.97 | 9,596,652 | 6 |
+| real corpus deflate-6 | packit | 101.69 | 14.58 | 3,701,537 | 6 |
+| real corpus deflate-6 | zip2-rs | 272.40 | 22.35 | 3,714,664 | 6 |
+| real corpus store | packit | 5.82 | 4.15 | 9,596,652 | 6 |
+| real corpus store | zip2-rs | 4.79 | 5.34 | 9,596,652 | 6 |
+
+Peak RSS for the same runs (`VmHWM`): packit 29,052 KB, zip2-rs 20,860 KB.
 
 ```bash
 nim c -r benchmarks/make_corpus.nim

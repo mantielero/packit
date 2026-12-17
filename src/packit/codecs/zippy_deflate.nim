@@ -40,6 +40,11 @@ method compress*(c: ZippyDeflateCodec; input: openArray[byte];
 
 method decompress*(c: ZippyDeflateCodec; input: openArray[byte];
                    opts: CodecOptions = defaultCodecOptions()): seq[byte] =
+  # Never trust a declared size: validate limits/expansion before calling
+  # zippy (which allocates the whole output internally).
+  if opts.expectedSize > 0'u64 and input.len > 0:
+    discard validateDeclaredDeflateSize(input.len, opts.expectedSize,
+                                        opts.maxDecompressedSize)
   try:
     if input.len == 0:
       result = cast[seq[byte]](zippy.uncompress("", dataFormat = dfDeflate))

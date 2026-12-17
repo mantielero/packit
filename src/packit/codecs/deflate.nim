@@ -43,7 +43,9 @@ method decompress*(c: DeflateCodec; input: openArray[byte]; opts: CodecOptions =
       raise packitLimit("Decompressed size exceeds limit")
     if input.len == 0:
       return @[]
-    result = newSeqUninit[byte](int(opts.expectedSize))
+    let cap = validateDeclaredDeflateSize(input.len, opts.expectedSize,
+                                          opts.maxDecompressedSize)
+    result = newSeqUninit[byte](cap)
     discard inflateInto(input, result, opts.maxDecompressedSize, opts.expectedSize)
     return
   result = inflate(input, opts.maxDecompressedSize)

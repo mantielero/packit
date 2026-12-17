@@ -92,3 +92,25 @@ suite "limits":
     o.maxDecompressedSize = 1024
     expect PackitLimitError:
       discard c.decompress(compressed, o)
+
+  test "declared expectedSize is rejected before allocation":
+    let payload = bytes("0123456789abcdef")
+    let codecs: seq[Codec] = @[Codec(newDeflateCodec()), makeCodec(ccDeflate)]
+    for codec in codecs:
+      let compressed = codec.compress(payload)
+      var limited = defaultCodecOptions()
+      limited.maxDecompressedSize = 1024'u64
+      limited.expectedSize = 2_500_000_000'u64
+      expect PackitLimitError:
+        discard codec.decompress(compressed, limited)
+      var dst: seq[byte] = @[]
+      expect PackitLimitError:
+        discard codec.decompressInto(compressed, dst, limited)
+
+      var noLimit = defaultCodecOptions()
+      noLimit.expectedSize = 2_500_000_000'u64
+      expect PackitCodecError:
+        discard codec.decompress(compressed, noLimit)
+      dst = @[]
+      expect PackitCodecError:
+        discard codec.decompressInto(compressed, dst, noLimit)

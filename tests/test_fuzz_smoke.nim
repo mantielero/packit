@@ -7,6 +7,7 @@
 import std/unittest
 import std/streams
 import packit
+import ./helpers/zip_test_utils
 
 proc bytes(s: string): seq[byte] =
   result = newSeq[byte](s.len)
@@ -79,3 +80,25 @@ suite "fuzz smoke":
       for i in 0 ..< n:
         data[i] = byte(xorshift32(state) and 0xff'u32)
       exerciseZip(data)
+
+  test "forged huge central-directory size is rejected before allocation":
+    # 21-byte deflate entry whose central directory claims 2.5 GB.
+    var bad = makeValidZip()
+    patchCentralEntryUncompressedSize(bad, "dir/b.bin", 2_500_000_000'u32)
+
+    var limited = defaultZipReadOptions()
+    limited.maxEntryDecompressed = 1_000_000'u64
+    var z = openZipBytes(bad, limited)
+    expect PackitLimitError:
+      discard z.readEntryData("dir/b.bin")
+    z.close()
+
+    # Even with no configured limit, the declared size cannot exceed
+    # the maximum DEFLATE expansion of the compressed payload.
+    var unlimited = defaultZipReadOptions()
+    unlimited.maxEntryDecompressed = 0'u64
+    unlimited.maxCompressionRatio = 0'u32
+    z = openZipBytes(bad, unlimited)
+    expect PackitCodecError:
+      discard z.readEntryData("dir/b.bin")
+    z.close()

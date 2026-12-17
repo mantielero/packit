@@ -246,7 +246,10 @@ proc codecOptionsForEntry*(z: ZipArchive; rec: ZipEntryRecord): CodecOptions =
     result.maxDecompressedSize = z.opts.maxEntryDecompressed
   # Ratio guard (only when compressed size > 0).
   if z.opts.maxCompressionRatio > 0'u32 and rec.info.compressedSize > 0'u64:
-    let maxByRatio = rec.info.compressedSize * uint64(z.opts.maxCompressionRatio)
+    let ratio = uint64(z.opts.maxCompressionRatio)
+    let maxByRatio =
+      if rec.info.compressedSize > high(uint64) div ratio: high(uint64)
+      else: rec.info.compressedSize * ratio
     if result.maxDecompressedSize == 0'u64 or maxByRatio < result.maxDecompressedSize:
       result.maxDecompressedSize = maxByRatio
 

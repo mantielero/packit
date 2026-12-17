@@ -403,6 +403,8 @@ proc readEntryData*(t: TarArchive; index: int): seq[byte] =
   let rec = t.entries[index]
   if rec.info.kind == ekDirectory or rec.typeflag == '2' or rec.typeflag == '1':
     return @[]
+  if rec.info.size > uint64(high(int)):
+    raise packitLimit("Tar entry size exceeds platform limit: " & rec.info.name)
   if rec.typeflag == 'S' and rec.sparseMap.len > 0:
     # Expand: stored payload holds only the non-hole segments.
     const MaxSparseExpanded = 1'u64 shl 31
@@ -411,7 +413,7 @@ proc readEntryData*(t: TarArchive; index: int): seq[byte] =
     result = newSeq[byte](int(rec.info.size))
     var storedPos = rec.dataOffset
     for (off, nb) in rec.sparseMap:
-      if off + nb > rec.info.size:
+      if off > rec.info.size or nb > rec.info.size - off:
         raise packitFormat("Sparse segment beyond expanded size: " & rec.info.name)
       let seg = t.readRange(int64(storedPos), int(nb))
       copyMem(addr result[int(off)], unsafeAddr seg[0], int(nb))

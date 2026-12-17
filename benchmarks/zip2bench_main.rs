@@ -72,8 +72,26 @@ fn bench_zip(label: &str, files: &[(String, Vec<u8>)], method: CompressionMethod
     let _ = fs::remove_file(&tmp);
 }
 
+fn vm_hwm_kb() -> i64 {
+    if let Ok(status) = fs::read_to_string("/proc/self/status") {
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("VmHWM:") {
+                let kb = rest.split_whitespace().next().unwrap_or("").parse::<i64>();
+                if let Ok(v) = kb {
+                    return v;
+                }
+            }
+        }
+    }
+    -1
+}
+
 fn main() {
     let files = load_corpus();
     bench_zip("real corpus deflate-6", &files, CompressionMethod::Deflated);
     bench_zip("real corpus store", &files, CompressionMethod::Stored);
+    let hwm = vm_hwm_kb();
+    if hwm >= 0 {
+        println!("vmhwm_kb={}", hwm);
+    }
 }

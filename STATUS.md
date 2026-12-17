@@ -88,6 +88,15 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
       `InflateStream` and the remaining whole-buffer/unknown-size/sink API
       surface (snapshot/rollback/overread), then measure the incremental
       corpus and repeat on ARM.
+- [x] Declared-size allocation hardening: validate `maxDecompressedSize`
+      and DEFLATE max expansion (~1032x) before allocating in libdeflate,
+      pure/fast2 and zippy codecs; use `newSeqUninit` for exact-size
+      buffers; validate zstd frame content size against limits/expansion
+      and streaming fallback; guard tar size/sparse segment bounds and zip
+      ratio multiplication; gzip ISIZE only verified post-decode (no
+      preallocation); parallel ZIP flows through the hardened codecs.
+      Regression tests: forged central-directory 2.5 GB size (sequential,
+      codec-level and parallel) and forged zstd frame content size.
 
 ### Phase 1 leftovers
 

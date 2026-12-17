@@ -53,6 +53,21 @@ suite "zstd codec (optional backend)":
         raised = true
       check raised
 
+    test "forged frame content size is rejected before allocation":
+      # Minimal zstd header with a 2.5 GB declared Frame_Content_Size.
+      var frame = @[byte(0x28), 0xB5, 0x2F, 0xFD, 0x80, 0x00]
+      let fcs = 2_500_000_000'u32
+      for k in 0 ..< 4:
+        frame.add(byte((fcs shr (8 * k)) and 0xff'u32))
+      let codec = makeCodec(ccZstd)
+      var limited = defaultCodecOptions()
+      limited.maxDecompressedSize = 1024'u64
+      expect PackitLimitError:
+        discard codec.decompress(frame, limited)
+      var noLimit = defaultCodecOptions()
+      expect PackitCodecError:
+        discard codec.decompress(frame, noLimit)
+
     test "decompressToSink and stream APIs roundtrip":
       let codec = makeCodec(ccZstd)
       let payload = bytes("streamed zstd payload with some repetition repetition")

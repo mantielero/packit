@@ -7,6 +7,35 @@ import ../types
 import ../errors
 import ../io
 
+const
+  DeflateMaxExpansionRatio* = 1032'u64
+  DeflateMaxExpansionSlack* = 64'u64
+
+proc maxDeflateExpandedSize*(inputLen: int): uint64 =
+  ## Maximum output a raw DEFLATE stream of `inputLen` bytes can produce
+  ## (theoretical 1032:1 ratio plus header/slack for tiny streams).
+  if inputLen <= 0:
+    return 0'u64
+  let n = uint64(inputLen)
+  if n > (high(uint64) - DeflateMaxExpansionSlack) div DeflateMaxExpansionRatio:
+    high(uint64)
+  else:
+    n * DeflateMaxExpansionRatio + DeflateMaxExpansionSlack
+
+proc validateDeclaredDeflateSize*(inputLen: int; declared, maxOut: uint64): int =
+  ## Validate a declared decompressed size before allocating output.
+  ## Configured limits are checked first; impossible expansion is rejected
+  ## before any buffer growth. Returns the validated size as an int.
+  if declared == 0'u64:
+    return 0
+  if maxOut > 0'u64 and declared > maxOut:
+    raise packitLimit("Decompressed size exceeds limit (" & $maxOut & " bytes)")
+  if declared > uint64(high(int)):
+    raise packitLimit("Decompressed size exceeds limit")
+  if declared > maxDeflateExpandedSize(inputLen):
+    raise packitCodec("Declared decompressed size exceeds maximum DEFLATE expansion for input")
+  int(declared)
+
 type
   DataSink* = proc(data: openArray[byte]) {.closure.}
     ## Callback receiving output chunks from streaming codec operations.

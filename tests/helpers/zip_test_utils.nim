@@ -75,6 +75,26 @@ proc findBytes*(haystack: seq[byte]; needle: openArray[byte]; start: int = 0): i
     inc i
   -1
 
+proc patchCentralEntryUncompressedSize*(data: var seq[byte]; entryName: string;
+                                        newSize: uint32) =
+  ## Rewrite the central-directory uncompressed size of `entryName`.
+  ## Used to exercise forged declared sizes without touching payload bytes.
+  var i = 0
+  while i + 46 <= data.len:
+    if data[i] == 0x50'u8 and data[i + 1] == 0x4b'u8 and
+       data[i + 2] == 0x01'u8 and data[i + 3] == 0x02'u8:
+      let nameLen = int(data[i + 28]) or (int(data[i + 29]) shl 8)
+      if i + 46 + nameLen <= data.len:
+        var name = newString(nameLen)
+        for k in 0 ..< nameLen:
+          name[k] = char(data[i + 46 + k])
+        if name == entryName:
+          for k in 0 ..< 4:
+            data[i + 24 + k] = byte((newSize shr (8 * k)) and 0xff'u32)
+          return
+    inc i
+  doAssert false, "central-directory entry not found: " & entryName
+
 proc isInsideBase*(baseDir, candidate: string): bool =
   let normBase = absolutePath(normalizedPath(baseDir))
   let normOut = absolutePath(normalizedPath(candidate))

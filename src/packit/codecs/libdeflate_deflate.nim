@@ -156,10 +156,10 @@ method decompress*(c: LibdeflateCodec; input: openArray[byte];
   ## (bare codec use): size estimate + doubling on
   ## LIBDEFLATE_INSUFFICIENT_SPACE, bounded by the limit.
   if opts.expectedSize > 0'u64:
-    var o2 = opts
-    o2.expectedSize = opts.expectedSize
-    result = newSeq[byte](int(opts.expectedSize))
-    discard c.decompressInto(input, result, o2)
+    let cap = validateDeclaredDeflateSize(input.len, opts.expectedSize,
+                                          opts.maxDecompressedSize)
+    result = newSeqUninit[byte](cap)
+    discard c.decompressInto(input, result, opts)
     return
   var buf: seq[byte] = @[]
   discard c.decompressInto(input, buf, opts)
@@ -173,13 +173,11 @@ method decompressInto*(c: LibdeflateCodec; input: openArray[byte]; dst: var seq[
   let decomp = c.decompressorFor()
   let srcPtr = if input.len == 0: nil else: unsafeAddr input[0]
   if opts.expectedSize > 0'u64:
-    if opts.maxDecompressedSize > 0'u64 and opts.expectedSize > opts.maxDecompressedSize:
-      raise packitLimit("Decompressed size exceeds limit (" &
-        $opts.maxDecompressedSize & " bytes)")
-    if opts.expectedSize > uint64(high(int)):
-      raise packitLimit("Decompressed size exceeds limit")
-    let cap = int(opts.expectedSize)
-    if dst.len < cap:
+    let cap = validateDeclaredDeflateSize(input.len, opts.expectedSize,
+                                          opts.maxDecompressedSize)
+    if dst.len == 0:
+      dst = newSeqUninit[byte](cap)
+    elif dst.len < cap:
       dst.setLen(cap)
     var actual: csize_t = 0
     let dstPtr = if cap == 0: nil else: addr dst[0]
@@ -191,12 +189,18 @@ method decompressInto*(c: LibdeflateCodec; input: openArray[byte]; dst: var seq[
       raise packitCodec("libdeflate decompress failed: size mismatch with expectedSize")
     result = cap
   else:
-    var cap = max(input.len * 3, 8192)
+    let maxPossible = maxDeflateExpandedSize(input.len)
+    let initialCap =
+      if input.len > (high(int) - 1) div 3: high(int)
+      else: max(input.len * 3, 8192)
+    var cap = initialCap
     if opts.maxDecompressedSize > 0'u64 and opts.maxDecompressedSize < uint64(cap):
       cap = int(opts.maxDecompressedSize)
     const maxCap = 1 shl 31 - 1
     while true:
-      if dst.len < cap:
+      if dst.len == 0:
+        dst = newSeqUninit[byte](cap)
+      elif dst.len < cap:
         dst.setLen(cap)
       var actual: csize_t = 0
       let dstPtr = if cap == 0: nil else: addr dst[0]
@@ -209,13 +213,18 @@ method decompressInto*(c: LibdeflateCodec; input: openArray[byte]; dst: var seq[
       if rc == LibdeflateInsufficientSpace:
         if cap >= maxCap:
           raise packitCodec("libdeflate decompress failed: output too large")
-        var nextCap = min(cap * 2, maxCap)
-        if opts.maxDecompressedSize > 0'u64:
-          if uint64(nextCap) > opts.maxDecompressedSize:
-            if uint64(cap) >= opts.maxDecompressedSize:
-              raise packitLimit("Decompressed size exceeds limit (" &
-                $opts.maxDecompressedSize & " bytes)")
-            nextCap = int(opts.maxDecompressedSize)
+        var nextCap =
+          if cap > maxCap div 2: maxCap
+          else: cap * 2
+        if opts.maxDecompressedSize > 0'u64 and uint64(nextCap) > opts.maxDecompressedSize:
+          if uint64(cap) >= opts.maxDecompressedSize:
+            raise packitLimit("Decompressed size exceeds limit (" &
+              $opts.maxDecompressedSize & " bytes)")
+          nextCap = int(opts.maxDecompressedSize)
+        if maxPossible > 0'u64 and uint64(nextCap) > maxPossible:
+          nextCap = if maxPossible > uint64(high(int)): high(int) else: int(maxPossible)
+        if nextCap <= cap:
+          raise packitCodec("libdeflate decompress failed: output too large")
         cap = nextCap
         # Cached decompressor must not be reused after failure:
         # drop it so the next attempt allocates fresh.

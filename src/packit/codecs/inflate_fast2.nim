@@ -16,6 +16,7 @@
 ## pass.
 
 import ../errors
+import ./codec_base
 
 # All untrusted-input checks in this module are explicit Packit errors.
 # Disable Nim's implicit bound/overflow checks so the hot decode loop is
@@ -721,6 +722,8 @@ proc inflateFast2*(input: openArray[byte]; expectedSize: int;
     raise packitLimit("Decompressed size exceeds limit")
   if maxOut > 0'u64 and uint64(expectedSize) > maxOut:
     raise packitLimit("Decompressed size exceeds limit (" & $maxOut & " bytes)")
+  if uint64(expectedSize) > maxDeflateExpandedSize(input.len):
+    raise packitCodec("Declared decompressed size exceeds maximum DEFLATE expansion for input")
   var padded = makePaddedInput(input)
   let ip = cast[ptr UncheckedArray[byte]](addr padded[0])
   var outBuf = newSeqUninit[byte](expectedSize + 320)
@@ -767,6 +770,8 @@ proc inflateFast2Into*(input: openArray[byte]; dst: var seq[byte];
     raise packitLimit("Decompressed size exceeds limit")
   if maxOut > 0'u64 and uint64(expectedSize) > maxOut:
     raise packitLimit("Decompressed size exceeds limit (" & $maxOut & " bytes)")
+  if uint64(expectedSize) > maxDeflateExpandedSize(input.len):
+    raise packitCodec("Declared decompressed size exceeds maximum DEFLATE expansion for input")
   if dst.len == 0:
     dst = newSeqUninit[byte](max(expectedSize, 1))
   elif dst.len < expectedSize:

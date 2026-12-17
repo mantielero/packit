@@ -8,6 +8,7 @@
 import std/unittest
 import std/os
 import packit
+import ./helpers/zip_test_utils
 
 proc bytes(s: string): seq[byte] =
   result = newSeq[byte](s.len)
@@ -103,4 +104,15 @@ suite "parallel ZIP batches":
     w.close()
     var z = openZipFile(zipPath)
     check z.entryCount() == 1
+    z.close()
+
+  test "parallel read rejects forged huge declared size":
+    var bad = makeSimpleZipBytes("dir/b.bin", "0123456789abcdefghijk", ccDeflate)
+    patchCentralEntryUncompressedSize(bad, "dir/b.bin", 2_500_000_000'u32)
+    var opts = defaultZipReadOptions()
+    opts.maxEntryDecompressed = 1_000_000'u64
+    opts.workers = 8
+    var z = openZipBytes(bad, opts)
+    expect PackitError:
+      discard z.readAllEntriesParallel()
     z.close()

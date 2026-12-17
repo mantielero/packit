@@ -191,6 +191,8 @@ proc inflateInto*(input: openArray[byte]; dst: var seq[byte];
       if dst.len != 0:
         dst.setLen(0)
       return 0
+    if expectedSize > maxDeflateExpandedSize(input.len):
+      raise packitCodec("Declared decompressed size exceeds maximum DEFLATE expansion for input")
     when cpuEndian == bigEndian:
       var r = inflateConsumedRef(input, maxOut)
       if uint64(r.output.len) != expectedSize:
