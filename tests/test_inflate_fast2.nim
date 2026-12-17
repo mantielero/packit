@@ -8,6 +8,8 @@ import packit
 import packit/codecs/inflate_fast2
 import packit/codecs/deflate
 import packit/codecs/deflate_inflate
+when not defined(packitPure):
+  import packit/codecs/libdeflate_deflate
 
 proc textPayload(n: int): seq[byte] =
   const s = "The quick brown fox jumps over the lazy dog. 0123456789 packit.\n"
@@ -141,3 +143,102 @@ suite "inflateFast2 differential":
     let empty: seq[byte] = @[]
     let compE = compressWith("libdeflate", empty, 6)
     checkValid(compE, empty, "empty output")
+
+suite "whole-buffer known-size integration":
+  test "inflateInto expectedSize uses exact-size path and preserves errors":
+    let data = textPayload(70000)
+    let comp = compressWith("libdeflate", data, 6)
+    var dst: seq[byte] = @[]
+    check inflateInto(comp, dst, uint64 data.len, uint64 data.len) == data.len
+    check dst == data
+    var larger = newSeq[byte](data.len + 32)
+    check inflateInto(comp, larger, uint64 data.len, uint64 data.len) == data.len
+    check larger == data
+    # Unknown-size path remains available.
+    dst = @[]
+    check inflateInto(comp, dst, uint64 data.len) == data.len
+    check dst == data
+    expect PackitLimitError:
+      discard inflateInto(comp, dst, uint64(data.len - 1), uint64 data.len)
+    expect PackitLimitError:
+      discard inflateInto(comp, dst, 0'u64, uint64(high(int)))
+    expect PackitCodecError:
+      discard inflateInto(comp, dst, 0'u64, uint64(data.len + 1))
+    expect PackitCodecError:
+      discard inflateInto(comp, dst, 0'u64, uint64(data.len - 1))
+    # Empty input keeps the historical whole-buffer empty-output behavior.
+    let empty: seq[byte] = @[]
+    dst = @[1'u8, 2'u8]
+    check inflateInto(empty, dst, 0'u64, 5'u64) == 0
+    check dst.len == 0
+
+  test "DeflateCodec decompress/decompressInto expectedSize path":
+    let data = textPayload(70000)
+    let comp = compressWith("libdeflate", data, 6)
+    let codec = newDeflateCodec()
+    var opts = defaultCodecOptions()
+    opts.expectedSize = uint64(data.len)
+    opts.maxDecompressedSize = uint64(data.len)
+    check codec.decompress(comp, opts) == data
+    var dst: seq[byte] = @[]
+    check codec.decompressInto(comp, dst, opts) == data.len
+    check dst == data
+    # Reuse the same buffer for another payload.
+    let data2 = runPayload(12345)
+    let comp2 = compressWith("libdeflate", data2, 1)
+    var opts2 = defaultCodecOptions()
+    opts2.expectedSize = uint64(data2.len)
+    let n2 = codec.decompressInto(comp2, dst, opts2)
+    check n2 == data2.len
+    check dst == data2
+
+    var badSize = defaultCodecOptions()
+    badSize.expectedSize = uint64(data.len + 1)
+    expect PackitCodecError:
+      discard codec.decompress(comp, badSize)
+    var badSizeSmall = defaultCodecOptions()
+    badSizeSmall.expectedSize = uint64(data.len - 1)
+    expect PackitCodecError:
+      discard codec.decompress(comp, badSizeSmall)
+
+    var limitOpts = defaultCodecOptions()
+    limitOpts.expectedSize = uint64(data.len)
+    limitOpts.maxDecompressedSize = uint64(data.len - 1)
+    expect PackitLimitError:
+      discard codec.decompress(comp, limitOpts)
+    expect PackitLimitError:
+      discard codec.decompressInto(comp, dst, limitOpts)
+
+    # Unknown-size whole-buffer path still enforces the actual-size limit.
+    var unknownLimit = defaultCodecOptions()
+    unknownLimit.maxDecompressedSize = uint64(data.len - 1)
+    expect PackitLimitError:
+      discard codec.decompress(comp, unknownLimit)
+
+    # Truncated/corrupt streams remain clean packit errors with expectedSize.
+    expect PackitError:
+      discard codec.decompress(comp[0 ..< comp.len div 2], opts)
+    # Empty input remains the historical empty-output success.
+    check codec.decompress(newSeq[byte](0), opts).len == 0
+
+  test "known-size codec path agrees with reference and libdeflate":
+    let codec = newDeflateCodec()
+    when not defined(packitPure):
+      let ldCodec = newLibdeflateCodec()
+    for level in [0, 1, 6, 9]:
+      for n in [0, 1, 17, 513, 4096, 70000]:
+        for maker in [textPayload, runPayload, stridePayload]:
+          let data = maker(n)
+          let comp = compressWith("libdeflate", data, level)
+          var opts = defaultCodecOptions()
+          opts.expectedSize = uint64(data.len)
+          let got = codec.decompress(comp, opts)
+          check got == data
+          when not defined(packitPure):
+            check got == ldCodec.decompress(comp, opts)
+          var dst: seq[byte] = @[]
+          check codec.decompressInto(comp, dst, opts) == data.len
+          check dst == data
+          if comp.len > 0:
+            let refR = inflateConsumedRef(comp, 1_000_000)
+            check got == refR.output

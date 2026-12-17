@@ -35,5 +35,22 @@ method compress*(c: DeflateCodec; input: openArray[byte]; opts: CodecOptions = d
     deflateDynCompress(input, lvl)
 
 method decompress*(c: DeflateCodec; input: openArray[byte]; opts: CodecOptions = defaultCodecOptions()): seq[byte] {.gcsafe.} =
+  if opts.expectedSize > 0'u64:
+    if opts.maxDecompressedSize > 0'u64 and opts.expectedSize > opts.maxDecompressedSize:
+      raise packitLimit("Decompressed size exceeds limit (" &
+        $opts.maxDecompressedSize & " bytes)")
+    if opts.expectedSize > uint64(high(int) - 320):
+      raise packitLimit("Decompressed size exceeds limit")
+    if input.len == 0:
+      return @[]
+    result = newSeqUninit[byte](int(opts.expectedSize))
+    discard inflateInto(input, result, opts.maxDecompressedSize, opts.expectedSize)
+    return
   result = inflate(input, opts.maxDecompressedSize)
   ensureWithinLimit(result.len, opts)
+
+method decompressInto*(c: DeflateCodec; input: openArray[byte]; dst: var seq[byte];
+                       opts: CodecOptions = defaultCodecOptions()): int {.gcsafe.} =
+  ## Decompress into caller buffer; uses the known-size fast path when
+  ## `opts.expectedSize` is set, otherwise the growable whole-buffer path.
+  inflateInto(input, dst, opts.maxDecompressedSize, opts.expectedSize)

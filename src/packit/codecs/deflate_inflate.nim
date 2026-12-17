@@ -8,6 +8,7 @@ import ../errors
 import ./codec_base
 import ./deflate_common
 import ./inflate_fast
+import ./inflate_fast2
 export deflate_common
 
 # Inflate (decompression)
@@ -172,9 +173,41 @@ proc inflate*(input: openArray[byte]; maxOut: uint64 = 0'u64): seq[byte] {.gcsaf
   inflateConsumed(input, maxOut).output
 
 proc inflateInto*(input: openArray[byte]; dst: var seq[byte];
-                  maxOut: uint64 = 0'u64): int {.gcsafe.} =
+                  maxOut: uint64 = 0'u64;
+                  expectedSize: uint64 = 0'u64): int {.gcsafe.} =
   ## Decompress a raw DEFLATE stream into `dst` (preallocated by caller).
   ## Returns bytes written. Uses the fast path when available.
+  ##
+  ## When `expectedSize > 0`, the caller knows the exact output size
+  ## (e.g. ZIP central directory) and the known-size `inflate_fast2`
+  ## decoder is used; a mismatch is a codec error. Otherwise the
+  ## growable table-driven decoder is used.
+  if expectedSize > 0'u64:
+    if maxOut > 0'u64 and expectedSize > maxOut:
+      raise packitLimit("Decompressed size exceeds limit (" & $maxOut & " bytes)")
+    if expectedSize > uint64(high(int) - 320):
+      raise packitLimit("Decompressed size exceeds limit")
+    if input.len == 0:
+      if dst.len != 0:
+        dst.setLen(0)
+      return 0
+    when cpuEndian == bigEndian:
+      var r = inflateConsumedRef(input, maxOut)
+      if uint64(r.output.len) != expectedSize:
+        raise packitCodec("Deflate output size mismatch")
+      let n = r.output.len
+      dst = move(r.output)
+      return n
+    else:
+      try:
+        return inflateFast2Into(input, dst, int(expectedSize), maxOut)
+      except PackitUnsupportedError:
+        var r = inflateConsumedRef(input, maxOut)
+        if uint64(r.output.len) != expectedSize:
+          raise packitCodec("Deflate output size mismatch")
+        let n = r.output.len
+        dst = move(r.output)
+        return n
   if input.len == 0:
     if dst.len != 0:
       dst.setLen(0)

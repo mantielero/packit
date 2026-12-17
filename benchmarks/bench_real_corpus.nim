@@ -10,9 +10,10 @@
 ## calls in the same process, with the SAME conditions for the
 ## reference: libdeflate decompression uses the known expected size and
 ## a preallocated output buffer (no size-estimation retries). packit
-## decompression uses `inflate` with the known maxOut. Per-file and
-## per-class ratios are reported; gate is per class and requires time
-## and size thresholds to pass together for a level.
+## decompression uses `inflateInto` with the known expected size and
+## preallocated buffer. Per-file and per-class ratios are reported;
+## gate is per class and requires time and size thresholds to pass
+## together for a level.
 import std/[strutils, times, os, algorithm, strformat, math, tables]
 import packit/codecs/deflate_dyn
 import packit/codecs/deflate_inflate
@@ -150,7 +151,7 @@ when isMainModule:
       # Both sides use known size + preallocated output (same conditions).
       var outDec: seq[byte] = newSeq[byte](data.len)
       let pureDecMs = timeMs(runs, proc() =
-        let n = inflateInto(outLib, outDec, uint64(data.len))
+        let n = inflateInto(outLib, outDec, uint64(data.len), uint64(data.len))
         doAssert n == data.len)
       doAssert outDec == data, "decompress mismatch (packit): " & name & " L" & $lvl
       var outDecLib: seq[byte] = newSeq[byte](data.len)

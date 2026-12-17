@@ -1,6 +1,6 @@
 ## Parallel per-entry scaling benchmark (deterministic, in-repo).
 ##
-## Reproduces the numbers quoted in PERFORMANCE.md:
+## Reproduces the numbers quoted in PERFORMANCE_HISTORY.md:
 ##   nim c -r -d:release --mm:orc --threads:on --path:src benchmarks/bench_parallel.nim
 ##   nim c -r -d:release --mm:orc --threads:on -d:packitLibdeflate --path:src benchmarks/bench_parallel.nim
 ##

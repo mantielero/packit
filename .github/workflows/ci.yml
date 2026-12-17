@@ -46,10 +46,16 @@ jobs:
         shell: bash
         run: |
           set -e
-          for t in tests/test_zip_roundtrip.nim tests/test_zip_edge_cases.nim tests/test_limits.nim tests/test_zip2_fixtures.nim tests/test_single_stream.nim tests/test_tar.nim tests/test_metadata.nim tests/test_cp437.nim tests/test_edge_cases.nim tests/test_phase1_regressions.nim tests/test_fuzz_smoke.nim tests/test_zstd.nim tests/test_encryption.nim tests/test_libdeflate.nim tests/test_inflate_fast.nim tests/test_deflate_dyn.nim tests/test_crc32_fast.nim tests/test_parallel.nim; do
+          for t in tests/test_zip_roundtrip.nim tests/test_zip_edge_cases.nim tests/test_limits.nim tests/test_zip2_fixtures.nim tests/test_single_stream.nim tests/test_tar.nim tests/test_metadata.nim tests/test_cp437.nim tests/test_edge_cases.nim tests/test_phase1_regressions.nim tests/test_fuzz_smoke.nim tests/test_zstd.nim tests/test_encryption.nim tests/test_libdeflate.nim tests/test_inflate_fast.nim tests/test_inflate_fast2.nim tests/test_deflate_dyn.nim tests/test_crc32_fast.nim tests/test_parallel.nim; do
             echo "==> $t (${{ matrix.mm }})"
             nim c -r --mm:${{ matrix.mm }} --path:src "$t"
           done
+
+      - name: Run known-size decompression integration tests in pure mode
+        shell: bash
+        run: |
+          set -e
+          nim c -r --mm:${{ matrix.mm }} -d:packitPure --path:src tests/test_inflate_fast2.nim
 
   test-zippy:
     runs-on: ubuntu-latest

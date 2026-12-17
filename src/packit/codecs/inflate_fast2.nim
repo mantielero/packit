@@ -97,14 +97,6 @@ template refill(br: var BR2; ip: ptr UncheckedArray[byte]) =
   br.pos = p + ((63 - br.cnt) shr 3)
   br.cnt = br.cnt or 56
 
-template refillUnchecked(br: var BR2; ip: ptr UncheckedArray[byte]) =
-  # Caller guarantees pos is inside the padded region. No branch.
-  var w: uint64
-  copyMem(addr w, addr ip[br.pos], 8)
-  br.buf = br.buf or (w shl br.cnt)
-  br.pos += (63 - br.cnt) shr 3
-  br.cnt = br.cnt or 56
-
 template drop(br: var BR2; n: int) =
   br.buf = br.buf shr n
   br.cnt -= n
@@ -153,10 +145,6 @@ proc makeEntry(p: uint32; codeLen: int): uint32 {.inline.} =
 proc reverseCode(c, l: int): int {.inline.} =
   ((int(Reverse8[c and 0xff]) shl 8) or
    int(Reverse8[(c shr 8) and 0x7f])) shr (16 - l)
-
-proc initInvalid(entries: var seq[uint32]; first, last: int) {.inline.} =
-  for i in first ..< last:
-    entries[i] = InvalidEntry
 
 proc initTables(tabs: var Fast2Tables) =
   tabs.lit.bits = LitBits
@@ -319,8 +307,7 @@ proc buildTable(t: var Fast2Table; lens: openArray[int]; tableBits, kind: int) =
       t.entries[idx] = fill
       i += step
 
-proc buildFixedTables(): Fast2Tables =
-  initTables(result)
+proc buildFixedTables(tabs: var Fast2Tables) =
   var litLens: array[288, int]
   for i in 0 ..< 144: litLens[i] = 8
   for i in 144 ..< 256: litLens[i] = 9
@@ -328,10 +315,8 @@ proc buildFixedTables(): Fast2Tables =
   for i in 280 ..< 288: litLens[i] = 8
   var distLens: array[32, int]
   for i in 0 ..< 32: distLens[i] = 5
-  buildTable(result.lit, litLens, LitBits, 0)
-  buildTable(result.dist, distLens, DistBits, 1)
-
-let FixedTables = buildFixedTables()
+  buildTable(tabs.lit, litLens, LitBits, 0)
+  buildTable(tabs.dist, distLens, DistBits, 1)
 
 proc decodeSym(br: var BR2; ip: ptr UncheckedArray[byte]; t: Fast2Table; what: string): uint32 {.inline.} =
   ## Decode one symbol, consuming only its codeword bits. The returned
@@ -504,7 +489,7 @@ proc copyMatch(op: ptr UncheckedArray[byte]; o: var int; dist, length, outLimit:
   if dist <= 0 or dist > o:
     raise packitCodec("Invalid back-reference distance")
   if o + length > outLimit:
-    raise packitLimit("Decompressed size exceeds limit")
+    raise packitCodec("Deflate output size mismatch")
   var s = o - dist
   let stop = o + length
   if dist >= 8:
@@ -538,7 +523,7 @@ proc inflateStored(br: var BR2; ip: ptr UncheckedArray[byte];
   if br.pos + nlen > br.inEnd:
     raise packitCodec("Truncated stored block data")
   if o + nlen > outLimit:
-    raise packitLimit("Decompressed size exceeds limit")
+    raise packitCodec("Deflate output size mismatch")
   if nlen > 0:
     copyMem(addr op[o], addr ip[br.pos], nlen)
   br.pos += nlen
@@ -699,7 +684,7 @@ proc decodeBlock(br: var BR2; ip: ptr UncheckedArray[byte];
     let e = decodeSym(br, ip, tabs.lit, "literal/length")
     if (e and LitFlag) != 0'u32:
       if o >= outLimit:
-        raise packitLimit("Decompressed size exceeds limit")
+        raise packitCodec("Deflate output size mismatch")
       op[o] = byte(e shr 16); inc o
       continue
     if (e and EobFlag) != 0'u32:
@@ -735,15 +720,16 @@ proc inflateFast2*(input: openArray[byte]; expectedSize: int;
   if expectedSize > high(int) - 320:
     raise packitLimit("Decompressed size exceeds limit")
   if maxOut > 0'u64 and uint64(expectedSize) > maxOut:
-    raise packitLimit("Decompressed size exceeds limit")
+    raise packitLimit("Decompressed size exceeds limit (" & $maxOut & " bytes)")
   var padded = makePaddedInput(input)
   let ip = cast[ptr UncheckedArray[byte]](addr padded[0])
   var outBuf = newSeqUninit[byte](expectedSize + 320)
   let op = cast[ptr UncheckedArray[byte]](addr outBuf[0])
   var br = BR2(pos: 0, buf: 0'u64, cnt: 0, inEnd: input.len)
   var o = 0
-  var dynTabs: Fast2Tables
-  initTables(dynTabs)
+  var tabs: Fast2Tables
+  initTables(tabs)
+  var tabsKind = -1
   var finalBlock = false
   while not finalBlock:
     refill(br, ip)
@@ -753,11 +739,15 @@ proc inflateFast2*(input: openArray[byte]; expectedSize: int;
     of 0:
       inflateStored(br, ip, op, o, expectedSize)
     of 1:
-      decodeBlock(br, ip, op, o, expectedSize, FixedTables)
+      if tabsKind != 0:
+        buildFixedTables(tabs)
+        tabsKind = 0
+      decodeBlock(br, ip, op, o, expectedSize, tabs)
       checkOverread(br)
     of 2:
-      buildDynamicTables(br, ip, dynTabs)
-      decodeBlock(br, ip, op, o, expectedSize, dynTabs)
+      buildDynamicTables(br, ip, tabs)
+      tabsKind = 1
+      decodeBlock(br, ip, op, o, expectedSize, tabs)
       checkOverread(br)
     else:
       raise packitCodec("Invalid deflate block type")
@@ -776,16 +766,19 @@ proc inflateFast2Into*(input: openArray[byte]; dst: var seq[byte];
   if expectedSize > high(int) - 320:
     raise packitLimit("Decompressed size exceeds limit")
   if maxOut > 0'u64 and uint64(expectedSize) > maxOut:
-    raise packitLimit("Decompressed size exceeds limit")
-  if dst.len < expectedSize or dst.len == 0:
-    dst.setLen(max(expectedSize, 1))
+    raise packitLimit("Decompressed size exceeds limit (" & $maxOut & " bytes)")
+  if dst.len == 0:
+    dst = newSeqUninit[byte](max(expectedSize, 1))
+  elif dst.len < expectedSize:
+    dst.setLen(expectedSize)
   var padded = makePaddedInput(input)
   let ip = cast[ptr UncheckedArray[byte]](addr padded[0])
   let op = cast[ptr UncheckedArray[byte]](addr dst[0])
   var br = BR2(pos: 0, buf: 0'u64, cnt: 0, inEnd: input.len)
   var o = 0
-  var dynTabs: Fast2Tables
-  initTables(dynTabs)
+  var tabs: Fast2Tables
+  initTables(tabs)
+  var tabsKind = -1
   var finalBlock = false
   while not finalBlock:
     refill(br, ip)
@@ -795,11 +788,15 @@ proc inflateFast2Into*(input: openArray[byte]; dst: var seq[byte];
     of 0:
       inflateStored(br, ip, op, o, expectedSize)
     of 1:
-      decodeBlock(br, ip, op, o, expectedSize, FixedTables)
+      if tabsKind != 0:
+        buildFixedTables(tabs)
+        tabsKind = 0
+      decodeBlock(br, ip, op, o, expectedSize, tabs)
       checkOverread(br)
     of 2:
-      buildDynamicTables(br, ip, dynTabs)
-      decodeBlock(br, ip, op, o, expectedSize, dynTabs)
+      buildDynamicTables(br, ip, tabs)
+      tabsKind = 1
+      decodeBlock(br, ip, op, o, expectedSize, tabs)
       checkOverread(br)
     else:
       raise packitCodec("Invalid deflate block type")

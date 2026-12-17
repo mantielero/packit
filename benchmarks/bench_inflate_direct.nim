@@ -50,7 +50,7 @@ when isMainModule:
 
     var outPackit = newSeq[byte](data.len)
     let packitMs = timeMedMs:
-      let n = inflateInto(compressed, outPackit, uint64(data.len))
+      let n = inflateInto(compressed, outPackit, uint64(data.len), uint64(data.len))
       doAssert n == data.len
     doAssert outPackit == data
 

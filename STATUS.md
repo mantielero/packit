@@ -21,7 +21,8 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 - [x] CI matrix: Linux/Windows/macOS, ORC + ARC, Nim 2.2.x
 - [x] Reproducible benchmark (`benchmarks/bench_baseline.nim`) with median/CSV
 - [x] Committed baseline artifact (`benchmarks/baseline_release_orc.csv`)
-- [x] `PERFORMANCE.md` explaining methodology and the `Ratio` metric
+- [x] `PERFORMANCE.md` current snapshot (methodology/history in
+      `PERFORMANCE_HISTORY.md`)
 
 ## Phase 1 - correctness + cheap performance
 
@@ -60,28 +61,33 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
       real corpus: 1.56x (already.gz) up to 10.60x (text.nim.md).
       Task 1 (<=1.2x) is **not met** by `inflate_fast.nim`; structural
       decode pass required.
-- [x] Plan v3.1 Task 1a-1d (isolated fast2 module):
+- [x] Plan v3.1 Task 1a-1d + A1 (fast2 module and whole-buffer known-size
+      integration):
       `codecs/inflate_fast2.nim` implements the zero-padded/64-bit
-      contract with reusable tables, table entries carrying extra-bit
-      counts + flags, libdeflate-style fast loop (preloaded litlen
-      entry, up to 3 fast literals per refill) and unrolled match
-      copies. Direct real-corpus benchmark `benchmarks/bench_inflate_fast2.nim`
-      (median 9, release/ORC, exact-size preallocated both sides; zippy
-      timed as a whole-buffer pure-Nim reference with allocation included): overall
-      geo mean dec 1.15x/1.18x/1.14x and 1.15x/1.13x/1.10x
-      (L1/L6/L9); per-class 1.00-1.19x in the second run (first run had
-      noisy cells at 1.21-1.23x). The 1.6x milestone is met; the
-      1.2x meta is at the noise boundary and not yet declared met per
-      class/ARM. Callgrind: text 8.73 Ir/B (0.066 Bcm/B) vs libdeflate
-      7.08 (0.062); binary 13.87 (0.126) vs 10.74 (0.116), down from
-      23.4 Ir/B. Validation: `tests/test_inflate_fast2.nim` (ORC+ARC,
-      release and checks-enabled) and differential fuzz vs libdeflate
-      (valid, truncations, 4000 mutations, 3000 junk inputs) in
-      release/debug/checks-enabled builds. **Not wired** into dispatch
-      or the incremental flow yet; ARM pending.
-- [ ] Plan v3.1 Task 1c integration: wire fast2 into whole-buffer
-      dispatch + incremental API surface (snapshot/rollback/overread),
-      measure incremental corpus and repeat on ARM.
+      contract with per-call reusable tables, table entries carrying
+      extra-bit counts + flags, libdeflate-style fast loop (preloaded
+      litlen entry, up to 3 fast literals per refill) and unrolled match
+      copies. `inflateInto(input,dst,maxOut,expectedSize)` dispatches to
+      `inflateFast2Into` when expectedSize is known, and
+      `DeflateCodec.decompress`/`decompressInto` use `opts.expectedSize`
+      (reference decoder remains fallback/oracle; no module-global table
+      state; size mismatch is a codec error, configured limits checked
+      up front). Validation: `tests/test_inflate_fast2.nim` (ORC+ARC,
+      release/checks-enabled, pure mode), full `nimble test` ORC, ARC
+      decoder suites, and differential fuzz vs libdeflate/reference
+      through the integrated path (valid, truncations, 4000 mutations,
+      3000 junk) in release/debug; CI runs the test and a pure-mode pass.
+      Performance (median 9, release/ORC, integrated known-size path):
+      direct bench 1.15-1.16x vs libdeflate (was 3.06-3.82x); real-corpus
+      overall geo mean dec 1.12x/1.14x/1.15x (was 2.94x/2.91x/2.81x);
+      per-class 1.02-1.23x, one `tar L9` cell 1.23x so the 1.2x meta is
+      **not declared met** per class/ARM. Memory (text L6 VmHWM): 11,976 KB
+      vs baseline 10,224 / libdeflate 10,360 / zippy 20,484. Current
+      snapshot in `PERFORMANCE.md`; detail in `PERFORMANCE_HISTORY.md`.
+- [ ] Plan v3.1 Task 1c incremental/sink integration: wire fast2 into
+      `InflateStream` and the remaining whole-buffer/unknown-size/sink API
+      surface (snapshot/rollback/overread), then measure the incremental
+      corpus and repeat on ARM.
 
 ### Phase 1 leftovers
 
@@ -190,15 +196,16 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
   real data) is **not met** by this module. A bug was fixed:
   `inflateFastBlock` applied `maxOut` to total window length (including
   history) instead of new output bytes, which broke `InflateStream`
-  with a known limit. The isolated replacement `codecs/inflate_fast2.nim`
-  (known-size API only, not yet wired) reaches 1.10-1.18x overall geo
-  mean on the direct whole-buffer corpus with the validated fast2 core
-  described in Phase 1 above; integration/incremental/ARM remain open.
+  with a known limit. The replacement `codecs/inflate_fast2.nim`
+  (validated in Task 1a-1d and integrated for the whole-buffer known-size
+  path in Task A1) reaches 1.12-1.15x overall geo mean on the real corpus;
+  incremental/sink integration and ARM remain open. Current snapshot in
+  `PERFORMANCE.md`, history in `PERFORMANCE_HISTORY.md`.
 - Own compressor size (Task B, `codecs/deflate_dyn.nim`): one-shot
   path with per-block stored/fixed/dynamic choice and 15-bit-limited
   optimal lengths is the pure codec's `compress` for levels 1..9.
   Measured ≤1.005× libdeflate output on the fixed corpus
-  (x86_64, release; see `PERFORMANCE.md`), pending ARM repetition.
+  (x86_64, release; see `PERFORMANCE_HISTORY.md`), pending ARM repetition.
   The incremental `DeflateCompressor` still emits fixed blocks;
   porting the dynamic choice there is part of Task C.
 - Own compressor speed (Task C, in progress): measured tokenization
@@ -209,7 +216,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
   libdeflate, but mixed remains 5×–7× at levels 1/6 — the ≤1.3×
   threshold is **not met** and is not lowered.
   Closing it needs a segment-aware matchfinder for mixed data
-  (see `PERFORMANCE.md`).
+  (see `PERFORMANCE_HISTORY.md`).
 - TAR write emits USTAR, GNU longname (`L`/`K`) or a pax `x` header when the
   name/link does not fit ustar. Sparse files are read (GNU 'S', holes expanded) and
   can be written as GNU sparse (`S`) when holes/segments fit the in-header map;

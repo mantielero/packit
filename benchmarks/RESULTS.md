@@ -3,7 +3,7 @@
 Quick, non-statistical single-run benchmarks on the same machine.
 
 - Date: 2026-12-12 (updated)
-- See also: `PERFORMANCE.md` for lazy-read/selective and zippy-backend results.
+- See also: `PERFORMANCE.md` for the current snapshot and `PERFORMANCE_HISTORY.md` for lazy-read/selective and zippy-backend results.
 - Nim: 2.2.14 (`-d:release --mm:orc`)
 - zippy: 0.10.20
 - zip-rs: `zip = 2.6.1` (Rust, `--release`, deflate feature)

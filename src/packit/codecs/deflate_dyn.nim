@@ -342,7 +342,7 @@ proc tokenizeBlock(input: openArray[byte]; startPos: int; level: int;
   # Lazy stays off: both the length-only rule (Task B) and the
   # narrow "short match + clearly longer next" rule (Task C) measured
   # worse in size (3685 -> 3722 on text). Cost-aware lazy needs real
-  # per-block code prices; tracked in PERFORMANCE.md.
+  # per-block code prices; tracked in PERFORMANCE_HISTORY.md.
   let lazy = false
   # Reserve token capacity upfront (perf: repeated `add` growth on
   # literal-heavy blocks was ~10% + libc churn).
@@ -448,7 +448,7 @@ proc tokenizeBlock(input: openArray[byte]; startPos: int; level: int;
       # (where the next run usually starts/ends), strided by the match
       # period in the middle. Full-dense was the dominant text cost
       # (~80% by perf); a flat period stride cost 9-15% size, this
-      # hybrid is measured in PERFORMANCE.md.
+      # hybrid is measured in PERFORMANCE_HISTORY.md.
       let denseHead = min(mLen, mDist)
       let denseTailFrom = max(denseHead, mLen - 2 * mDist)
       var i = 1

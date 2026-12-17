@@ -79,7 +79,7 @@ Build a fast, safe, and extensible Nim archive library that:
   - file-backed ZIP open reads EOCD + central directory, mmaps the file
     read-only and hands payloads to codecs without copying
   - parallel per-entry batches (bounded in-flight memory, linear scaling)
-  - reproducible benchmark scripts and baseline results (`PERFORMANCE.md`)
+  - reproducible benchmark scripts and baseline results (`PERFORMANCE.md` current snapshot, `PERFORMANCE_HISTORY.md` detail/history)
 - **Deflate backends (explicit, documented in AGENTS.md)**
   - default: vendored libdeflate 1.26 compiled statically (no system package)
   - `-d:packitLibdeflateSystem`: link the system `-ldeflate` instead
@@ -188,7 +188,8 @@ nim c -r tests/test_single_stream.nim
 
 ## Benchmarks
 
-See `PERFORMANCE.md` for methodology and measured numbers. The
+See `PERFORMANCE.md` for the current comparison snapshot and
+`PERFORMANCE_HISTORY.md` for methodology and historical detail. The
 acceptance benchmark for the deflate/CRC work is the real-data
 corpus (`benchmarks/make_corpus.nim` + `benchmarks/bench_real_corpus.nim`);
 synthetic/micro benches are stress tests only.

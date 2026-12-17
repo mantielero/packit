@@ -4,6 +4,7 @@
 ## For zip-rs/zip2 comparison, see benchmarks/bench_zip2.rs (run with cargo script / rustc).
 
 import std/[times, strformat, random]
+import packit/types
 import packit/codecs/deflate
 import zippy
 
@@ -41,7 +42,9 @@ proc benchPackit(c: Case) =
   let t0 = cpuTime()
   let compressed = codec.compress(c.data)
   let t1 = cpuTime()
-  let outp = codec.decompress(compressed)
+  var opts = defaultCodecOptions()
+  opts.expectedSize = uint64(c.data.len)
+  let outp = codec.decompress(compressed, opts)
   let t2 = cpuTime()
   doAssert outp.len == c.data.len
   let ratio = if c.data.len == 0: 0.0 else: compressed.len.float / c.data.len.float * 100.0
