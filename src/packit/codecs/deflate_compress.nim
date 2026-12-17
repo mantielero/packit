@@ -396,10 +396,16 @@ proc windowByte(c: DeflateCompressor; absPos: uint64): byte {.gcsafe.} =
   c.window[int(absPos and uint64(MaxWindow - 1))]
 
 proc hashAt(c: DeflateCompressor; absPos: uint64): int {.gcsafe.} =
+  # 4-byte little-endian hash matching hash4/hash4Ptr (fewer false chain
+  # hits than the old 3-byte hash). windowByte wraps through the circular
+  # MaxWindow buffer, so the +1..+3 reads stay inside the allocated seq;
+  # the last stream position may read one stale/pad byte, which only
+  # affects that boundary bucket and never match validity.
   let b0 = uint32(c.windowByte(absPos))
   let b1 = uint32(c.windowByte(absPos + 1'u64))
   let b2 = uint32(c.windowByte(absPos + 2'u64))
-  let v = (b0 shl 16) xor (b1 shl 8) xor b2
+  let b3 = uint32(c.windowByte(absPos + 3'u64))
+  let v = b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
   int(((v * 2654435761'u32) shr 17) and uint32(HashSize - 1))
 
 proc insertPos(c: var DeflateCompressor; absPos: uint64) {.gcsafe.} =
@@ -435,8 +441,20 @@ proc compressBlock(c: var DeflateCompressor; data: openArray[byte]; isFinal: boo
         c.prev[int(pos and uint64(MaxWindow - 1))] = candidate
         c.head[h] = int(pos)
         var tries = 0
+        var sinceImprove = 0
+        var zeroMisses = 0
         let maxM = int(min(uint64(MaxMatch), endPos - pos))
         while candidate >= 0 and (pos - uint64(candidate)) <= uint64(MaxWindow) and tries < c.maxChain:
+          # Proven fast-matcher early exits (deflate_dyn.findMatchAtPtr):
+          # a 16-byte match is good enough, and a run of first-byte
+          # misses / no improvement means a hopeless (incompressible)
+          # bucket -- stop instead of walking up to maxChain candidates.
+          # Only shortens the search; bestLen/bestDist stay valid and
+          # maxChain remains the quality cap on compressible data.
+          if bestLen >= 16 or zeroMisses >= 16:
+            break
+          if bestLen == 0 and sinceImprove >= 64:
+            break
           let dist = int(pos - uint64(candidate))
           var m = 0
           while m < maxM and c.windowByte(uint64(candidate) + uint64(m)) == c.windowByte(pos + uint64(m)):
@@ -444,8 +462,14 @@ proc compressBlock(c: var DeflateCompressor; data: openArray[byte]; isFinal: boo
           if m > bestLen:
             bestLen = m
             bestDist = dist
+            sinceImprove = 0
+            zeroMisses = 0
             if bestLen == MaxMatch:
               break
+          else:
+            inc sinceImprove
+            if m == 0:
+              inc zeroMisses
           candidate = c.prev[int(uint64(candidate) and uint64(MaxWindow - 1))]
           inc tries
       if bestLen >= MinMatch and bestDist > 0:
