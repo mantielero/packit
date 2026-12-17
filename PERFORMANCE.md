@@ -91,6 +91,10 @@ nim c -r -d:release --mm:orc --threads:on --path:src benchmarks/bench_parallel.n
 
 # Regression vs direct libdeflate (gated in CI, threshold 1.1x/1.2x)
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_regression.nim
+
+# inflate_fast2 direct real-corpus decompression (plan v3.1 Task 1)
+ZIPPY=$(nimble path zippy | head -n1)
+nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" benchmarks/bench_inflate_fast2.nim
 ```
 
 ## Official baseline (median of 5) — vendored default
@@ -240,6 +244,75 @@ Linearity verified in the same bench (4 workers):
 1.000 entries → 3.43 ms (file) / 4.29 ms (memory);
 4.000 entries → 15.41 ms / 17.14 ms. RSS stable across repeated
 calls (allocator plateau after warmup, no linear leak).
+
+## Plan v3.1 Task 1a-1d — isolated `inflate_fast2` (known-size API)
+
+`src/packit/codecs/inflate_fast2.nim` is a parallel decoder (not wired
+into dispatch/incremental yet) with the plan-v3.1 contract: zero-padded
+input (+64 B), 64-bit LSB bit buffer, overread checked at block/stream
+boundaries, table entries carrying extra-bit counts and
+exceptional/literal flags, libdeflate-style fast loop (preloaded litlen
+entry, up to three fast literals per refill, unconditional refill at the
+loop boundary), unrolled match copies (5-word loop, RLE for distance 1,
+stepped stores for 2..7), reusable preallocated tables filled by
+incremental doubling with a byte-reverse table, and explicit Packit
+validations for all untrusted-input conditions. Compiler bound/overflow
+checks are disabled locally via a `push` pragma around the module's
+explicit checks.
+
+Reproduce (median of 9 per file, release/ORC, same known-size
+preallocated-output conditions on both sides, per-class geometric
+means):
+
+```bash
+nim c -r benchmarks/make_corpus.nim   # if benchmarks/corpus is missing
+ZIPPY=$(nimble path zippy | head -n1)
+nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" benchmarks/bench_inflate_fast2.nim
+```
+
+The benchmark also times zippy as a pure-Nim whole-buffer reference.
+zippy has no known-size/preallocated inflate API, so its timing includes
+allocating the output; it is not a gate. In the same runs fast2/zippy was
+0.50-0.76x per class and 0.57x/0.59x/0.58x overall (L1/L6/L9).
+
+Two consecutive runs, 2026-12-17, this machine (Nim 2.2.14), run A / run B:
+
+| Class | L1 | L6 | L9 |
+|---|---:|---:|---:|
+| text | 1.17x / 1.19x | 1.18x / 1.15x | 1.17x / 1.17x |
+| binary | 1.18x / 1.15x | 1.22x / 1.17x | 1.21x / 1.17x |
+| json-csv | 1.15x / 1.19x | 1.23x / 1.17x | 1.16x / 1.05x |
+| tar | 1.16x / 1.17x | 1.19x / 1.12x | 1.16x / 1.15x |
+| compressed | 1.06x / 1.04x | 1.03x / 1.02x | 1.00x / 1.01x |
+| **overall geo mean** | **1.15x / 1.15x** | **1.18x / 1.13x** | **1.14x / 1.10x** |
+
+Reading: the 1.6x milestone (T1 1d) is met everywhere on the direct
+whole-buffer corpus; the 1.2x meta is at the timing-noise boundary
+(overall 1.10-1.18x, run A had three per-class cells at 1.21-1.23x)
+and is **not yet declared met** per class/ARM. `inflate_fast2` is not
+wired into the incremental flow, so the incremental corpus measurement
+is pending integration.
+
+Callgrind (`--branch-sim=yes`, 1 iteration minus 0, text L6 / binary L6;
+per output byte):
+
+| | Ir/B | Bcm/B |
+|---|---:|---:|
+| `inflate_fast2` text | 8.73 | 0.066 |
+| libdeflate text | 7.08 | 0.062 |
+| `inflate_fast2` binary | 13.87 | 0.126 |
+| libdeflate binary | 10.74 | 0.116 |
+
+Before this pass the same direct text case was ~23.4 Ir/B and 3.36x.
+Validation: `tests/test_inflate_fast2.nim` (ORC+ARC, release and
+checks-enabled), full `nimble test`, and a differential fuzz harness
+against libdeflate (valid streams at levels 0/1/6/9 and edge sizes,
+truncation at every/sampled cut, 4000 byte mutations, 3000 random junk
+inputs) in release, debug and checks-enabled builds. Reserved fixed
+symbols 286/287 are rejected (matching zlib/reference) where libdeflate
+is lenient; truncated streams raise a clean Packit error
+(`PackitCodecError` or `PackitLimitError` depending on where zero
+padding is hit).
 
 ## Task B — Own compressor output size (`deflate_dyn`)
 

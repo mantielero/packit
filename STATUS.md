@@ -58,7 +58,30 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
       `data.json` 3.41x, `sources.tar` 3.60x; real-corpus geo mean
       2.94x/2.91x/2.81x (L1/L6/L9). Incremental `InflateStream` over
       real corpus: 1.56x (already.gz) up to 10.60x (text.nim.md).
-      Task 1 (<=1.2x) is **not met**; structural decode pass required.
+      Task 1 (<=1.2x) is **not met** by `inflate_fast.nim`; structural
+      decode pass required.
+- [x] Plan v3.1 Task 1a-1d (isolated fast2 module):
+      `codecs/inflate_fast2.nim` implements the zero-padded/64-bit
+      contract with reusable tables, table entries carrying extra-bit
+      counts + flags, libdeflate-style fast loop (preloaded litlen
+      entry, up to 3 fast literals per refill) and unrolled match
+      copies. Direct real-corpus benchmark `benchmarks/bench_inflate_fast2.nim`
+      (median 9, release/ORC, exact-size preallocated both sides; zippy
+      timed as a whole-buffer pure-Nim reference with allocation included): overall
+      geo mean dec 1.15x/1.18x/1.14x and 1.15x/1.13x/1.10x
+      (L1/L6/L9); per-class 1.00-1.19x in the second run (first run had
+      noisy cells at 1.21-1.23x). The 1.6x milestone is met; the
+      1.2x meta is at the noise boundary and not yet declared met per
+      class/ARM. Callgrind: text 8.73 Ir/B (0.066 Bcm/B) vs libdeflate
+      7.08 (0.062); binary 13.87 (0.126) vs 10.74 (0.116), down from
+      23.4 Ir/B. Validation: `tests/test_inflate_fast2.nim` (ORC+ARC,
+      release and checks-enabled) and differential fuzz vs libdeflate
+      (valid, truncations, 4000 mutations, 3000 junk inputs) in
+      release/debug/checks-enabled builds. **Not wired** into dispatch
+      or the incremental flow yet; ARM pending.
+- [ ] Plan v3.1 Task 1c integration: wire fast2 into whole-buffer
+      dispatch + incremental API surface (snapshot/rollback/overread),
+      measure incremental corpus and repeat on ARM.
 
 ### Phase 1 leftovers
 
@@ -164,9 +187,13 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
   `InflateStream` over the real corpus: 1.56x (already.gz) up to
   10.60x (text.nim.md). The old ~1.0-1.1x/≤1.2x claim came from
   synthetic/mis-measured reference and is superseded; Task A (≤1.2x on
-  real data) is **not met**. A bug was fixed: `inflateFastBlock`
-  applied `maxOut` to total window length (including history) instead
-  of new output bytes, which broke `InflateStream` with a known limit.
+  real data) is **not met** by this module. A bug was fixed:
+  `inflateFastBlock` applied `maxOut` to total window length (including
+  history) instead of new output bytes, which broke `InflateStream`
+  with a known limit. The isolated replacement `codecs/inflate_fast2.nim`
+  (known-size API only, not yet wired) reaches 1.10-1.18x overall geo
+  mean on the direct whole-buffer corpus with the validated fast2 core
+  described in Phase 1 above; integration/incremental/ARM remain open.
 - Own compressor size (Task B, `codecs/deflate_dyn.nim`): one-shot
   path with per-block stored/fixed/dynamic choice and 15-bit-limited
   optimal lengths is the pure codec's `compress` for levels 1..9.

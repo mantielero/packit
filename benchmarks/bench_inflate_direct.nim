@@ -1,14 +1,19 @@
 ## Direct decompression reference benchmark (plan v3, Task 0 / Annex A).
 ##
 ## Measures packit inflate against a DIRECT libdeflate call with known
-## output size and preallocated buffer (no size-estimation retries).
+## output size and preallocated buffer (no size-estimation retries) and
+## against zippy as a pure-Nim reference. zippy has no known-size/
+## preallocated inflate API, so its time includes allocating the output.
 ## This is the reference measurement; bench_real_corpus.nim uses the
 ## same conditions for its gate.
 ##
 ## Build the corpus first:  nim c -r benchmarks/make_corpus.nim
 ## Run:
-##   nim c -r -d:release --mm:orc --path:src benchmarks/bench_inflate_direct.nim
+##   ZIPPY=$(nimble path zippy | head -n1)
+##   nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" \
+##     benchmarks/bench_inflate_direct.nim
 import std/[os, monotimes, times, algorithm, strformat]
+import zippy
 import packit/codecs/deflate_inflate
 import packit/codecs/libdeflate_deflate as ld
 import packit/types
@@ -54,5 +59,11 @@ when isMainModule:
       discard ldCodec.decompressInto(compressed, outLd, decOpts)
     doAssert outLd == data
 
+    var outZippy: seq[byte] = @[]
+    let zippyMs = timeMedMs:
+      outZippy = zippy.uncompress(compressed, dataFormat = dfDeflate)
+    doAssert outZippy == data
+
     let ratio = if ldMs > 0: packitMs / ldMs else: 0.0
-    echo fmt"{name:<16} packit={packitMs:7.2f} ms  libdeflate={ldMs:7.2f} ms  ratio={ratio:5.2f}x"
+    let zippyRatio = if zippyMs > 0: packitMs / zippyMs else: 0.0
+    echo fmt"{name:<16} packit={packitMs:7.2f} ms  libdeflate={ldMs:7.2f} ms  zippy={zippyMs:7.2f} ms  packit/lib={ratio:5.2f}x  packit/zippy={zippyRatio:5.2f}x"
