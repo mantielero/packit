@@ -27,47 +27,48 @@ per-entry parallelism).
   `-d:packitPure` (pure Nim) · zippy 0.10.20 (`-d:packitPure -d:packitZippyDeflate`)
 - Rust reference: `zip = 2` (zip-rs) via `benchmarks/zip2bench_*.rs`, `cargo --release`
 
-## Real-data compression (Task 0, plan v2) — median of 7
+## Real-data compression (Task 0, plan v3) — median of 9
 
 Corpus: `benchmarks/make_corpus.nim` (9.6 MB total: Nim/Markdown/C/H
 text, a compiled executable, derived JSON/CSV, a sources tar, and a
 gzip-compressed file). Same machine as above, `-d:release --mm:orc`,
-Nim 2.2.15, libdeflate vendored 1.26 in the same process. Command:
+Nim 2.2.14, libdeflate vendored 1.26 in the same process. Command:
 
 ```bash
 nim c -r benchmarks/make_corpus.nim
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_real_corpus.nim
 ```
 
-Aggregate (all corpus files):
+The benchmark uses the SAME conditions for both sides: libdeflate
+decompression is called with known `expectedSize` and a preallocated
+output buffer (`decompressInto`, no size-estimation retries); packit
+uses `inflateInto` with known `maxOut` and a preallocated buffer.
+Ratios are reported per file and per class (geometric mean); the gate
+is per class and requires time+size to pass together for a level.
 
-| Level | packit (ms) | libdeflate (ms) | time ratio | size ratio |
-|---|---:|---:|---:|---:|
-| 1 | 90.97 | 36.59 | 2.49x | 1.033x |
-| 6 | 131.00 | 88.70 | 1.48x | 1.029x |
-| 9 | 132.16 | 195.78 | 0.68x | 1.034x |
+Per-file (median of 9, 2026-12-17, this machine):
 
-Per-file highlights (L6): `text.nim.md` 2.1x time / 1.046x size,
-`binary.bin` 2.3x / 1.074x, `data.csv` 2.2x / 1.056x, `already.gz`
-0.4x / 1.001x (stored/incompressible path). The binary case is the
-hardest for size (1.074x at L6).
+| File | class | L1 comp/size/dec | L6 comp/size/dec | L9 comp/size/dec |
+|---|---|---:|---:|---:|
+| already.gz | compressed | 0.30x / 1.001x / 1.56x | 0.19x / 1.001x / 1.53x | 0.18x / 1.001x / 1.51x |
+| binary.bin | binary | 3.16x / 1.039x / 2.97x | 1.93x / 1.074x / 2.98x | 0.83x / 1.081x / 2.97x |
+| data.csv | json-csv | 3.37x / 1.047x / 3.39x | 1.63x / 1.056x / 3.31x | 0.58x / 1.077x / 3.15x |
+| data.json | json-csv | 3.45x / 1.043x / 3.55x | 1.52x / 1.063x / 3.36x | 0.24x / 1.093x / 3.10x |
+| sources.tar | tar | 3.21x / 1.053x / 3.50x | 1.62x / 1.038x / 3.57x | 0.65x / 1.053x / 3.44x |
+| text.nim.md | text | 3.00x / 1.058x / 3.33x | 1.59x / 1.046x / 3.37x | 1.03x / 1.056x / 3.29x |
 
-Reading: this is the baseline for Task 2+. It meets the Task 2
-intermediate time target for L6 (<= 2.5x) after the T2.1 changes
-(direct len/dist code tables, 32-bit bit-writer flush, `int32`
-match tables, packed `uint64` token). It does **not** meet the final
-section-6 thresholds (time 1.5x/1.3x/1.3x for L1/L6/L9, size <= 1.02x).
-The L9 time win vs libdeflate reflects libdeflate's much slower L9,
-not a packit L9 improvement (packit L6/L9 time is almost identical
-because the matcher does not scale with level yet). Synthetic cases
-below remain stress tests only.
+Per-class geometric mean (gate, section 7): all classes OVER (no class
+meets dec <= 1.2x; comp/size also miss on real classes). Overall geo
+mean (per-file): comp `2.17x / 1.15x / 0.49x`, size `1.040 / 1.046 / 1.060`,
+dec `2.94x / 2.91x / 2.81x` (L1/L6/L9).
 
-Real-corpus decompression (same bench, inflate of libdeflate-compressed
-streams, median 7): aggregate **1.53x / 1.67x / 1.63x** (L1/L6/L9) vs
-libdeflate decompression (improved from 1.84x / 2.09x / 2.01x baseline
-after a margin-guarded literal hot loop and an inlined match-copy
-fast path; noisy across runs, but consistently ~1.5-1.7x). This still
-misses the <=1.2x section-6 threshold and remains the Task 1 gap.
+Reading: the corrected (direct, exact-size) measurement shows the real
+decompression gap is ~3.0-3.6x on real data classes (not the ~1.3-1.7x
+reported before plan v3, which used the libdeflate adapter's
+size-estimation path and under-measured the reference). L9 compression
+time is below libdeflate but size is worse (no real lazy/level scaling
+yet), so it does not satisfy the joint time+size threshold. Synthetic
+cases below remain stress tests only.
 
 ## How to reproduce
 
@@ -193,16 +194,22 @@ New core `src/packit/codecs/inflate_fast.nim` (9/8-bit tables
 accounting). It is the default path in `inflateConsumed` /
 `inflateToSinkConsumed` (whole-buffer and sink); the bit-by-bit
 reference remains as `inflateConsumedRef`/`inflateToSinkConsumedRef`
-(test oracle and big-endian fallback). The incremental decoder
-(`deflate_stream.nim`, per-block retry) still uses the reference,
-pending migration to the same core.
+(test oracle and big-endian fallback). `inflateInto`/`inflateFastInto`
+decompress into a caller-preallocated buffer (used by the v3 bench).
 
 ```bash
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_inflate_fast.nim
 ```
 
-Median of 5, `-d:release --mm:orc`, same machine (2026-12-14).
-`fast_vs_libdeflate` < 1.0 means faster than direct libdeflate.
+> **Note (plan v3):** the synthetic 1/8 MiB cases below are stress/micro
+> numbers, not acceptance criteria (they previously suggested ≤1.2x).
+> The acceptance measurement is the real-corpus direct benchmark
+> (`bench_inflate_direct.nim`) with exact-size preallocated output on
+> both sides. Real-corpus result (2026-12-17, this machine, median 9):
+> `text.nim.md` 3.39x, `binary.bin` 2.99x, `data.json` 3.41x,
+> `sources.tar` 3.60x vs libdeflate. Task A (≤1.2x on real data) is **not met**.
+
+Median of 5, `-d:release --mm:orc`, same machine (2026-12-14, synthetic):
 
 | Case | fast (ms) | reference (ms) | libdeflate (ms) | fast/libdeflate | fast/ref |
 |---|---:|---:|---:|---:|---:|
@@ -213,9 +220,9 @@ Median of 5, `-d:release --mm:orc`, same machine (2026-12-14).
 
 Before/after of the fast core (same machine): the previous pure
 decompressor took ~2.2 ms (1MiB text) / ~19.7 ms (8MiB); now
-0.71 / 3.49 ms (~3.1× / ~5.6×). Task A threshold: ≤1.2× libdeflate —
-met on this x86_64 machine in all four cases; ARM repetition still
-pending before closing it.
+0.71 / 3.49 ms (~3.1× / ~5.6×). On synthetic cases the core is fast;
+on the real corpus the structural gap remains (~3-3.6x), so T1 needs
+the structural decode pass (plan v3).
 
 Incremental `InflateStream` (persistent `FastBlockState` bit-reader +
 shared window, one block per attempt with snapshot/rollback), median
@@ -358,9 +365,6 @@ on 64 MiB; pure slicing-by-8: ~1.7 GB/s.
 
 - Median of N runs (5 unless stated); single machine: do not compare
   absolute numbers across different machines.
-- The historical one-run `bench_compare`/`bench_zip*` benches were
-  removed from this document: they no longer describe the default
-  backend. Their scripts remain in `benchmarks/` to reproduce the
-  history if needed.
-- `RESULTS.md` is the log of previous sessions; this file is the
-  current source.
+- Historical one-run synthetic benches are stress checks only, not
+  acceptance references; the real-corpus bench (plan v3) is the
+  reference for deflate/CRC work.

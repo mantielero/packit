@@ -1,6 +1,6 @@
 # packit status
 
-Last updated: 2026-12-15
+Last updated: 2026-12-17
 
 This file tracks roadmap progress. See `AGENTS.md` for the phases and
 `README.md` for user-facing capabilities.
@@ -37,22 +37,28 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 - [x] Regression tests (`tests/test_phase1_regressions.nim`)
 - [x] Default-backend policy documented (pure Nim by default; zippy opt-in)
 
-- [x] Task 0 (plan v2): deterministic real-data corpus builder
+- [x] Task 0 (plan v3): deterministic real-data corpus builder
       (`benchmarks/make_corpus.nim`, >= 8 MB, gitignored output) and
-      real-corpus compression benchmark with thresholds
-      (`benchmarks/bench_real_corpus.nim`, per-file + aggregate,
-      median of 7, libdeflate roundtrip check, CSV/gate). Synthetic
-      benches remain stress-only (not acceptance).
+      corrected real-corpus benchmark (`benchmarks/bench_real_corpus.nim`):
+      libdeflate reference uses exact-size + preallocated output
+      (`decompressInto`), packit uses `inflateInto` with known `maxOut`;
+      per-file/per-class (geo mean) reporting, joint time+size gate,
+      median of 9. Direct inflate reference bench
+      (`benchmarks/bench_inflate_direct.nim`) and incremental stream
+      corpus bench (`benchmarks/bench_inflate_stream_corpus.nim`) added.
+      `benchmarks/profile.sh` (callgrind) added. Synthetic benches remain
+      stress-only (not acceptance).
 - [x] Task 2.1 (partial): direct len/dist code tables, 32-bit
       bit-writer flush, `int32` match tables, packed `uint64` token.
-      Real-corpus aggregate (same machine, release/ORC): L1 2.49x /
-      1.033 size, L6 1.48x / 1.029, L9 0.68x / 1.034 vs libdeflate
-      (was 3.57x/1.90x/0.88x). Final section-6 thresholds not met.
-- [x] Real-corpus decompression baseline measured (same bench): 1.84x /
-      2.09x / 2.01x (L1/L6/L9) vs libdeflate; improved to ~1.53x/1.67x/
-      1.63x after margin-guarded literal stores and an inlined
-      match-copy fast path (noisy, ~1.5-1.7x across runs). Task 1
-      (<=1.2x) not met.
+      Real-corpus (v3 measurement, geo mean, release/ORC): comp
+      2.17x/1.15x/0.49x, size 1.040x/1.046x/1.060x (L1/L6/L9). L6 time
+      improved but size/thresholds not met per class; L9 fast but larger.
+- [x] Real-corpus decompression measured (v3, direct/exact-size ref):
+      direct bench `text.nim.md` 3.39x, `binary.bin` 2.99x,
+      `data.json` 3.41x, `sources.tar` 3.60x; real-corpus geo mean
+      2.94x/2.91x/2.81x (L1/L6/L9). Incremental `InflateStream` over
+      real corpus: 1.56x (already.gz) up to 10.60x (text.nim.md).
+      Task 1 (<=1.2x) is **not met**; structural decode pass required.
 
 ### Phase 1 leftovers
 
@@ -149,16 +155,18 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
   Compression and decompression from `Stream` are incremental
   (`*CompressToStream` / `InflateStream` cursor, bounded memory).
 - Own fast inflate (Task A, `codecs/inflate_fast.nim`) is the default
-  in `inflateConsumed`/`inflateToSinkConsumed`; the bit-by-bit
-  reference remains as `*Ref` fallback/oracle. Measured ≤1.2×
-  libdeflate decompression on this x86_64 machine (release, median
-  of 5; see `PERFORMANCE.md`), pending ARM repetition. The
-  incremental `InflateStream` (`deflate_stream.nim`) now decodes one
-  complete block at a time through the same fast core with a
-  persistent bit-reader state (`FastBlockState`: cursor + shared
-  window), keeping its snapshot/rollback contract; measured ~1.0-1.1×
-  libdeflate (from 5.0× with the reference cursor). Remaining: ARM
-  repetition.
+  in `inflateConsumed`/`inflateToSinkConsumed` and via `inflateInto`
+  (caller-preallocated output); the bit-by-bit reference remains as
+  `*Ref` fallback/oracle. Plan-v3 direct real-corpus measurement
+  (exact-size, preallocated, both sides): `text.nim.md` 3.39x,
+  `binary.bin` 2.99x, `data.json` 3.41x, `sources.tar` 3.60x vs
+  libdeflate (geo mean 2.94x/2.91x/2.81x L1/L6/L9). Incremental
+  `InflateStream` over the real corpus: 1.56x (already.gz) up to
+  10.60x (text.nim.md). The old ~1.0-1.1x/≤1.2x claim came from
+  synthetic/mis-measured reference and is superseded; Task A (≤1.2x on
+  real data) is **not met**. A bug was fixed: `inflateFastBlock`
+  applied `maxOut` to total window length (including history) instead
+  of new output bytes, which broke `InflateStream` with a known limit.
 - Own compressor size (Task B, `codecs/deflate_dyn.nim`): one-shot
   path with per-block stored/fixed/dynamic choice and 15-bit-limited
   optimal lengths is the pure codec's `compress` for levels 1..9.

@@ -171,6 +171,26 @@ proc inflate*(input: openArray[byte]; maxOut: uint64 = 0'u64): seq[byte] {.gcsaf
   ## Decompress a raw DEFLATE stream.
   inflateConsumed(input, maxOut).output
 
+proc inflateInto*(input: openArray[byte]; dst: var seq[byte];
+                  maxOut: uint64 = 0'u64): int {.gcsafe.} =
+  ## Decompress a raw DEFLATE stream into `dst` (preallocated by caller).
+  ## Returns bytes written. Uses the fast path when available.
+  if input.len == 0:
+    if dst.len != 0:
+      dst.setLen(0)
+    return 0
+  when cpuEndian == bigEndian:
+    let r = inflateConsumedRef(input, maxOut)
+    dst = r.output
+    return r.output.len
+  else:
+    try:
+      return inflateFastInto(input, dst, maxOut).written
+    except PackitUnsupportedError:
+      let r = inflateConsumedRef(input, maxOut)
+      dst = r.output
+      return r.output.len
+
 # -----------------------------
 
 # Inflate to sink (bounded output memory)

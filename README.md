@@ -188,22 +188,28 @@ nim c -r tests/test_single_stream.nim
 
 ## Benchmarks
 
-See:
+See `PERFORMANCE.md` for methodology and measured numbers. The
+acceptance benchmark for the deflate/CRC work is the real-data
+corpus (`benchmarks/make_corpus.nim` + `benchmarks/bench_real_corpus.nim`);
+synthetic/micro benches are stress tests only.
 
-- `PERFORMANCE.md` (baseline numbers and commands)
-- `benchmarks/` (Nim and Rust comparison scripts)
-
-Example:
+Reproduce (real corpus, release/ORC):
 
 ```bash
-nim c -r -d:release --mm:orc --path:src benchmarks/bench_zip_compare.nim
+nim c -r benchmarks/make_corpus.nim
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_real_corpus.nim
 ```
 
-Optional zippy deflate backend benchmark/build:
+Direct decompression reference (exact-size, preallocated, same as plan v3):
 
 ```bash
-ZIPPY=$(nimble path zippy | head -n1)
-nim c -r -d:release --mm:orc -d:packitZippyDeflate --path:src --path:"$ZIPPY" benchmarks/bench_zip_compare.nim
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_inflate_direct.nim
+```
+
+Incremental stream decompression over the real corpus:
+
+```bash
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_inflate_stream_corpus.nim
 ```
 
 ## Repository layout

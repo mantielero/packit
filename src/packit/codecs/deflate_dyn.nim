@@ -97,7 +97,8 @@ type
     weight: uint64
     members: seq[int]   # positions in weight-sorted leaf order
 
-proc limitedLengths(freqs: openArray[int]; maxBits: int): seq[int] {.gcsafe.} =
+proc limitedLengths*(freqs: openArray[int]; maxBits: int): seq[int] {.gcsafe.} =
+  ## Exported for property tests (Task 0).
   ## Optimal length-limited code lengths for `freqs` (0 = unused).
   ## Degenerate alphabets: none -> all zero; one -> length 1.
   result = newSeq[int](freqs.len)

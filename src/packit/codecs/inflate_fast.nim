@@ -560,17 +560,24 @@ proc inflateBlockInto(br: var FastBR; outBuf: var GrowBuf;
       let dist = int(d shr 16) + br.readN(int((d shr 8) and 0xff'u32))
       copyMatchInto(outBuf, dist, length, maxOut)
 
-proc inflateFastConsumed*(input: openArray[byte];
-                          maxOut: uint64 = 0'u64): tuple[output: seq[byte], consumed: int] {.gcsafe.} =
-  ## Decompress a raw DEFLATE stream (fast tables, safe checks).
+proc inflateFastInto*(input: openArray[byte]; dst: var seq[byte];
+                      maxOut: uint64 = 0'u64): tuple[written: int, consumed: int] {.gcsafe.} =
+  ## Decompress a raw DEFLATE stream into `dst` (preallocated by caller).
+  ## When `maxOut` is known, pass it and pre-size `dst` to that length to
+  ## avoid growth/reallocation. Returns bytes written and consumed.
   if input.len == 0:
-    return (@[], 0)
+    return (0, 0)
   # The 8-byte load trick assumes a little-endian host.
   when cpuEndian == bigEndian:
     raise packitUnsupported("inflateFast requires a little-endian host")
   var br = initFastBR(input)
   var gb = GrowBuf(data: @[], len: 0)
-  if input.len > 4096:
+  if maxOut > 0'u64 and maxOut <= uint64(high(int)):
+    if dst.len < int(maxOut):
+      dst.setLen(int(maxOut))
+    # Reuse caller buffer as backing storage (move, no copy).
+    gb.data = move(dst)
+  elif input.len > 4096:
     # ~290:1 worst-case expansion is unrealistic for real data;
     # 32x input (capped 64 MiB) removes nearly all reallocations.
     gb.data = newSeqUninit[byte](min(input.len * 32, 1 shl 26))
@@ -596,7 +603,15 @@ proc inflateFastConsumed*(input: openArray[byte];
   if gb.data.len == 0:
     gb.data = newSeqUninit[byte](gb.len)
   gb.data.setLen(gb.len)
-  (gb.data, consumedBytes(br, input.len))
+  dst = move(gb.data)
+  (gb.len, consumedBytes(br, input.len))
+
+proc inflateFastConsumed*(input: openArray[byte];
+                          maxOut: uint64 = 0'u64): tuple[output: seq[byte], consumed: int] {.gcsafe.} =
+  ## Decompress a raw DEFLATE stream (fast tables, safe checks).
+  var outBuf: seq[byte] = @[]
+  let r = inflateFastInto(input, outBuf, maxOut)
+  (outBuf, r.consumed)
 
 type
   FastBlockState* = object
@@ -649,16 +664,23 @@ proc inflateFastBlock*(input: openArray[byte]; state: var FastBlockState;
   br.buf = state.buf
   br.cnt = state.cnt
   result.producedStart = state.window.len
+  # The limit applies to new output bytes only; the window already
+  # contains history from previous blocks.
+  let blockLimit =
+    if maxOut == 0'u64: 0'u64
+    else:
+      let base = uint64(state.window.len)
+      if maxOut > high(uint64) - base: high(uint64) else: base + maxOut
   let isFinal = br.readN(1) == 1
   let btype = br.readN(2)
   case btype
   of 0:
-    inflateStoredInto(br, state.window, maxOut)
+    inflateStoredInto(br, state.window, blockLimit)
   of 1:
-    inflateBlockInto(br, state.window, buildFixedFastPair(), maxOut)
+    inflateBlockInto(br, state.window, buildFixedFastPair(), blockLimit)
   of 2:
     let tabs = buildFastPair(br)
-    inflateBlockInto(br, state.window, tabs, maxOut)
+    inflateBlockInto(br, state.window, tabs, blockLimit)
   else:
     raise packitCodec("Invalid deflate block type")
   # Persist the reader and window state for the next block.

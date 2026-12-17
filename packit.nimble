@@ -31,6 +31,7 @@ task test, "Run test suite (ORC)":
       "tests/test_libdeflate.nim",
       "tests/test_inflate_fast.nim",
       "tests/test_deflate_dyn.nim",
+      "tests/test_limited_lengths_property.nim",
       "tests/test_crc32_fast.nim",
       "tests/test_parallel.nim"
     ]:
