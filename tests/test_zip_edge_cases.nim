@@ -29,7 +29,8 @@ suite "zip edge cases":
     var w = newZipFileWriter(tmp)
     w.addEntry("a.txt", bytes("a"))
     w.close()
-    let z = openZipFile(tmp)
+    var z = openZipFile(tmp)
+    defer: z.close()
     expect PackitFormatError:
       discard z.readEntryData("nope.txt")
 
@@ -49,7 +50,8 @@ suite "zip edge cases":
     var w = newZipFileWriter(tmp)
     w.addEntry("dir\\file.txt", bytes("ok"))
     w.close()
-    let z = openZipFile(tmp)
+    var z = openZipFile(tmp)
+    defer: z.close()
     check z.getEntries()[0].name == "dir/file.txt"
     check asString(z.readEntryData("dir/file.txt")) == "ok"
 
@@ -59,7 +61,8 @@ suite "zip edge cases":
     var w = newZipFileWriter(tmp, ZipWriteOptions(compression: ccDeflate, level: CompressionLevel(0)))
     w.addEntry("a.txt", bytes("aaaaabbbbbccccc"))
     w.close()
-    let z = openZipFile(tmp)
+    var z = openZipFile(tmp)
+    defer: z.close()
     check asString(z.readEntryData("a.txt")) == "aaaaabbbbbccccc"
 
   test "corrupt CRC detected":

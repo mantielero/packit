@@ -74,7 +74,7 @@ const
   LibdeflateInsufficientSpace = 3
 
 type
-  LibdeflateCodec* = ref object of Codec
+  LibdeflateCodecObj = object of typeof(default(Codec)[])
     ## Deflate codec backed by libdeflate.
     compCtx: ptr LibdeflateCompressor
     compLevel: cint
@@ -85,6 +85,16 @@ type
     ## for concurrent use; each thread must use its own codec
     ## instance — `makeCodec` per worker, as the parallel reader
     ## does). Reuse avoids alloc/free churn in hot loops.
+
+  LibdeflateCodec* = ref LibdeflateCodecObj
+
+proc `=destroy`(c: LibdeflateCodecObj) =
+  ## Release the cached C contexts when the codec is collected (the ZIP
+  ## writer creates one codec per entry).
+  if c.compCtx != nil:
+    cFreeCompressor(c.compCtx)
+  if c.decompCtx != nil:
+    cFreeDecompressor(c.decompCtx)
 
 proc newLibdeflateCodec*(): LibdeflateCodec =
   LibdeflateCodec(kind: ccDeflate)

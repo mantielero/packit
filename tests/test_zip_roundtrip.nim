@@ -23,7 +23,8 @@ suite "zip roundtrip":
     w.addEntry("hello.txt", bytes("Hello, packit!"))
     w.close()
 
-    let z = openZipFile(tmp)
+    var z = openZipFile(tmp)
+    defer: z.close()
     check z.entryCount() == 1
     let e = z.getEntries()[0]
     check e.name == "hello.txt"
@@ -42,7 +43,8 @@ suite "zip roundtrip":
     w.addEntry("data.txt", bytes(payload))
     w.close()
 
-    let z = openZipFile(tmp)
+    var z = openZipFile(tmp)
+    defer: z.close()
     check z.entryCount() == 1
     let e = z.getEntries()[0]
     check e.name == "data.txt"
@@ -63,7 +65,8 @@ suite "zip roundtrip":
     w.addEntry("empty.txt", bytes(""))
     w.close()
 
-    let z = openZipFile(tmp)
+    var z = openZipFile(tmp)
+    defer: z.close()
     check z.entryCount() == 4
     let names = z.getEntries().mapIt(it.name)
     check "docs/" in names
@@ -87,7 +90,8 @@ suite "zip roundtrip":
     w.addEntry("bin.dat", payload, compression = ccDeflate, level = CompressionLevel(9))
     w.close()
 
-    let z = openZipFile(tmp)
+    var z = openZipFile(tmp)
+    defer: z.close()
     let got = z.readEntryData("bin.dat")
     check got == payload
 
@@ -120,8 +124,23 @@ suite "zip roundtrip":
     w.addEntry("root.txt", bytes("root"))
     w.close()
 
-    let z = openZipFile(tmpZip)
+    var z = openZipFile(tmpZip)
+    defer: z.close()
     z.extractAll(outDir)
     check fileExists(outDir / "sub/hello.txt")
     check readFile(outDir / "sub/hello.txt") == "hello"
     check readFile(outDir / "root.txt") == "root"
+
+  test "closing an archive releases the file (rewrite/delete afterwards)":
+    let tmp = getTempDir() / "packit_rt_release.zip"
+    defer:
+      if fileExists(tmp): removeFile(tmp)
+    var w = newZipFileWriter(tmp)
+    w.addEntry("a.txt", bytes("A"))
+    w.close()
+    var z = openZipFile(tmp)
+    check z.entryCount() == 1
+    z.close()
+    # A leaked mapping/handle makes this fail on Windows.
+    writeFile(tmp, "overwritten")
+    check readFile(tmp) == "overwritten"

@@ -13,7 +13,8 @@ suite "limits":
 
     var opts = defaultZipReadOptions()
     opts.maxEntryDecompressed = 10'u64
-    let z = openZipFile(tmp, opts)
+    var z = openZipFile(tmp, opts)
+    defer: z.close()
     expect PackitLimitError:
       discard z.readEntryData("big.txt")
 
@@ -30,7 +31,8 @@ suite "limits":
 
     var opts = defaultZipReadOptions()
     opts.maxTotalDecompressed = 30'u64
-    let z = openZipFile(tmp, opts)
+    var z = openZipFile(tmp, opts)
+    defer: z.close()
     expect PackitLimitError:
       z.extractAll(outDir)
 
@@ -47,7 +49,8 @@ suite "limits":
 
     var opts = defaultZipReadOptions()
     opts.maxCompressionRatio = 10'u32 # 100k / compressed should be much larger than 10
-    let z = openZipFile(tmp, opts)
+    var z = openZipFile(tmp, opts)
+    defer: z.close()
     expect PackitLimitError:
       discard z.readEntryData("zeros.bin")
 

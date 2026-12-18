@@ -455,11 +455,14 @@ proc openZipFileFast(path: string; opts: ZipReadOptions): ZipArchive =
   # (empty file, unsupported platform) keeps the stream-handle path.
   if fileSize > 0:
     try:
+      # `open` already maps the whole file; a second `mapMem` view would
+      # never be unmapped and would keep the file locked on Windows.
       var mf = memfiles.open(path, fmRead)
-      discard mf.mapMem(fmRead, int(fileSize), 0)
       if not mf.mem.isNil:
         arc.sourceMap = mf
         arc.sourceMapped = true
+      else:
+        mf.close()
     except CatchableError:
       discard
   arc

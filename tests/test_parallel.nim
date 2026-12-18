@@ -93,6 +93,7 @@ suite "parallel ZIP batches":
     except PackitFormatError:
       raised = true
     check raised
+    w.close()
 
   test "empty batch is a no-op":
     let zipPath = getTempDir() / "packit_parallel_empty.zip"
