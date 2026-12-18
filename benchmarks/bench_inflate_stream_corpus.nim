@@ -6,6 +6,7 @@
 ##
 ## Measures InflateStream (chunked input) against direct libdeflate
 ## decompression with known output size and preallocated buffer.
+import bench_timing
 import std/[os, times, algorithm, strformat]
 import packit/codecs/deflate_stream
 import packit/codecs/libdeflate_deflate as ld
@@ -23,9 +24,9 @@ proc median(vals: var seq[float]): float =
 proc timeMs(reps: int; body: proc() {.closure.}): float =
   var samples: seq[float] = @[]
   for _ in 0 ..< reps:
-    let t0 = cpuTime()
+    let t0 = wallSeconds()
     body()
-    samples.add((cpuTime() - t0) * 1000.0)
+    samples.add((wallSeconds() - t0) * 1000.0)
   median(samples)
 
 when isMainModule:

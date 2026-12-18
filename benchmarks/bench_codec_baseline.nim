@@ -12,6 +12,7 @@
 ## Corpus (fixed): text, binary/random, already-compressed, repetitive,
 ## many small entries, one large entry.
 
+import bench_timing
 import std/[times, os, strutils, algorithm, math, random, strformat]
 import packit
 import packit/codecs/libdeflate_deflate as ld
@@ -63,9 +64,9 @@ proc median(vals: var seq[float]): float =
 proc timeMs(reps: int; body: proc() {.closure.}): float =
   var samples: seq[float] = @[]
   for _ in 0 ..< reps:
-    let t0 = cpuTime()
+    let t0 = wallSeconds()
     body()
-    samples.add((cpuTime() - t0) * 1000.0)
+    samples.add((wallSeconds() - t0) * 1000.0)
   median(samples)
 
 proc parseIntArg(name, defaultVal: string): int =

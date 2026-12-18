@@ -13,6 +13,7 @@
 ## of 9, per-file and per-class geometric means. zippy has no known-size/
 ## preallocated inflate API, so its time includes allocating the output;
 ## it is a pure-Nim reference, not a gate.
+import bench_timing
 import std/[strutils, times, os, algorithm, strformat, math, tables]
 import zippy
 import packit/codecs/inflate_fast2
@@ -40,9 +41,9 @@ proc geoMean(vals: openArray[float]): float =
 proc timeMs(reps: int; body: proc() {.closure.}): float =
   var samples: seq[float] = @[]
   for _ in 0 ..< reps:
-    let t0 = cpuTime()
+    let t0 = wallSeconds()
     body()
-    samples.add((cpuTime() - t0) * 1000.0)
+    samples.add((wallSeconds() - t0) * 1000.0)
   median(samples)
 
 proc parseStrArg(name, defaultVal: string): string =

@@ -9,6 +9,7 @@
 ## at equal size; CRC32 <= 1.2x. Exits non-zero if a threshold
 ## is exceeded so CI can gate on it.
 
+import bench_timing
 import std/[times, os, algorithm, math, random, strformat]
 import packit
 import packit/codecs/libdeflate_deflate as ld
@@ -48,9 +49,9 @@ proc makePayload(kind: string; size: int): seq[byte] =
 proc timeIt(reps: int; body: proc() {.closure.}): float =
   var samples: seq[float] = @[]
   for r in 0 ..< reps:
-    let t0 = cpuTime()
+    let t0 = wallSeconds()
     body()
-    samples.add((cpuTime() - t0) * 1000.0)
+    samples.add((wallSeconds() - t0) * 1000.0)
   median(samples)
 
 var failures = 0

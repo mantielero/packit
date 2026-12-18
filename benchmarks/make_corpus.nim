@@ -64,7 +64,7 @@ proc buildTar(srcRoot: string; files: seq[string]): seq[byte] =
   var w = newTarFileWriter(tarPath)
   for f in files:
     if f.endsWith(".nim"):
-      w.addFile(f, f.replace(srcRoot & "/", ""))
+      w.addFile(f, relativePath(f, srcRoot).replace('\\', '/'))
   w.close()
   readFileBytes(tarPath)
 

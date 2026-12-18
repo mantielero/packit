@@ -12,6 +12,7 @@
 ## codecs; each compression output is round-trip checked before timing is
 ## trusted. Decompression ratios come from `bench_inflate_fast2.nim` (same
 ## corpus). CRC32 uses the concatenated real corpus bytes.
+import bench_timing
 import std/[strutils, times, os, algorithm, strformat, math, tables]
 import zippy
 import packit/io
@@ -40,9 +41,9 @@ proc geoMean(vals: openArray[float]): float =
 proc timeMs(reps: int; body: proc() {.closure.}): float =
   var samples: seq[float] = @[]
   for _ in 0 ..< reps:
-    let t0 = cpuTime()
+    let t0 = wallSeconds()
     body()
-    samples.add((cpuTime() - t0) * 1000.0)
+    samples.add((wallSeconds() - t0) * 1000.0)
   median(samples)
 
 proc parseStrArg(name, defaultVal: string): string =
