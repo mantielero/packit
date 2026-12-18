@@ -27,12 +27,16 @@ task test, "Run test suite (ORC)":
       "tests/test_phase1_regressions.nim",
       "tests/test_fuzz_smoke.nim",
       "tests/test_zstd.nim",
+      "tests/test_zstd_dec.nim",
+      "tests/test_zstd_enc.nim",
+      "tests/test_zstd_stream.nim",
       "tests/test_encryption.nim",
       "tests/test_libdeflate.nim",
       "tests/test_inflate_fast.nim",
       "tests/test_inflate_fast2.nim",
       "tests/test_inflate_incremental.nim",
       "tests/test_deflate_dyn.nim",
+      "tests/test_deflate_encoder_diff.nim",
       "tests/test_limited_lengths_property.nim",
       "tests/test_crc32_fast.nim",
       "tests/test_parallel.nim"
@@ -46,3 +50,8 @@ task benchCodec, "Run reproducible codec baseline benchmark (release, median CSV
 task bench, "Run reproducible ZIP baseline benchmark (release, median CSV)":
   withDir thisDir():
     exec "nim c -r -d:release --mm:orc --path:src benchmarks/bench_baseline.nim"
+
+feature "aes":
+  # Opt-in: enables `-d:packitAes` (WinZip AES via pure-Nim nimcrypto).
+  requires "nimcrypto >= 0.7.3"
+
