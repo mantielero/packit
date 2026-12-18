@@ -22,94 +22,138 @@ Build a fast, safe, and extensible Nim archive library that:
 - provides clear errors and safe defaults (path validation, limits, integrity checks),
 - makes performance work measurable (benchmarks before/after).
 
-## Current status (early MVP)
+## Current status
 
-`packit` is in an early but functional state.
+`packit` is functional and tested on Linux, Windows and macOS (ORC and
+ARC). Detailed roadmap progress is in `STATUS.md` and implementation
+notes are in `AGENTS.md`.
+
+| Phase | Status |
+| --- | --- |
+| 0. Foundation (packaging, CI, reproducible benchmarks) | Done |
+| 1. Correctness + performance | Done on x86_64 (ARM repetition pending) |
+| 2. Architecture, streaming, ZIP64 | Done |
+| 3. Compatibility (metadata, gzip/tar, encryption, zstd) | Mostly done |
+| 4. Parallelism / optional C backends | Done |
 
 ### Implemented
 
-- **ZIP container (read/write, Phase 1 MVP)**
-  - create ZIP archives
-  - open ZIP from bytes or file
-  - list entries
-  - read/extract entries
-  - extract all entries to disk
-  - `extractAll` copies stored entries in chunks (constant memory)
-  - stream a single entry to a destination stream (`readEntryTo`) or file
-    (`extractEntryTo`); deflate output is emitted in chunks with a 32 KiB
-    history window instead of buffering the whole entry
-  - stream an entry from a source stream when writing (`addEntryFromStream`)
-  - stream an entry of unknown size with `startEntry` / `writeEntry` /
-    `finishEntry` (data descriptor; works on non-seekable output streams)
+- **ZIP container (read/write)**
+  - create, open from bytes/file, list, read and extract entries
+  - file-backed open maps the archive read-only and reads payloads lazily
+    from ranges (no whole-payload copies on open/extract)
+  - ZIP64 read and write (large sizes/offsets, >65535 entries; 64-bit
+    streaming data descriptors)
+  - streaming read/extract (`readEntryTo`, `extractEntryTo`; `extractAll`
+    copies stored entries in chunks), streaming write from a source stream
+    (`addEntryFromStream`) and unknown-size entries
+    (`startEntry`/`writeEntry`/`finishEntry`, data descriptors)
   - raw-copy entries between ZIPs without recompressing (`readEntryRaw`,
     `readEntryRawTo`, `addRawEntry`, `copyEntriesTo`)
   - append by safe rewrite (`newZipRewriteWriter`, `openZipRewriteWriter`,
-    `appendToZipFile`, `appendZipFile`)
-  - true in-place append by splicing at the central directory
-    (`openZipAppendWriter`, `appendInPlace`; existing local entries are
-    preserved byte-for-byte, not crash-safe)
+    `appendToZipFile`, `appendZipFile`) and true in-place append by
+    splicing at the central directory (`openZipAppendWriter`,
+    `appendInPlace`; existing local entries preserved byte-for-byte, not
+    crash-safe)
+  - per-entry parallelism (`addEntriesParallel`, `readAllEntriesParallel`,
+    `workers` option, `--threads:on`) with bounded in-flight memory
+  - metadata: UTF-8 names, CP437 decoding for legacy names/comments,
+    extended timestamps (0x5455), NTFS timestamps, Unix uid/gid,
+    modification-time restoration, opt-in Unix permissions and symlinks
+    on extraction, symlink writers
+  - encryption: ZipCrypto (pure Nim, weak/interop-only) and WinZip AES
+    (opt-in `-d:packitAes` with the pure-Nim `nimcrypto` package, method
+    99, no C library)
 - **Compression methods**
   - `store` (no compression)
-  - `deflate` (vendored libdeflate 1.26 by default; pure Nim with
-    `-d:packitPure`, zippy with `-d:packitPure -d:packitZippyDeflate`)
-  - `zstd` (own pure-Nim codec, levels 1-9; ZIP method 93; `-d:packitZstd` selects system libzstd instead)
+  - `deflate` — vendored libdeflate 1.26 by default; own pure-Nim
+    encoder/decoder with `-d:packitPure`; zippy with
+    `-d:packitPure -d:packitZippyDeflate`
+  - `zstd` — own pure-Nim codec, levels 1-9 (ZIP method 93);
+    `-d:packitZstd` selects the system libzstd FFI backend instead
+  - pure-Nim deflate internals: rewritten encoder (fastest/greedy/lazy/
+    lazy2, exact stored/fixed/dynamic choice), known-size `inflate_fast2`,
+    persistent resumable incremental `InflateStream`/sink/unknown-size
+    core (`inflate_state` with `fastSymbols`), and own hardware CRC32
+    kernels (PCLMULQDQ/SSE4.1, VPCLMULQDQ/AVX2, VPCLMULQDQ/AVX-512VL)
+    with slicing-by-8 fallback
 - **Single-stream wrappers**
-  - gzip (`gzipCompress`/`gzipDecompress`), CRC32 + ISIZE verified
+  - gzip (`gzipCompress`/`gzipDecompress`), CRC32 + ISIZE verified,
+    concatenated members supported
   - zlib (`zlibCompress`/`zlibDecompress`), Adler-32 verified
-  - gzip supports concatenated members; gzip/zlib provide sink/stream helpers and incremental `Stream` overloads for compression/decompression
+  - sink/stream helpers and incremental `Stream` overloads for
+    compression/decompression
 - **TAR container (read/write)**
-  - create and read uncompressed tar archives (`newTarWriter`,
-    `openTarBytes`/`openTarFile`)
-  - add files, directories, and entries from memory or disk (or stream payloads with `addEntryFromStream`)
-  - read entry payloads lazily from disk or from memory
-  - extract all entries with path-safety checks and mtime restoration
-  - tar.gz via `openTarGzBytes`/`openTarGzFile` and `newTarGzFileWriter`
-  - reads/writes USTAR names plus GNU `L` long names and pax
+  - uncompressed tar (`newTarWriter`, `openTarBytes`/`openTarFile`) and
+    tar.gz (`newTarGzFileWriter`, `openTarGzBytes`/`openTarGzFile`)
+  - USTAR names plus GNU `L`/`K` long names and pax
     `path`/`linkpath`/`mtime`/`size` records
-- **ZIP features currently supported**
-  - central directory parsing
-  - local header parsing
-  - data descriptor flag handling (basic support)
-  - ZIP64 read support (EOCD locator/record + ZIP64 extra fields)
-  - ZIP64 write support (basic: large sizes/offsets/>65535 entries)
-  - UTF-8 filename flag handling
-  - CP437 decoding for legacy names/comments when the UTF-8 flag is clear
-  - CRC32 verification
-  - path normalization/safety checks on extraction
-  - modification-time restoration on extraction (`preserveTimestamps`)
-- **Performance-oriented groundwork**
-  - file-backed ZIP open reads EOCD + central directory, mmaps the file
-    read-only and hands payloads to codecs without copying
-  - parallel per-entry batches (bounded in-flight memory, linear scaling)
-  - reproducible benchmark scripts and baseline results (`PERFORMANCE.md` current snapshot, `PERFORMANCE_HISTORY.md` detail/history)
+  - add files, directories and entries from memory, disk or streams;
+    lazy payload reads from disk or memory
+  - extraction with path-safety checks and mtime restoration; GNU sparse
+    read and in-header sparse write
 - **Deflate backends (explicit, documented in AGENTS.md)**
-  - default: vendored libdeflate 1.26 compiled statically (no system package)
+  - default: vendored libdeflate 1.26 compiled statically (no system
+    package required), sources under `src/packit/third_party/libdeflate`
   - `-d:packitLibdeflateSystem`: link the system `-ldeflate` instead
-  - vendored sources live under `src/packit/third_party/libdeflate` (compiled via relative `{.compile.}` paths)
-  - `-d:packitPure`: pure-Nim deflate; add `-d:packitZippyDeflate` for zippy
+  - `-d:packitPure`: pure-Nim deflate; add `-d:packitZippyDeflate` for
+    zippy
 
-### Safety/robustness
+### Safety and robustness
 
 - path traversal / absolute path / drive-prefix rejection for extraction
 - symlink extraction policy: `reject` (default), `skip`, or `create`
   (absolute and escaping targets are rejected)
-- opt-in Unix permission restoration (setuid/setgid/sticky bits never restored)
-- decompression limits (per-entry / total / compression ratio guards)
-- ZIP encryption: ZipCrypto (pure Nim) and WinZip AES (optional
-  `-d:packitAes` + the pure-Nim `nimcrypto` package, no C library) via `encryption`/`password` options
-- parallel per-entry batches (`addEntriesParallel` /
-  `readAllEntriesParallel`, `workers` option, `--threads:on`)
+- opt-in Unix permission restoration (setuid/setgid/sticky bits never
+  restored)
+- decompression limits (per-entry / total / compression-ratio guards) and
+  declared-size expansion checks before allocation
+- explicit Packit errors for malformed/untrusted ZIP, TAR, gzip, zlib and
+  zstd input (no compiler assertions on untrusted data); deterministic
+  mutation/truncation fuzz tests
 - explicit unsupported-method/format errors for unsupported ZIP features
-- imported ZIP fixture corpus from `zip-rs/zip2` for interoperability/regression testing
+- imported ZIP fixture corpus from `zip-rs/zip2`, 7-Zip WinZip AES
+  fixtures, and libzstd/Python zstd fixtures for interop/regression tests
 
-## Not implemented yet
+### Performance status (x86_64, 2026-12-18)
 
-- full ZIP feature coverage (all extra fields, Unix owner/group restoration, etc.)
-- note: incremental deflate streaming write applies to the pure-Nim
-  backend (level > 0); vendored libdeflate/zippy buffer until `finishEntry`
-- additional containers (`7z`, ...)
-- tar sparse write beyond in-header GNU map (4 segments) / non-aligned holes
-- additional codecs (`lzma`, `lz4`, etc.)
+On the real corpus (`benchmarks/corpus`) versus libdeflate, zippy and
+zip2-rs:
+
+- own deflate encoder: output is byte-identical to libdeflate (1.000x
+  size) and compression time is ~1.10-1.13x at L1/L6/L9;
+- decompression: ~1.13-1.14x overall (known-size fast2 and incremental
+  streams included);
+- hardware CRC32: ~1.15x on the 9.6 MB corpus (1.07x on 16 MiB);
+- own zstd: 1.201x compression time / 1.0058x size versus system libzstd
+  1.5.7; decompression 1.48x (some per-cell thresholds not yet met).
+
+Full tables, memory figures and reproduction commands are in
+`PERFORMANCE.md`; methodology and history are in `PERFORMANCE_HISTORY.md`.
+ARM repetition is still pending before declaring thresholds met.
+
+## Not implemented yet / roadmap
+
+- repeat the deflate/CRC performance thresholds on ARM, then decide on
+  retiring the libdeflate default backend;
+- incremental deflate write streaming is currently for the pure-Nim
+  backend (level > 0): libdeflate, zippy and level 0 buffer until
+  `finishEntry`; gzip/zlib streaming APIs also buffer compressed input;
+- zstd: close the remaining per-cell encode/decode threshold gaps
+  (`PERFORMANCE.md`), constant-memory streaming (Z4), `.tar.zst`, levels
+  >= 10;
+- full ZIP feature coverage (remaining extra fields and metadata, such as
+  Unix owner/group restoration); ZIP64 streaming above 4 GiB is covered by
+  an opt-in heavy test; in-place append is not crash-safe;
+- additional containers (`7z`, ...) and codecs (`lzma`, `lz4`, etc.);
+- TAR: tar.gz is assembled in memory on close; sparse write is limited to
+  the in-header GNU map (4 segments) and aligned holes;
+- WinZip AES requires `-d:packitAes` + `nimcrypto` (`nimble install
+  nimcrypto`); ZipCrypto is pure Nim but weak (interop only); encrypted
+  paths buffer payloads where noted;
+- ZIP names/comments without the UTF-8 flag are decoded as CP437 per the
+  specification; UTF-8 names stored without the flag will expose mojibake
+  names.
 
 ## Quick example
 
@@ -188,6 +232,17 @@ nim c -r tests/test_tar.nim
 nim c -r tests/test_single_stream.nim
 ```
 
+Optional extras:
+
+```bash
+# WinZip AES (pure-Nim nimcrypto dependency)
+nimble install nimcrypto
+nim c -r --mm:orc -d:packitAes --path:src tests/test_encryption.nim
+
+# zstd oracle tests use the system libzstd when present (PACKIT_LIBZSTD);
+# they skip oracle checks when the library is not available.
+```
+
 ## Benchmarks
 
 See `PERFORMANCE.md` for the current comparison snapshot and
@@ -215,35 +270,42 @@ Incremental stream decompression over the real corpus:
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_inflate_stream_corpus.nim
 ```
 
+Compression/CRC comparison with zippy and ZIP end-to-end comparison:
+
+```bash
+ZIPPY=$(nimble path zippy | head -n1)
+nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" benchmarks/bench_real_codec_compare.nim
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_zip_compare.nim
+```
+
+Zstd against the system libzstd oracle:
+
+```bash
+nim c -r -d:release --mm:orc --path:src --path:tests/helpers benchmarks/bench_zstd_enc.nim
+nim c -r -d:release --mm:orc --path:src --path:tests/helpers benchmarks/bench_zstd_dec.nim
+```
+
 ## Repository layout
 
 ```text
 src/
 ├── packit.nim
 └── packit/
-    ├── errors.nim
-    ├── types.nim
-    ├── io.nim
-    ├── names.nim
-    ├── fsutil.nim
-    ├── cp437.nim
+    ├── errors.nim, types.nim, io.nim, names.nim, fsutil.nim, cp437.nim
     ├── codecs/
-    │   ├── codec_base.nim
-    │   ├── registry.nim
-    │   ├── store.nim
-    │   └── deflate.nim
+    │   ├── codec_base.nim, registry.nim, store.nim
+    │   ├── deflate*.nim, inflate*.nim, libdeflate_deflate.nim,
+    │   │   zippy_deflate.nim, crc32_fast.nim
+    │   └── zstd_*.nim
     ├── containers/
-    │   ├── zip_format.nim
-    │   ├── zip_reader.nim
-    │   ├── zip_extract.nim
-    │   ├── zip_writer.nim
-    │   ├── zip_stream_writer.nim
-    │   ├── gzip.nim
-    │   ├── zlib.nim
-    │   └── tar.nim
-    └── backends/
+    │   ├── container_base.nim
+    │   ├── zip*.nim, zip_aes.nim, zip_crypto.nim, zip_parallel.nim,
+    │   │   zip_ranges.nim
+    │   ├── tar.nim, gzip.nim, zlib.nim
+    │   └── ...
+    └── backends/pure_nim.nim
 tests/
-├── data/                    # fixtures (organized by container/source)
+├── data/                    # fixtures (zstd, zip_aes, zip2, metadata, ...)
 ├── helpers/
 └── test_*.nim
 benchmarks/
@@ -251,7 +313,12 @@ benchmarks/
 
 ## Test data provenance
 
-ZIP test fixtures under `tests/data/containers/zip/zip2/` are imported from the `zip-rs/zip2` project (including preserved upstream README/license files). See `tests/data/README.md` for details.
+ZIP test fixtures under `tests/data/containers/zip/zip2/` are imported from
+the `zip-rs/zip2` project (including preserved upstream README/license
+files); see `tests/data/README.md`. Zstd fixtures under
+`tests/data/zstd/` are libzstd-compressed frames with `.raw` companions
+plus a Python 3.14 `zipfile` method-93 archive. WinZip AES fixtures under
+`tests/data/zip_aes/` were created with 7-Zip.
 
 ## License
 
