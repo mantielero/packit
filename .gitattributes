@@ -1,0 +1,2 @@
+# Test fixtures are read as exact bytes; never normalize line endings.
+tests/data/** -text
