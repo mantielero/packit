@@ -1,5 +1,7 @@
 # packit
 
+[![CI](https://github.com/mantielero/packit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mantielero/packit/actions/workflows/ci.yml)
+
 `packit` is a Nim library for working with **archive containers** and **compression codecs** through a clean, modular API.
 
 The project is designed around a strict separation of concerns:
