@@ -8,7 +8,7 @@ import packit
 import packit/codecs/inflate_fast2
 import packit/codecs/deflate
 import packit/codecs/deflate_inflate
-when not defined(packitPure):
+when defined(packitLibdeflate) or defined(packitLibdeflateSystem):
   import packit/codecs/libdeflate_deflate
 
 proc textPayload(n: int): seq[byte] =
@@ -38,7 +38,10 @@ proc compressWith(kind: string; data: seq[byte]; level: int): seq[byte] =
   of "libdeflate":
     var opts = defaultCodecOptions()
     opts.level = CompressionLevel(level)
-    makeCodec(ccDeflate).compress(data, opts)
+    when defined(packitLibdeflate) or defined(packitLibdeflateSystem):
+      newLibdeflateCodec().compress(data, opts)
+    else:
+      makeCodec(ccDeflate).compress(data, opts)
   else:
     deflateCompress(data, level)
 
@@ -223,7 +226,7 @@ suite "whole-buffer known-size integration":
 
   test "known-size codec path agrees with reference and libdeflate":
     let codec = newDeflateCodec()
-    when not defined(packitPure):
+    when defined(packitLibdeflate) or defined(packitLibdeflateSystem):
       let ldCodec = newLibdeflateCodec()
     for level in [0, 1, 6, 9]:
       for n in [0, 1, 17, 513, 4096, 70000]:
@@ -234,7 +237,7 @@ suite "whole-buffer known-size integration":
           opts.expectedSize = uint64(data.len)
           let got = codec.decompress(comp, opts)
           check got == data
-          when not defined(packitPure):
+          when defined(packitLibdeflate) or defined(packitLibdeflateSystem):
             check got == ldCodec.decompress(comp, opts)
           var dst: seq[byte] = @[]
           check codec.decompressInto(comp, dst, opts) == data.len

@@ -1,12 +1,12 @@
 ## Deflate codec backend using libdeflate 1.26 (vendored, FFI).
 ##
-## Default backend since Paso 3: libdeflate sources are vendored
-## under `src/packit/third_party/libdeflate/` and compiled statically with
-## `{.compile.}`, so no system package is required. Build variants:
-##   (default)                vendored libdeflate, statically compiled
-##   -d:packitLibdeflateSystem  link system `-ldeflate` instead
-##   -d:packitPure            pure-Nim deflate (see registry)
-##   -d:packitZippyDeflate    zippy (with -d:packitPure)
+## Opt-in backend: select it with `-d:packitLibdeflate` for the vendored
+## copy, or `-d:packitLibdeflateSystem` to link the system `-ldeflate`
+## instead. The default build uses the pure-Nim deflate codec. Vendored
+## sources live under `src/packit/third_party/libdeflate/` and are
+## compiled statically with `{.compile.}`, so no system package is
+## required. Other deflate flags (see registry):
+##   -d:packitZippyDeflate    zippy backend (with zippy on the path)
 ##
 ## It does not couple ZIP container logic to libdeflate: the
 ## container only sees the generic `Codec` interface. See

@@ -66,9 +66,9 @@ notes are in `AGENTS.md`.
     99, no C library)
 - **Compression methods**
   - `store` (no compression)
-  - `deflate` — vendored libdeflate 1.26 by default; own pure-Nim
-    encoder/decoder with `-d:packitPure`; zippy with
-    `-d:packitPure -d:packitZippyDeflate`
+  - `deflate` — own pure-Nim encoder/decoder by default; opt in to
+    vendored libdeflate with `-d:packitLibdeflate`, system libdeflate with
+    `-d:packitLibdeflateSystem`, or zippy with `-d:packitZippyDeflate`
   - `zstd` — own pure-Nim codec, levels 1-9 (ZIP method 93);
     `-d:packitZstd` selects the system libzstd FFI backend instead
   - pure-Nim deflate internals: rewritten encoder (fastest/greedy/lazy/
@@ -93,11 +93,13 @@ notes are in `AGENTS.md`.
   - extraction with path-safety checks and mtime restoration; GNU sparse
     read and in-header sparse write
 - **Deflate backends (explicit, documented in AGENTS.md)**
-  - default: vendored libdeflate 1.26 compiled statically (no system
-    package required), sources under `src/packit/third_party/libdeflate`
-  - `-d:packitLibdeflateSystem`: link the system `-ldeflate` instead
-  - `-d:packitPure`: pure-Nim deflate; add `-d:packitZippyDeflate` for
-    zippy
+  - default: pure-Nim deflate (`src/packit/codecs/deflate.nim`), no C
+    library or system package required
+  - `-d:packitLibdeflate`: vendored libdeflate 1.26 compiled statically,
+    sources under `src/packit/third_party/libdeflate`
+  - `-d:packitLibdeflateSystem`: link the system `-ldeflate`
+  - `-d:packitZippyDeflate`: zippy backend (add zippy to the path)
+  - `-d:packitPure`: legacy no-op (pure Nim is the default)
 
 ### Safety and robustness
 
@@ -118,7 +120,8 @@ notes are in `AGENTS.md`.
 ### Performance status (x86_64, 2026-12-18)
 
 On the real corpus (`benchmarks/corpus`) versus libdeflate, zippy and
-zip2-rs:
+zip2-rs (the default build uses the own pure-Nim deflate codec;
+`-d:packitLibdeflate` selects the vendored libdeflate backend):
 
 - own deflate encoder: output is byte-identical to libdeflate (1.000x
   size) and compression time is ~1.10-1.13x at L1/L6/L9;
@@ -134,8 +137,8 @@ ARM repetition is still pending before declaring thresholds met.
 
 ## Not implemented yet / roadmap
 
-- repeat the deflate/CRC performance thresholds on ARM, then decide on
-  retiring the libdeflate default backend;
+- repeat the deflate/CRC performance thresholds on ARM, then decide
+  whether to retire the opt-in vendored libdeflate backend;
 - incremental deflate write streaming is currently for the pure-Nim
   backend (level > 0): libdeflate, zippy and level 0 buffer until
   `finishEntry`; gzip/zlib streaming APIs also buffer compressed input;

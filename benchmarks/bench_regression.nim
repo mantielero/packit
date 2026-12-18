@@ -1,7 +1,7 @@
-## Regression benchmark: packit (default vendored libdeflate)
+## Regression benchmark: packit (libdeflate backend)
 ## vs libdeflate called directly, same process/machine/corpus.
 ##
-##   nim c -r -d:release --mm:orc --path:src benchmarks/bench_regression.nim
+##   nim c -r -d:release --mm:orc -d:packitLibdeflate --path:src benchmarks/bench_regression.nim
 ##
 ## Reports per-case ratios (packit_time / direct_time and
 ## packit_size / direct_size). Acceptance thresholds from the
@@ -14,8 +14,8 @@ import std/[times, os, algorithm, math, random, strformat]
 import packit
 import packit/codecs/libdeflate_deflate as ld
 
-when defined(packitPure):
-  {.error: "bench_regression compares the libdeflate backend; build without -d:packitPure".}
+when not (defined(packitLibdeflate) or defined(packitLibdeflateSystem)):
+  {.error: "bench_regression compares the libdeflate backend; build with -d:packitLibdeflate or -d:packitLibdeflateSystem".}
 
 proc median(vals: var seq[float]): float =
   sort(vals)

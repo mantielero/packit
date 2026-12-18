@@ -5,8 +5,8 @@ of `packit`. For the current concise comparison snapshot (packit,
 libdeflate, zippy, zip2-rs), see `PERFORMANCE.md`.
 
 Performance baseline for `packit`, updated to the current state
-(libdeflate 1.26 vendored by default, zero-copy mmap reads,
-per-entry parallelism).
+(pure-Nim deflate by default, vendored libdeflate opt-in with
+`-d:packitLibdeflate`, zero-copy mmap reads, per-entry parallelism).
 
 > **Real-data criterion (plan v2).** The synthetic tables below are
 > stress/micro cases and are **not** acceptance criteria. The
@@ -20,8 +20,8 @@ per-entry parallelism).
 > each section; the current snapshot (2026-12-18, AMD Ryzen 7 5800H) was
 > re-measured with the commands shown and supersedes earlier values for
 > the current code. The official versioned artifact is
-> `benchmarks/baseline_release_orc.csv` (vendored default, median
-> of 5).
+> `benchmarks/baseline_release_orc.csv` (vendored-libdeflate baseline,
+> median of 5).
 
 ## Environment (current session)
 
@@ -30,8 +30,9 @@ per-entry parallelism).
   16 MiB L3, 13 GiB RAM; kernel `7.3.4-arch1-1`
 - Nim: `2.2.14`
 - Flags: `-d:release --mm:orc` (+ `--threads:on` where noted)
-- Deflate backends: vendored libdeflate 1.26 (default) ·
-  `-d:packitPure` (pure Nim) · zippy 0.10.20 (`-d:packitPure -d:packitZippyDeflate`)
+- Deflate backends: pure Nim (default) · `-d:packitLibdeflate`
+  (vendored libdeflate 1.26; `-d:packitLibdeflateSystem` for system) ·
+  zippy 0.10.20 (`-d:packitZippyDeflate`)
 - Zstd reference: system libzstd 1.5.7 (`libzstd.so.1`)
 - Rust reference: `zip = 2` (zip-rs 2.6.1) via `benchmarks/zip2bench_*.rs`, `cargo --release`
 
@@ -81,31 +82,32 @@ remain stress tests only.
 ## How to reproduce
 
 ```bash
-# Official baseline (vendored default) -> versioned artifact
-nim c -r -d:release --mm:orc --path:src benchmarks/bench_baseline.nim --runs:5 --csv:benchmarks/baseline_release_orc.csv
+# Official baseline (vendored libdeflate) -> versioned artifact
+nim c -r -d:release --mm:orc -d:packitLibdeflate --path:src benchmarks/bench_baseline.nim --runs:5 --csv:benchmarks/baseline_release_orc.csv
 
-# Same baseline in pure mode and with zippy (same corpus)
-nim c -r -d:release --mm:orc -d:packitPure --path:src benchmarks/bench_baseline.nim --runs:5
+# Baseline in default pure mode and with zippy (same corpus)
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_baseline.nim --runs:5
 ZIPPY=$(nimble path zippy | head -n1)
-nim c -r -d:release --mm:orc -d:packitPure -d:packitZippyDeflate --path:src --path:"$ZIPPY" benchmarks/bench_baseline.nim --runs:5
+nim c -r -d:release --mm:orc -d:packitZippyDeflate --path:src --path:"$ZIPPY" benchmarks/bench_baseline.nim --runs:5
 
 # ZIP end-to-end packit vs zip2 (Rust)
-nim c -r -d:release --mm:orc --path:src benchmarks/bench_zip_compare.nim
-nim c -r -d:release --mm:orc --path:src benchmarks/bench_zip_selective.nim
+nim c -r -d:release --mm:orc -d:packitLibdeflate --path:src benchmarks/bench_zip_compare.nim
+nim c -r -d:release --mm:orc -d:packitLibdeflate --path:src benchmarks/bench_zip_selective.nim
 # zip2: copy benchmarks/zip2bench_main.rs (or _selective.rs) into a cargo project and `cargo run --release`
 
-# Parallelism (requires threads)
+# Parallelism (requires threads; default pure, add -d:packitLibdeflate for vendored)
 nim c -r -d:release --mm:orc --threads:on --path:src benchmarks/bench_parallel.nim
+nim c -r -d:release --mm:orc --threads:on -d:packitLibdeflate --path:src benchmarks/bench_parallel.nim
 
 # Regression vs direct libdeflate (gated in CI, threshold 1.1x/1.2x)
-nim c -r -d:release --mm:orc --path:src benchmarks/bench_regression.nim
+nim c -r -d:release --mm:orc -d:packitLibdeflate --path:src benchmarks/bench_regression.nim
 
 # inflate_fast2 direct real-corpus decompression (plan v3.1 Task 1)
 ZIPPY=$(nimble path zippy | head -n1)
 nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" benchmarks/bench_inflate_fast2.nim
 ```
 
-## Official baseline (median of 5) — vendored default
+## Official baseline (median of 5) — vendored libdeflate (`-d:packitLibdeflate`)
 
 `write` / `read+extract` in ms; `open+list` omitted (sub-ms in every
 case). Measured 2026-12-18 on this machine.
@@ -126,7 +128,7 @@ large-entry cases. The parallel bench covers that profile.
 
 ## Same cases, three backends (median of 5, ms)
 
-| deflate-6 case | Vendored (default) | Pure Nim | zippy |
+| deflate-6 case | Vendored (`-d:packitLibdeflate`) | Pure Nim (default) | zippy |
 |---|---:|---:|---:|
 | text 1MiB write | 1.84 | 1.77 | 1.29 |
 | text 1MiB read | 0.14 | 0.14 | 0.20 |
@@ -137,11 +139,11 @@ large-entry cases. The parallel bench covers that profile.
 | mixed 64KiB×20 read | 1.48 | 1.53 | 2.07 |
 | mixed 64KiB×20 archive | 681,542 B | 681,542 B | 681,642 B |
 
-Reading: after the rewritten encoder, the pure backend matches the
-vendored backend in decompression and archive size (identical output
-on these cases) and is close in write time; it stays available with
-`-d:packitPure` for C-free builds. zippy is fastest on the highly
-compressible write cases but produces slightly larger archives.
+Reading: after the rewritten encoder, the pure backend (now the default
+build) matches the vendored backend in decompression and archive size
+(identical output on these cases) and is close in write time; vendored
+libdeflate is opt-in with `-d:packitLibdeflate`. zippy is fastest on the
+highly compressible write cases but produces slightly larger archives.
 
 ## ZIP end-to-end vs zip-rs/zip2 (synthetic micro-cases, earlier session)
 
@@ -344,7 +346,7 @@ caller knows the exact output size:
   The unknown-size path remains unchanged (`inflateFastInto`).
 - `DeflateCodec.decompress` and `decompressInto` pass
   `opts.expectedSize` through; ZIP entry reads (which set it from the
-  central directory) therefore use fast2 under `-d:packitPure`.
+  central directory) therefore use fast2 in the default pure build.
 - Decode tables and fixed-table construction are local per call (no
   module-global table state), making the path thread-safe/gcsafe.
 - Expected-size output overflow is reported as a codec size mismatch
@@ -373,10 +375,11 @@ compressed-input copy plus ~45 KB reusable decode tables.
 
 Validation: `tests/test_inflate_fast2.nim` (differential vs reference and
 libdeflate, limits/mismatch/truncation/empty/Into), full `nimble test`
-(ORC), key ARC suites, release and checks-enabled builds, pure-mode
-`-d:packitPure`, and differential fuzz (valid, truncations, 4000 mutations,
+(ORC), key ARC suites, release and checks-enabled builds, the default
+pure build, and differential fuzz (valid, truncations, 4000 mutations,
 3000 junk) through the integrated path in release and debug/checks builds.
-CI now runs `test_inflate_fast2` in the main matrix and in pure mode.
+CI runs `test_inflate_fast2` in the main matrix (default pure) and with the
+libdeflate backend.
 
 Real-corpus benchmark set used for the current snapshot:
 `bench_inflate_fast2.nim` (packit fast2 vs libdeflate vs zippy),
@@ -414,8 +417,8 @@ top of `deflate_huff`, `deflate_mf` and `deflate_enc`: level table
 (fastest / greedy / lazy / lazy2), 32 KiB window, hash chains (L2-9) and
 row-based hash with 8-bit tags + SSE2 compare for larger windows, exact
 per-block stored/fixed/dynamic choice, length-limited Huffman (15 bits),
-64-bit bit buffer and pointer-bump sequence store. The pure codec
-(`-d:packitPure`) uses it at levels 1..9. Output is **byte-identical to
+64-bit bit buffer and pointer-bump sequence store. The default pure
+codec uses it at levels 1..9. Output is **byte-identical to
 libdeflate** over all 54 real-corpus file/level cells: size ratio 1.000x
 at L1/L6/L9 (geo mean 1.000 / 1.000 / 1.000). Task B threshold
 (≤1.02x) is met on this x86_64 corpus; ARM repetition pending.
@@ -456,11 +459,12 @@ attribution in the module), runtime detection (`__builtin_cpu_supports`)
 and slicing-by-8 as fallback. 16-byte..32 KiB prologue paths and an
 alignment prologue for >64 KiB inputs.
 `crc32`/`crc32Update` use it for ≥16 bytes; they no longer depend on
-libdeflate for CRC (it also works with `-d:packitPure`).
+libdeflate for CRC (it works in the default pure build too).
 
 Real corpus (2026-12-18): concatenated 9,596,056 B, `-d:release --mm:orc`,
-median 9 (`bench_real_codec_compare`): own VPCLMULQDQ/AVX2 folding CRC
-0.346 ms vs libdeflate 0.300 ms (**1.15x**). 16 MiB, median of 7
+median 9 (`bench_real_codec_compare`): own VPCLMULQDQ folding CRC
+(512-bit AVX-512VL or 256-bit AVX2) 0.346 ms vs libdeflate 0.300 ms
+(**1.15x**). 16 MiB, median of 7
 (`bench_codec_baseline`): 0.692 ms vs 0.650 ms (**1.07x**). Plan threshold
 ≤1.2x is met on these runs; ARM repetition pending. Earlier snapshots:
 slicing-by-8 10.47 ms / 12.2x, SSE4.1 folding 1.17 ms / 1.49x on 16 MiB
@@ -471,11 +475,12 @@ did not improve the time.
 Validation: `tests/test_crc32_fast.nim` (both hardware kernels vs
 slicing-by-8 for lengths 16..600 at 7 alignments, loop-boundary lengths,
 40 misaligned >64 KiB inputs, seeded states and chunked feeding) in
-release/checks, ARC/ORC and `-d:packitPure`.
+release/checks, ARC/ORC and the default pure build.
 
 ## Regression vs direct libdeflate
 
-`benchmarks/bench_regression.nim` (same process, same corpus, 2026-12-18):
+`benchmarks/bench_regression.nim` (built with `-d:packitLibdeflate`, same
+process, same corpus, 2026-12-18):
 packit/direct ratios **0.98–1.03** for compression/decompression and
 **0.96** for CRC32 on 16 MiB, with identical sizes (all checks OK). CI
 thresholds: 1.1× time, 1.2× CRC. Earlier note: default CRC32 ~23 GB/s

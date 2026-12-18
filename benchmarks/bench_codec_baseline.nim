@@ -5,7 +5,7 @@
 ## the "own deflate/CRC32" plan.
 ##
 ## Run:
-##   nim c -r -d:release --mm:orc --path:src benchmarks/bench_codec_baseline.nim
+##   nim c -r -d:release --mm:orc -d:packitLibdeflate --path:src benchmarks/bench_codec_baseline.nim
 ##
 ## Optional: --runs:5 --csv:benchmarks/baseline_codec_release_orc.csv
 ##
@@ -17,8 +17,8 @@ import std/[times, os, strutils, algorithm, math, random, strformat]
 import packit
 import packit/codecs/libdeflate_deflate as ld
 
-when defined(packitPure):
-  {.error: "bench_codec_baseline compares against libdeflate; build without -d:packitPure".}
+when not (defined(packitLibdeflate) or defined(packitLibdeflateSystem)):
+  {.error: "bench_codec_baseline compares the libdeflate backend; build with -d:packitLibdeflate or -d:packitLibdeflateSystem".}
 
 type
   Case = object

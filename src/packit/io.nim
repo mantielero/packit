@@ -163,11 +163,11 @@ proc makeCrc32Tables(): array[8, array[256, uint32]] =
 const Crc32Tables* = makeCrc32Tables()
 const Crc32Table* = Crc32Tables[0]
 
-when not defined(packitPure):
+when defined(packitLibdeflate) or defined(packitLibdeflateSystem):
   # Fast CRC via vendored/system libdeflate (same build selection as
   # the deflate codec in libdeflate_deflate.nim). Declared here to
   # avoid an io -> codecs import cycle.
-  when defined(packitLibdeflateSystem) or defined(packitLibdeflate):
+  when defined(packitLibdeflateSystem):
     when defined(windows):
       {.passL: "libdeflate.lib".}
     else:
@@ -211,14 +211,15 @@ proc crc32*(data: openArray[byte]; start: uint32 = 0'u32): uint32 =
   ## Compute CRC-32 over `data`, optionally continuing from `start`.
   ## The returned value is the standard zip CRC32 (finalized).
   ##
-  ## Prefers the hardware folding path (PCLMULQDQ/SSE4.1, detected
-  ## at runtime) for >=16 bytes; otherwise falls back to
-  ## libdeflate_crc32 when that backend is active, or slicing-by-8.
+  ## Prefers the hardware folding path (PCLMULQDQ/SSE4.1/VPCLMULQDQ,
+  ## detected at runtime) for >=16 bytes; otherwise falls back to
+  ## libdeflate_crc32 when that backend is enabled (`-d:packitLibdeflate`
+  ## or `-d:packitLibdeflateSystem`), or slicing-by-8 in the default build.
   var c = not start
   if crc32HardwareAvailable() and data.len >= 16:
     c = crc32HardwareFeed(c, data)
   else:
-    when not defined(packitPure):
+    when defined(packitLibdeflate) or defined(packitLibdeflateSystem):
       let ptrArg = if data.len == 0: nil else: unsafeAddr data[0]
       return uint32(cLibdeflateCrc32(cuint(start), ptrArg, csize_t(data.len)))
     else:
@@ -253,7 +254,7 @@ proc crc32Update*(state: uint32; data: openArray[byte]): uint32 =
     return state
   if crc32HardwareAvailable() and data.len >= 16:
     return not crc32HardwareFeed(not state, data)
-  when not defined(packitPure):
+  when defined(packitLibdeflate) or defined(packitLibdeflateSystem):
     result = uint32(cLibdeflateCrc32(cuint(state), unsafeAddr data[0],
                                      csize_t(data.len)))
   else:

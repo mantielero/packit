@@ -13,7 +13,7 @@ import packit/codecs/deflate_dyn
 import packit/codecs/deflate_enc
 import packit/codecs/deflate_inflate
 import packit/codecs/inflate_fast
-when not defined(packitPure):
+when defined(packitLibdeflate) or defined(packitLibdeflateSystem):
   import packit/codecs/libdeflate_deflate
 
 proc textData(n: int; seed: int64): seq[byte] =
@@ -83,7 +83,7 @@ proc verify(data: seq[byte]; level: int): bool =
   if comp.len > compressBound(data.len) + 2: return false
   if inflateFast(comp) != data: return false
   if inflateConsumedRef(comp).output != data: return false
-  when not defined(packitPure):
+  when defined(packitLibdeflate) or defined(packitLibdeflateSystem):
     var opts = defaultCodecOptions()
     opts.level = CompressionLevel(level)
     if newLibdeflateCodec().compress(data, opts) != comp: return false

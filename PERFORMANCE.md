@@ -12,16 +12,17 @@ Measured 2026-12-18 on Linux x86_64:
 - CPU: AMD Ryzen 7 5800H (Zen3), 8 cores / 16 threads, 16 MiB L3 cache
 - RAM: 13 GiB; kernel `7.3.4-arch1-1`
 - Nim 2.2.14, `-d:release --mm:orc`, median of 9 runs unless noted
-- References: vendored libdeflate 1.26 (default backend), zippy 0.10.20,
-  zip2-rs 2.6.1 (`zip = 2`, `--release`), system libzstd 1.5.7
+- References: vendored libdeflate 1.26 (opt-in with
+  `-d:packitLibdeflate`), zippy 0.10.20, zip2-rs 2.6.1 (`zip = 2`,
+  `--release`), system libzstd 1.5.7
 
 Real corpus: `benchmarks/make_corpus.nim` (>= 8 MB deterministic corpus).
 Ratios are time ratios (lower is better); size ratios are output bytes /
 libdeflate output bytes.
 
-Packit's default deflate backend is still vendored libdeflate 1.26, so a
-default build is at ~1.0x libdeflate by construction. The packit figures
-below are the own-codec path (`-d:packitPure` / `inflate_fast2`).
+Packit's default deflate backend is the own pure-Nim codec
+(`deflate.nim` / `inflate_fast2`); vendored libdeflate is opt-in with
+`-d:packitLibdeflate` (system libdeflate with `-d:packitLibdeflateSystem`).
 
 ## Unified real-corpus comparison vs libdeflate
 
@@ -34,21 +35,21 @@ implementation in that column. L1/L6/L9.
 
 | Implementation | Deflate compress L1/L6/L9 | Deflate decompress L1/L6/L9 | ZIP write/read L6 |
 |---|---:|---:|---:|
-| libdeflate / packit default backend | 1.00 / **1.00** / **1.00** | **1.00 / 1.00 / 1.00** | **1.00 / 1.00** |
-| packit own codec | 1.10 / 1.12 / 1.13 | 1.13 / 1.14 / 1.13 | - |
+| libdeflate (reference / `-d:packitLibdeflate`) | 1.00 / **1.00** / **1.00** | **1.00 / 1.00 / 1.00** | **1.00 / 1.00** |
+| packit own codec (default) | 1.10 / 1.12 / 1.13 | 1.13 / 1.14 / 1.13 | - |
 | zippy | **0.66** / 1.60 / 1.18 | 2.10 / 1.95 / 1.91 | - |
 | zip2-rs | - | - | 2.88 / 2.16 |
 
-ZIP times use packit's default libdeflate backend as the libdeflate row.
-zip2-rs is a ZIP container (no raw-codec row); raw-codec benchmarks are
-packit own, libdeflate and zippy.
+ZIP times use packit with the libdeflate backend (`-d:packitLibdeflate`)
+as the libdeflate row. zip2-rs is a ZIP container (no raw-codec row);
+raw-codec benchmarks are packit own, libdeflate and zippy.
 
 ### Compression efficiency (output bytes / libdeflate bytes)
 
 | Implementation | Deflate L1/L6/L9 | ZIP archive L6 |
 |---|---:|---:|
-| libdeflate / packit default backend | **1.000 / 1.000 / 1.000** | **1.000** |
-| packit own codec | **1.000 / 1.000 / 1.000** | - |
+| libdeflate (reference / `-d:packitLibdeflate`) | **1.000 / 1.000 / 1.000** | **1.000** |
+| packit own codec (default) | **1.000 / 1.000 / 1.000** | - |
 | zippy | 1.122 / 1.050 / 1.059 | - |
 | zip2-rs | - | 1.004 |
 
@@ -62,7 +63,7 @@ corpus/level cells.
 | libdeflate | raw decode text L6 | 10,528 | +12 | **decoder** |
 | packit integrated | raw decode text L6 | 12,100 | +1,584 | |
 | zippy | raw decode text L6 | 26,960 | +16,444 | |
-| packit ZIP default (libdeflate) | ZIP write+read real corpus | 40,660 | - | |
+| packit ZIP (`-d:packitLibdeflate`) | ZIP write+read real corpus | 40,660 | - | |
 | zip2-rs | ZIP write+read real corpus | 20,956 | - | **ZIP** |
 
 Raw-decode baseline (compressed input + decoded output only) is 10,516 KB;
@@ -187,9 +188,10 @@ nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" benchmarks/bench_real_co
 
 ## ZIP end-to-end — real corpus (packit vs zip2-rs, single run each)
 
-`benchmarks/bench_zip_compare.nim` (packit, default vendored libdeflate) and
-`benchmarks/zip2bench_main.rs` (Rust `zip = 2`, `--release`). Both archives
-contain all 6 non-empty `benchmarks/corpus` files.
+`benchmarks/bench_zip_compare.nim` (packit with `-d:packitLibdeflate`,
+vendored libdeflate) and `benchmarks/zip2bench_main.rs` (Rust
+`zip = 2`, `--release`). Both archives contain all 6 non-empty
+`benchmarks/corpus` files.
 
 | Case | Impl | Write (ms) | Read (ms) | Archive (B) | Entries |
 |---|---|---:|---:|---:|---:|
@@ -202,7 +204,7 @@ Peak RSS for the same runs (`VmHWM`): packit 40,660 KB, zip2-rs 20,956 KB.
 
 ```bash
 nim c -r benchmarks/make_corpus.nim
-nim c -r -d:release --mm:orc --path:src benchmarks/bench_zip_compare.nim
+nim c -r -d:release --mm:orc -d:packitLibdeflate --path:src benchmarks/bench_zip_compare.nim
 # zip2: build benchmarks/zip2bench_main.rs in a cargo project with
 # zip = { version = "2", default-features = false, features = ["deflate"] },
 # run from the repository root.

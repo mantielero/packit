@@ -51,15 +51,6 @@ jobs:
             nim c -r --mm:${{ matrix.mm }} --path:src "$t"
           done
 
-      - name: Run decompression and deflate tests in pure mode
-        shell: bash
-        run: |
-          set -e
-          for t in tests/test_inflate_fast2.nim tests/test_deflate_encoder_diff.nim; do
-            echo "==> $t (packitPure, ${{ matrix.mm }})"
-            nim c -r --mm:${{ matrix.mm }} -d:packitPure --path:src "$t"
-          done
-
   test-zippy:
     runs-on: ubuntu-latest
     steps:
@@ -80,7 +71,7 @@ jobs:
           set -e
           ZIPPY=$(nimble path zippy | head -n1)
           echo "zippy: $ZIPPY"
-          for t in tests/test_phase1_regressions.nim tests/test_single_stream.nim tests/test_zip_roundtrip.nim; do
+          for t in tests/test_libdeflate.nim tests/test_phase1_regressions.nim tests/test_single_stream.nim tests/test_zip_roundtrip.nim; do
             echo "==> $t (packitZippyDeflate)"
             nim c -r --mm:orc -d:packitZippyDeflate --path:src --path:"$ZIPPY" "$t"
           done
@@ -148,6 +139,15 @@ jobs:
           set -e
           nim c -r --mm:orc -d:packitLibdeflateSystem --path:src tests/test_libdeflate.nim
 
+      - name: Run tests with vendored libdeflate backend
+        shell: bash
+        run: |
+          set -e
+          for t in tests/test_libdeflate.nim tests/test_inflate_fast2.nim tests/test_deflate_dyn.nim tests/test_deflate_encoder_diff.nim; do
+            echo "==> $t (packitLibdeflate)"
+            nim c -r --mm:orc -d:packitLibdeflate --path:src "$t"
+          done
+
   test-parallel:
     runs-on: ubuntu-latest
     steps:
@@ -180,10 +180,10 @@ jobs:
         shell: bash
         run: |
           set -e
-          nim c -r -d:release --mm:orc --path:src benchmarks/bench_regression.nim
+          nim c -r -d:release --mm:orc -d:packitLibdeflate --path:src benchmarks/bench_regression.nim
 
       - name: Codec baseline benchmark (median CSV)
         shell: bash
         run: |
           set -e
-          nim c -r -d:release --mm:orc --path:src benchmarks/bench_codec_baseline.nim --runs:3 --csv:benchmarks/baseline_codec_release_orc.csv
+          nim c -r -d:release --mm:orc -d:packitLibdeflate --path:src benchmarks/bench_codec_baseline.nim --runs:3 --csv:benchmarks/baseline_codec_release_orc.csv

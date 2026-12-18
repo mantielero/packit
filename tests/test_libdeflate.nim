@@ -1,9 +1,9 @@
 ## libdeflate backend tests.
 ##
-## Default build (vendored libdeflate, statically compiled) and
-## `-d:packitLibdeflateSystem` exercise the C backend through the
-## generic Codec interface. `-d:packitPure` selects the pure-Nim
-## fallback (or zippy with `-d:packitZippyDeflate`).
+## `-d:packitLibdeflate` (vendored) and `-d:packitLibdeflateSystem`
+## exercise the C backend through the generic Codec interface. The
+## default build uses pure-Nim deflate; `-d:packitZippyDeflate` selects
+## zippy.
 
 import std/unittest
 import std/os
@@ -15,8 +15,8 @@ proc bytes(s: string): seq[byte] =
     copyMem(addr result[0], unsafeAddr s[0], s.len)
 
 suite "libdeflate backend":
-  when not defined(packitPure):
-    test "vendored/system libdeflate is the default backend":
+  when defined(packitLibdeflate) or defined(packitLibdeflateSystem):
+    test "libdeflate backend is selected with the libdeflate flag":
       let codec = makeCodec(ccDeflate)
       check codec.name == "deflate+libdeflate"
       let payload = bytes("libdeflate roundtrip payload, repeated repeated repeated")
@@ -76,11 +76,11 @@ suite "libdeflate backend":
       check z.readEntryData("data.txt") == payload
       z.close()
   else:
-    test "pure-Nim deflate is selected with -d:packitPure":
+    test "default build selects pure-Nim (or zippy with -d:packitZippyDeflate)":
       let codec = makeCodec(ccDeflate)
       when defined(packitZippyDeflate):
         check codec.name == "deflate+zippy"
       else:
         check codec.name == "deflate"
-      let payload = bytes("pure nim fallback")
+      let payload = bytes("pure nim default")
       check codec.decompress(codec.compress(payload)) == payload

@@ -9,7 +9,7 @@ import packit
 import packit/codecs/deflate_dyn
 import packit/codecs/deflate_inflate
 import packit/codecs/inflate_fast
-when not defined(packitPure):
+when defined(packitLibdeflate) or defined(packitLibdeflateSystem):
   import packit/codecs/libdeflate_deflate
 
 proc textPayload(n: int): seq[byte] =
@@ -55,7 +55,7 @@ suite "deflateDynCompress (Task B)":
           let comp = deflateDynCompress(data, level)
           check inflateFast(comp) == data
           check inflateConsumedRef(comp).output == data
-          when not defined(packitPure):
+          when defined(packitLibdeflate) or defined(packitLibdeflateSystem):
             var opts = defaultCodecOptions()
             opts.level = CompressionLevel(level)
             check newLibdeflateCodec().decompress(comp, opts) == data

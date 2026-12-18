@@ -4,18 +4,16 @@
 ## `codec_base` to avoid import cycles and from the ZIP container so other
 ## containers/codecs can reuse it.
 ##
-## Deflate backend selection (Paso 3):
-##   default                 vendored libdeflate (statically compiled,
-##                           no system package needed)
+## Deflate backend selection:
+##   default                    pure-Nim deflate (`deflate.nim`)
+##   -d:packitLibdeflate        vendored libdeflate (statically compiled,
+##                              no system package needed)
 ##   -d:packitLibdeflateSystem  system libdeflate (`-ldeflate`)
-##   -d:packitPure           pure Nim; add `-d:packitZippyDeflate`
-##                           (+ zippy on the path) for the zippy backend
-##   -d:packitLibdeflate     legacy alias for the system library
+##   -d:packitZippyDeflate      zippy backend (+ zippy on the path)
+## Precedence when several flags are given: libdeflate > zippy > pure.
+## `-d:packitPure` is accepted as a legacy no-op (pure is the default).
 ## zstd: own pure-Nim codec (`zstd_pure`) by default; `-d:packitZstd`
 ## selects the libzstd FFI codec (`zstd_codec`).
-## The pure-Nim core remains available and is what `-d:packitPure`
-## selects; see AGENTS.md ("Pure Nim by Default" was superseded by
-## the Paso 3 decision to vendor libdeflate as the default backend).
 
 import ../types
 import ../errors
@@ -24,7 +22,7 @@ import ./store
 import ./deflate
 when defined(packitZippyDeflate):
   import ./zippy_deflate
-when not defined(packitPure):
+when defined(packitLibdeflate) or defined(packitLibdeflateSystem):
   import ./libdeflate_deflate
 when defined(packitZstd):
   import ./zstd_codec
@@ -37,7 +35,7 @@ proc makeCodec*(kind: CodecKind): Codec =
   case kind
   of ccStore: Codec(newStoreCodec())
   of ccDeflate:
-    when not defined(packitPure):
+    when defined(packitLibdeflate) or defined(packitLibdeflateSystem):
       Codec(newLibdeflateCodec())
     elif defined(packitZippyDeflate):
       Codec(newZippyDeflateCodec())
