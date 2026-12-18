@@ -16,20 +16,24 @@ per-entry parallelism).
 > already-compressed file). Numbers below in that section are the
 > ones to use for threshold decisions.
 
-> Every number in this document was measured in the same session and
-> machine with the commands shown. The official versioned artifact is
+> Numbers from earlier sessions were measured on the machine noted in
+> each section; the current snapshot (2026-12-18, AMD Ryzen 7 5800H) was
+> re-measured with the commands shown and supersedes earlier values for
+> the current code. The official versioned artifact is
 > `benchmarks/baseline_release_orc.csv` (vendored default, median
 > of 5).
 
-## Environment
+## Environment (current session)
 
-- Date: 2026-12-13
-- OS/CPU: Linux x86_64, 16 cores (local development machine)
+- Date: 2026-12-18
+- OS/CPU: Linux x86_64, AMD Ryzen 7 5800H (Zen3), 8 cores / 16 threads,
+  16 MiB L3, 13 GiB RAM; kernel `7.3.4-arch1-1`
 - Nim: `2.2.14`
 - Flags: `-d:release --mm:orc` (+ `--threads:on` where noted)
 - Deflate backends: vendored libdeflate 1.26 (default) ·
   `-d:packitPure` (pure Nim) · zippy 0.10.20 (`-d:packitPure -d:packitZippyDeflate`)
-- Rust reference: `zip = 2` (zip-rs) via `benchmarks/zip2bench_*.rs`, `cargo --release`
+- Zstd reference: system libzstd 1.5.7 (`libzstd.so.1`)
+- Rust reference: `zip = 2` (zip-rs 2.6.1) via `benchmarks/zip2bench_*.rs`, `cargo --release`
 
 ## Real-data compression (Task 0, plan v3) — median of 9
 
@@ -50,29 +54,29 @@ uses `inflateInto` with known `maxOut` and a preallocated buffer.
 Ratios are reported per file and per class (geometric mean); the gate
 is per class and requires time+size to pass together for a level.
 
-Per-file (median of 9, 2026-12-17, this machine):
+Per-file (median of 9, 2026-12-18, this machine):
 
 | File | class | L1 comp/size/dec | L6 comp/size/dec | L9 comp/size/dec |
 |---|---|---:|---:|---:|
-| already.gz | compressed | 0.30x / 1.001x / 1.56x | 0.19x / 1.001x / 1.53x | 0.18x / 1.001x / 1.51x |
-| binary.bin | binary | 3.16x / 1.039x / 2.97x | 1.93x / 1.074x / 2.98x | 0.83x / 1.081x / 2.97x |
-| data.csv | json-csv | 3.37x / 1.047x / 3.39x | 1.63x / 1.056x / 3.31x | 0.58x / 1.077x / 3.15x |
-| data.json | json-csv | 3.45x / 1.043x / 3.55x | 1.52x / 1.063x / 3.36x | 0.24x / 1.093x / 3.10x |
-| sources.tar | tar | 3.21x / 1.053x / 3.50x | 1.62x / 1.038x / 3.57x | 0.65x / 1.053x / 3.44x |
-| text.nim.md | text | 3.00x / 1.058x / 3.33x | 1.59x / 1.046x / 3.37x | 1.03x / 1.056x / 3.29x |
+| already.gz | compressed | 1.21x / 1.000x / 1.04x | 1.13x / 1.000x / 1.02x | 1.08x / 1.000x / 1.03x |
+| binary.bin | binary | 1.11x / 1.000x / 1.14x | 1.10x / 1.000x / 1.16x | 1.14x / 1.000x / 1.16x |
+| data.csv | json-csv | 1.10x / 1.000x / 1.12x | 1.11x / 1.000x / 1.16x | 1.11x / 1.000x / 1.16x |
+| data.json | json-csv | 1.06x / 1.000x / 1.16x | 1.11x / 1.000x / 1.14x | 1.13x / 1.000x / 1.14x |
+| sources.tar | tar | 1.09x / 1.000x / 1.13x | 1.12x / 1.000x / 1.17x | 1.13x / 1.000x / 1.14x |
+| text.nim.md | text | 1.08x / 1.000x / 1.18x | 1.11x / 1.000x / 1.19x | 1.11x / 1.000x / 1.16x |
 
-Per-class geometric mean (gate, section 7): all classes OVER (no class
-meets dec <= 1.2x; comp/size also miss on real classes). Overall geo
-mean (per-file): comp `2.17x / 1.15x / 0.49x`, size `1.040 / 1.046 / 1.060`,
-dec `2.94x / 2.91x / 2.81x` (L1/L6/L9).
+Per-class geometric mean (gate, section 7): all classes OK on this
+x86_64 run (comp <= 1.21x, size 1.000x byte-identical, dec <= 1.19x).
+Overall geo mean (per-file): comp `1.11x / 1.11x / 1.12x`,
+size `1.000 / 1.000 / 1.000`, dec `1.13x / 1.14x / 1.13x` (L1/L6/L9).
 
-Reading: the corrected (direct, exact-size) measurement shows the real
-decompression gap is ~3.0-3.6x on real data classes (not the ~1.3-1.7x
-reported before plan v3, which used the libdeflate adapter's
-size-estimation path and under-measured the reference). L9 compression
-time is below libdeflate but size is worse (no real lazy/level scaling
-yet), so it does not satisfy the joint time+size threshold. Synthetic
-cases below remain stress tests only.
+Reading: the current rewritten encoder matches libdeflate output byte for
+byte and stays within 1.06-1.21x of its compression time; decompression
+is 1.02-1.19x per class. Earlier snapshots on the previous machine had
+deflate comp `2.17x / 1.15x / 0.49x` with size `1.040 / 1.046 / 1.060`
+and dec `2.94x / 2.91x / 2.81x`; those are superseded by the rewritten
+encoder (Tasks B/C) and `inflate_fast2` (Task A1). Synthetic cases below
+remain stress tests only.
 
 ## How to reproduce
 
@@ -103,17 +107,17 @@ nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" benchmarks/bench_inflate
 
 ## Official baseline (median of 5) — vendored default
 
-`write` / `read+extract` in ms; `open+list` omitted because it is
-sub-ms in every case except small files.
+`write` / `read+extract` in ms; `open+list` omitted (sub-ms in every
+case). Measured 2026-12-18 on this machine.
 
 | Case | Codec | Write (ms) | Read (ms) | Archive (bytes) |
 |---|---|---:|---:|---:|
-| text 1MiB ×1 | store | 0.43 | 0.48 | 1,048,690 |
-| text 1MiB ×1 | deflate-6 | 1.95 | 0.16 | 3,793 |
-| zeros 1MiB ×1 | deflate-6 | 2.31 | 0.15 | 1,184 |
-| random 256KiB ×4 | deflate-6 | 9.76 | 0.30 | 1,049,114 |
-| mixed 64KiB ×20 | deflate-6 | 9.05 | 1.66 | 681,542 |
-| small 1KiB ×200 | deflate-6 | 18.10 | 1.73 | 37,202 |
+| text 1MiB ×1 | store | 0.39 | 0.16 | 1,048,690 |
+| text 1MiB ×1 | deflate-6 | 1.84 | 0.14 | 3,793 |
+| zeros 1MiB ×1 | deflate-6 | 2.05 | 0.12 | 1,184 |
+| random 256KiB ×4 | deflate-6 | 9.32 | 0.15 | 1,049,114 |
+| mixed 64KiB ×20 | deflate-6 | 6.66 | 1.48 | 681,542 |
+| small 1KiB ×200 | deflate-6 | 2.24 | 0.66 | 37,202 |
 
 Honest note: the `small` case (200 entries × 1 KiB, per-entry deflate
 levels through sequential `addEntry`) pays a fixed per-entry cost on
@@ -124,20 +128,25 @@ large-entry cases. The parallel bench covers that profile.
 
 | deflate-6 case | Vendored (default) | Pure Nim | zippy |
 |---|---:|---:|---:|
-| text 1MiB write | 1.95 | 4.47 | 1.88 |
-| text 1MiB read | 0.16 | 3.06 | 0.80 |
-| zeros 1MiB archive | 1,184 B | 9,263 B | 1,147 B |
-| random 256KiB×4 write | 9.76 | 32.35 | 14.01 |
-| random 256KiB×4 read | 0.30 | 55.81 | 0.92 |
-| mixed 64KiB×20 write | 9.05 | 22.21 | 7.38 |
-| mixed 64KiB×20 read | 1.66 | 36.54 | 2.68 |
-| mixed 64KiB×20 archive | 681,542 B | 717,342 B | 681,642 B |
+| text 1MiB write | 1.84 | 1.77 | 1.29 |
+| text 1MiB read | 0.14 | 0.14 | 0.20 |
+| zeros 1MiB archive | 1,184 B | 1,184 B | 1,147 B |
+| random 256KiB×4 write | 9.32 | 10.73 | 13.72 |
+| random 256KiB×4 read | 0.15 | 0.18 | 0.22 |
+| mixed 64KiB×20 write | 6.66 | 7.99 | 7.08 |
+| mixed 64KiB×20 read | 1.48 | 1.53 | 2.07 |
+| mixed 64KiB×20 archive | 681,542 B | 681,542 B | 681,642 B |
 
-Reading: the vendored backend matches or beats zippy in decompression
-and size, and is well ahead of the pure one. The pure backend stays
-available with `-d:packitPure` for C-free builds.
+Reading: after the rewritten encoder, the pure backend matches the
+vendored backend in decompression and archive size (identical output
+on these cases) and is close in write time; it stays available with
+`-d:packitPure` for C-free builds. zippy is fastest on the highly
+compressible write cases but produces slightly larger archives.
 
-## ZIP end-to-end vs zip-rs/zip2 (same machine, today)
+## ZIP end-to-end vs zip-rs/zip2 (synthetic micro-cases, earlier session)
+
+Kept as history; the current real-corpus ZIP comparison is in
+`PERFORMANCE.md`.
 
 | Case | impl | Write (ms) | Read (ms) | Archive (bytes) |
 |---|---|---:|---:|---:|
@@ -161,7 +170,7 @@ reference, not as a CI gate. The versioned gate is
 
 ## Selective ZIP (lazy range reads + mmap)
 
-1000 entries × 64 KiB deflate:
+Earlier session; 1000 entries × 64 KiB deflate:
 
 | Operation | packit (today) | zip2 (today) |
 |---|---:|---:|
@@ -178,17 +187,20 @@ opening (EOCD+CD) or extracting (mmap views).
 ## Per-entry parallelism (`workers`, Phase 4)
 
 `benchmarks/bench_parallel.nim` (registered version; `--threads:on`,
-median of 5, 16 cores). Notation: `sequential write → ×8`,
-`sequential read → ×8`.
+median of 5, 8 cores / 16 threads, 2026-12-18). Notation:
+`sequential write → ×8`, `sequential read → ×8`.
 
 | Case | Backend | Write | Read |
 |---|---|---:|---:|
-| mixed 64KiB×40 | vendored | 18.44 → 2.43 ms (7.6×) | 3.41 → 0.81 ms (4.2×) |
-| random 256KiB×16 | vendored | 39.39 → 5.46 ms (7.2×) | 1.21 → 0.89 ms (1.4×) |
-| text 1MiB×8 | vendored | 15.98 → 4.00 ms (4.0×) | 1.37 → 1.63 ms (0.8×) |
-| mixed 64KiB×40 | pure | 44.26 → 3.85 ms (11×) | 72.35 → 0.70 ms (103×) |
-| random 256KiB×16 | pure | 127.47 → 7.88 ms (16×) | 219.79 → 1.13 ms (194×) |
-| text 1MiB×8 | pure | 34.73 → 8.92 ms (3.9×) | 23.23 → 1.52 ms (15×) |
+| mixed 64KiB×40 | vendored | 13.37 → 1.82 ms (7.3×) | 3.06 → 0.65 ms (4.7×) |
+| random 256KiB×16 | vendored | 37.17 → 5.16 ms (7.2×) | 0.96 → 1.15 ms (0.8×) |
+| text 1MiB×8 | vendored | 14.87 → 3.92 ms (3.8×) | 1.20 → 1.77 ms (0.7×) |
+| mixed 64KiB×40 | pure | 15.48 → 2.31 ms (6.7×) | 3.20 → 0.75 ms (4.3×) |
+| random 256KiB×16 | pure | 41.74 → 6.35 ms (6.6×) | 1.02 → 1.22 ms (0.8×) |
+| text 1MiB×8 | pure | 15.04 → 4.23 ms (3.6×) | 1.29 → 1.98 ms (0.7×) |
+
+Linear reader scaling (workers=4): 1,000 entries 3.58 ms (file) /
+4.70 ms (mem); 4,000 entries 15.49 ms / 17.72 ms.
 
 Stable conclusion: with 8 workers, multi-entry writes scale ~4–8× and
 reads stop being the bottleneck on many-entry cases; with few large
@@ -213,11 +225,11 @@ nim c -r -d:release --mm:orc --path:src benchmarks/bench_inflate_fast.nim
 > numbers, not acceptance criteria (they previously suggested ≤1.2x).
 > The acceptance measurement is the real-corpus direct benchmark
 > (`bench_inflate_direct.nim`) with exact-size preallocated output on
-> both sides. Real-corpus result (2026-12-17, this machine, median 9):
+> both sides. Real-corpus result (2026-12-17, previous machine, median 9):
 > `text.nim.md` 3.39x, `binary.bin` 2.99x, `data.json` 3.41x,
 > `sources.tar` 3.60x vs libdeflate. Task A (≤1.2x on real data) is **not met**.
 
-Median of 5, `-d:release --mm:orc`, same machine (2026-12-14, synthetic):
+Median of 5, `-d:release --mm:orc`, previous machine (2026-12-14, synthetic):
 
 | Case | fast (ms) | reference (ms) | libdeflate (ms) | fast/libdeflate | fast/ref |
 |---|---:|---:|---:|---:|---:|
@@ -280,7 +292,7 @@ zippy has no known-size/preallocated inflate API, so its timing includes
 allocating the output; it is not a gate. In the same runs fast2/zippy was
 0.50-0.76x per class and 0.57x/0.59x/0.58x overall (L1/L6/L9).
 
-Two consecutive runs, 2026-12-17, this machine (Nim 2.2.14), run A / run B:
+Two consecutive runs, 2026-12-17, previous machine (Nim 2.2.14), run A / run B:
 
 | Class | L1 | L6 | L9 |
 |---|---:|---:|---:|
@@ -294,8 +306,10 @@ Two consecutive runs, 2026-12-17, this machine (Nim 2.2.14), run A / run B:
 Reading: the 1.6x milestone (T1 1d) is met everywhere on the direct
 whole-buffer corpus; the 1.2x meta is at the timing-noise boundary
 (overall 1.10-1.18x, run A had three per-class cells at 1.21-1.23x)
-and is **not yet declared met** per class/ARM. The incremental corpus
-measurement is pending incremental integration; whole-buffer integration
+and is **not yet declared met** per class/ARM. Re-measured on this
+machine on 2026-12-18: overall 1.13x / 1.15x / 1.12x (L1/L6/L9), per
+class 1.03x-1.20x (text L6 at the 1.20x boundary). The incremental
+corpus measurement is covered in Task A2 above; whole-buffer integration
 followed in Task A1 below.
 
 Callgrind (`--branch-sim=yes`, 1 iteration minus 0, text L6 / binary L6;
@@ -341,19 +355,21 @@ caller knows the exact output size:
   `inflateConsumed` are deliberately unchanged.
 
 Before/after on the direct benchmark (`bench_inflate_direct.nim`, median 9,
-text/binary/json/tar at L6): old `inflate_fast` ratios were
-**3.41x / 3.06x / 3.37x / 3.82x** vs libdeflate; integrated known-size
-fast2 gives **1.15x / 1.16x / 1.16x / 1.15x**. Real-corpus overall
-geometric mean decompression ratio moved from **2.94x / 2.91x / 2.81x**
-(L1/L6/L9) to **1.12x / 1.14x / 1.15x**; per-class integrated results are
-in `PERFORMANCE.md` (one cell, `tar L9`, was 1.23x in the integrated run,
-so the 1.2x target is not declared met per class).
+text/binary/json/tar at L6, 2026-12-18): old `inflate_fast` ratios on the
+previous session were **3.41x / 3.06x / 3.37x / 3.82x** vs libdeflate;
+fast2 now measures **1.15x / 1.16x / 1.28x / 1.12x** (data.json is a
+~0.17 ms decode and noisy). Real-corpus overall geometric mean
+decompression ratio moved from **2.94x / 2.91x / 2.81x** (L1/L6/L9) to
+**1.13x / 1.14x / 1.13x**; per-class integrated results are in
+`PERFORMANCE.md`. The largest integrated class cell is text L6 1.19x and
+the direct-fast2 run reaches 1.20x on text L6, so the 1.2x target is at
+the boundary and is not declared met per class/ARM.
 
 Memory (text L6, one decode per separate process, `VmHWM`, input+output
-included): baseline 10,224 KB; integrated packit 11,976 KB; fast2 direct
-11,856 KB; old `inflate_fast` 11,976 KB; libdeflate 10,360 KB; zippy
-20,484 KB. The packit delta is dominated by the padded compressed-input
-copy plus ~45 KB reusable decode tables.
+included, 2026-12-18): baseline 10,516 KB; integrated packit 12,100 KB;
+fast2 direct 12,096 KB; old `inflate_fast` 12,176 KB; libdeflate
+10,528 KB; zippy 26,960 KB. The packit delta is dominated by the padded
+compressed-input copy plus ~45 KB reusable decode tables.
 
 Validation: `tests/test_inflate_fast2.nim` (differential vs reference and
 libdeflate, limits/mismatch/truncation/empty/Into), full `nimble test`
@@ -371,121 +387,98 @@ zippy + CRC32), `bench_zip_compare.nim` + `zip2bench_main.rs` (real-corpus
 ZIP end-to-end). The older `bench_compare.nim` synthetic micro-cases and
 `RESULTS.md` synthetic tables are kept as history only.
 
+## Task A2 — incremental `inflate_state` core
+
+`src/packit/codecs/inflate_state.nim` is a persistent resumable exact
+core reusing the fast2 tables and match copy: exact chunk-aware 64-bit
+reader, persistent `pos`/`buf`/`cnt`, one contiguous 32 KiB
+history/pending window, symbol-boundary snapshot/resume (no whole-block
+re-decode and no per-block full input copy), stored/fixed/dynamic
+handling, unknown-size growable output. It drives `InflateStream`,
+`inflateToSinkConsumed` and unknown-size `inflateInto`.
+
+`bench_inflate_stream_corpus.nim`, 64 KiB chunks, median 9, release/ORC,
+2026-12-18 (ratio over direct libdeflate known-size preallocated decode):
+`text.nim.md` 2.41x, `already.gz` 1.86x, `binary.bin` 1.93x,
+`data.csv` 2.11x, `data.json` 2.37x, `sources.tar` 2.18x, **geo mean
+2.13x**. Earlier snapshots: 6.60x with the old block core and 4.79x
+after the persistent core; the `fastSymbols` path (whole-symbol decode
+while ≥8 real input bytes remain, with symbol-boundary snapshot fallback)
+brought this down further. Known-size fast2 is unchanged (~1.13-1.15x).
+ARM and final per-class/meta thresholds pending.
+
 ## Task B — Own compressor output size (`deflate_dyn`)
 
-One-shot path `src/packit/codecs/deflate_dyn.nim`: greedy
-tokenization (hash chains), optimal Huffman lengths limited to
-15 bits (package-merge), exact bit cost per block (stored/fixed/
-dynamic, dynamic header included) and emission of the cheapest.
-256 KiB blocks; stored winners are re-chunked to ≤65535.
-Fixed `deflateCompress` stays as the baseline; the pure codec
-(`-d:packitPure`) uses the new path at levels 1..9. The incremental
-`DeflateCompressor` still emits fixed blocks (ported in Task C).
+The one-shot path `src/packit/codecs/deflate_dyn.nim` was rewritten on
+top of `deflate_huff`, `deflate_mf` and `deflate_enc`: level table
+(fastest / greedy / lazy / lazy2), 32 KiB window, hash chains (L2-9) and
+row-based hash with 8-bit tags + SSE2 compare for larger windows, exact
+per-block stored/fixed/dynamic choice, length-limited Huffman (15 bits),
+64-bit bit buffer and pointer-bump sequence store. The pure codec
+(`-d:packitPure`) uses it at levels 1..9. Output is **byte-identical to
+libdeflate** over all 54 real-corpus file/level cells: size ratio 1.000x
+at L1/L6/L9 (geo mean 1.000 / 1.000 / 1.000). Task B threshold
+(≤1.02x) is met on this x86_64 corpus; ARM repetition pending.
+
+The earlier package-merge one-shot backend met ≤1.005x on synthetic
+cases but was 1.040-1.060x on the real corpus and had no lazy/level
+scaling; its detailed experiment log was superseded by this rewrite.
 
 ```bash
-nim c -r -d:release --mm:orc --path:src benchmarks/bench_codec_baseline.nim
-# size corpus (scratch): pure vs direct libdeflate, levels 1/6/9
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_real_corpus.nim
 nim c -r -d:release --mm:orc --path:src tests/test_deflate_dyn.nim
 ```
 
-Output size (bytes) and ratio vs libdeflate, `-d:release`,
-same machine (2026-12-14). Before (fixed only): text 1MiB 11753 B
-(3.20×), repetitive 11190 B (3.59×), large 93546 B (3.24×).
+### Compression speed (Task C — thresholds met on x86_64 real corpus)
 
-| Case | Level 1 | Level 6 | Level 9 |
-|---|---:|---:|---:|
-| text 1MiB | 3686 (0.960×) | 3686 (1.002×) | 3686 (1.002×) |
-| binary 1MiB | 1048676 (1.000×) | 1048676 (1.000×) | 1048676 (1.000×) |
-| compressed 1MiB | 1048676 (1.000×) | 1048676 (1.000×) | 1048676 (1.000×) |
-| repetitive 1MiB | 3119 (0.030×)* | 3119 (1.001×) | 3119 (1.001×) |
-| mixed 1MiB | 543267 (0.988×) | 543263 (1.000×) | 543263 (1.000×) |
-| small 1KiB | 41 (0.976×) | 41 (0.976×) | 41 (0.976×) |
-| large 8MiB | 29033 (0.960×) | 29033 (1.005×) | 29033 (1.005×) |
+Median of 9, `-d:release --mm:orc`, real corpus, this machine
+(2026-12-18, `bench_real_codec_compare`). Plan threshold: ≤1.3x
+libdeflate at levels 1/6/9 **while meeting the size criterion**. Overall
+time geo mean **1.10x / 1.12x / 1.13x** (L1/L6/L9) with size **1.000x**;
+per-class time cells 1.06x-1.21x (max is `already.gz` L1). Every
+class/level passes the joint gate on this machine. Per-file/class and
+zippy comparison tables are in `PERFORMANCE.md`; ARM repetition pending.
 
-\* libdeflate level 1 uses its fast strategy (105210 B on the
-repetitive case); our level 1 searches more and finds the pattern.
-Task B threshold: ≤1.02× at levels 1/6/9 — met on this x86_64
-corpus (max 1.005× at levels 6/9). Verified by decoding with the
-reference, the fast core and libdeflate
-(`tests/test_deflate_dyn.nim`, ARC+ORC, release+checks).
-ARM repetition pending. Bug fixed along the way:
-`findLengthCode(258)` returned code 284 (+5 extra bits) instead of
-the dedicated 285 — it cost 5 bits per max-length match.
-
-### Compression speed (Task C, in progress — threshold NOT met)
-
-Median of 5, `-d:release --mm:orc`, same machine. Plan threshold:
-≤1.3× libdeflate at levels 1/6/9 **while meeting the size
-criterion**. Measured and kept optimizations: word-wise match
-extension, precomputed reversed codes, token capacity reserve,
-chain early-exit, distributed stored-first probe,
-4-byte hash and 64K hash table, 64-bit `BitWriter` with word
-flushing. Tried and reverted by measurement: 16 KiB window,
-period strided insertion, hash dedup, shorter `maxChain`, 4-way
-bucket, insertion from `i=1`, narrow 1-step lazy, 16 KiB decision
-sub-blocks. Also reverted 2026-12-17 (isolated Task C1): a level-1
-fast block choice that skipped optimal dynamic-Huffman planning and
-emitted stored/fixed only. Real-corpus release/ORC median 9
-(`bench_real_codec_compare`): L1 time geo 2.14x -> 1.92x but text
-absolute was within noise (60.2 -> 59.5 ms), while size regressed
-geo 1.040x -> 1.177x (text 1.058x -> 1.245x; binary/json/tar
-+0.10-0.19). Dynamic Huffman planning is therefore size-load-bearing
-and is not the L1 time bottleneck; the experiment was discarded, not
-committed. **Threshold not met on mixed** (levels 1 and 6) — it is
-not lowered; the figures are reported.
-
-| Case | Level | pure (ms) | libdeflate (ms) | ratio |
-|---|---:|---:|---:|---:|
-| text 1MiB | 1 | 1.12 | 0.90 | 1.26× |
-| text 1MiB | 6 | 2.22 | 1.87 | 1.19× |
-| text 1MiB | 9 | 2.21 | 1.84 | 1.20× |
-| binary 1MiB | 1/6/9 | ~3.8 | 6.3/9.3/9.5 | 0.4×–0.6× |
-| repetitive 1MiB | 6 | 1.65 | 2.27 | 0.73× |
-| mixed 1MiB | 1 | 24.81 | 3.67 | 6.76× |
-| mixed 1MiB | 6 | 28.62 | 5.53 | 5.17× |
-| mixed 1MiB | 9 | 28.00 | 17.13 | 1.64× |
-| large 8MiB | 6 | 17.25 | 14.95 | 1.15× |
-
-Before this pass: text level 6 1.68×, large 1.63×, binary
-8×–11×. Now text/repetitive/large/binary meet or beat the
-≤1.3× threshold; **mixed is still out** (6.8×/5.2× at levels 1/6).
-Remaining bottleneck in mixed: random stretches are fully
-tokenized; the level-1 hash is not sub-block aware.
+Earlier snapshots on the previous machine had comp
+`2.17x / 1.15x / 0.49x`, size `1.040 / 1.046 / 1.060`, and mixed data
+5-7x at levels 1/6; the rewritten encoder superseded that tokenizer /
+package-merge design. Rejected experiments from that era (level-1 fast
+block choice without dynamic Huffman, 16 KiB window, hash dedup, shorter
+chains, 4-way bucket, narrow 1-step lazy) are kept in commit history.
 
 
 ## Task D — Own hardware CRC32 (`crc32_fast`)
 
-`src/packit/codecs/crc32_fast.nim`: CRC folding with PCLMULQDQ + SSE4.1,
-port of libdeflate's 128-bit path (MIT, attribution in the module),
-runtime detection (`__builtin_cpu_supports`) and slicing-by-8 as
-fallback. `crc32`/`crc32Update` use it for ≥16 bytes; they no longer
-depend on libdeflate for CRC (it also works with `-d:packitPure`).
+`src/packit/codecs/crc32_fast.nim`: CRC folding with PCLMULQDQ + SSE4.1
+and a VPCLMULQDQ + AVX2 (256-bit, libdeflate `VL==32`) kernel, port of
+libdeflate's paths (MIT, attribution in the module), runtime detection
+(`__builtin_cpu_supports`) and slicing-by-8 as fallback. 16-byte..32 KiB
+prologue paths and an alignment prologue for >64 KiB inputs.
+`crc32`/`crc32Update` use it for ≥16 bytes; they no longer depend on
+libdeflate for CRC (it also works with `-d:packitPure`).
 
-16 MiB, `-d:release --mm:orc`, median of 7, same machine:
+Real corpus (2026-12-18): concatenated 9,596,056 B, `-d:release --mm:orc`,
+median 9 (`bench_real_codec_compare`): own VPCLMULQDQ/AVX2 folding CRC
+0.346 ms vs libdeflate 0.300 ms (**1.15x**). 16 MiB, median of 7
+(`bench_codec_baseline`): 0.692 ms vs 0.650 ms (**1.07x**). Plan threshold
+≤1.2x is met on these runs; ARM repetition pending. Earlier snapshots:
+slicing-by-8 10.47 ms / 12.2x, SSE4.1 folding 1.17 ms / 1.49x on 16 MiB
+(the ≤1.2x threshold was not met until the AVX2 kernel). An earlier
+alignment attempt for the SSE path was reverted: it broke correctness and
+did not improve the time.
 
-| Implementation | ms | ratio vs libdeflate |
-|---|---:|---:|
-| slicing-by-8 (before, `-d:packitPure`) | 10.47 | 12.2× |
-| folding PCLMULQDQ/SSE (now) | 1.17 | 1.49× |
-| libdeflate (reference) | 0.79 | 1.0× |
-
-Plan threshold: ≤1.2×. **Not met with SSE (1.49×)**; not lowered.
-libdeflate selects VPCLMULQDQ/AVX2 (or AVX-512) on this CPU, which
-processes 32/64 B per instruction vs 16 B. An attempt to align loads
-on large buffers was reverted: it broke correctness and did not
-improve the measured time. Next step for the threshold: port the
-AVX2 (VPCLMULQDQ) variant with the same detection scheme.
-Validation: `tests/test_crc32_fast.nim` (differential vs slicing on
-lengths 0..70001, chained states) in release/checks,
-ARC/ORC and `-d:packitPure`.
+Validation: `tests/test_crc32_fast.nim` (both hardware kernels vs
+slicing-by-8 for lengths 16..600 at 7 alignments, loop-boundary lengths,
+40 misaligned >64 KiB inputs, seeded states and chunked feeding) in
+release/checks, ARC/ORC and `-d:packitPure`.
 
 ## Regression vs direct libdeflate
 
-`benchmarks/bench_regression.nim` (same process, same corpus):
-packit/direct ratios **0.98–1.08** for compression/decompression and
-**1.08** for CRC32 on 16 MiB, with identical sizes. CI thresholds:
-1.1× time, 1.2× CRC. Default CRC32 (libdeflate): ~23 GB/s measured
-on 64 MiB; pure slicing-by-8: ~1.7 GB/s.
+`benchmarks/bench_regression.nim` (same process, same corpus, 2026-12-18):
+packit/direct ratios **0.98–1.03** for compression/decompression and
+**0.96** for CRC32 on 16 MiB, with identical sizes (all checks OK). CI
+thresholds: 1.1× time, 1.2× CRC. Earlier note: default CRC32 ~23 GB/s
+measured on 64 MiB; pure slicing-by-8 ~1.7 GB/s.
 
 ## Streaming (bounded memory)
 
@@ -499,6 +492,38 @@ on 64 MiB; pure slicing-by-8: ~1.7 GB/s.
   decoder consumes the whole member (no bit cursor yet; see
   STATUS.md).
 
+## Zstd - own codec evolution (decode and encode)
+
+Decode (`bench_zstd_dec`, own / libzstd 1.5.7): first correct version 7.5-11x;
+`checks: off` 1.99x; reader rewrite, baked sequence tables, interleaved Huffman
+and wild copies: geo mean 1.12-1.16x at L1/3/5/9 on the earlier Windows run
+(single cells up to 1.26x). Re-measured 2026-12-18 on this Linux machine
+against the system libzstd 1.5.7 build: geo mean 1.46x / 1.49x / 1.49x /
+1.47x at L1/3/5/9 (1.48x overall), single cells 1.02x-1.68x — the Linux
+libzstd build is faster on the reference side (e.g. already.gz L1 ~0.21 ms
+vs ~0.85 ms on the earlier build), so the 1.2x threshold is **not met**
+on this reference; values are reported as measured.
+
+Encode (`bench_zstd_enc`, own / libzstd, checksum off on our side):
+
+| Step | Geo mean time | Notes |
+|---|---|---|
+| first working fast matchfinder (L1-L3) | 1.5-2.8x | per-sequence heap traffic |
+| struct-of-records store, locals mirrored in the matchfinders | 1.51x | |
+| `__builtin_clz/ctz` instead of `countLeadingZeroBits` | 1.23x | Nim's version was slow on this toolchain |
+| checksum off (libzstd default) | 1.08x | L1-L4 only |
+| lazy / lazy2 on hash chains (L5-L9) | 1.45x | text.nim.md L6/L9 2.2x, already.gz 2.4-2.9x |
+| row-based hash table with 8-bit tags + SSE2 tag compare (windows > 16 KiB) | 1.30x | |
+| batched row insertion with prefetch, prefetch of upcoming rows while skipping | 1.105x | earlier Windows run, all levels 1-9, 54 cells |
+| current Linux system libzstd 1.5.7 re-measurement (2026-12-18) | **1.201x**, size 1.0058x | per-level geo L1/L2 1.49x; above-threshold cells in `PERFORMANCE.md` |
+
+Rejected experiment: advancing 2 bytes per miss in `fastBlock` (like libzstd's
+step) made L1 sizes 1.07-1.12x of libzstd; a gentler step growth
+(`shr 6/7`) did not change speed. Dense short matches (`data.csv`) are
+dominated by per-sequence work, not by the search.
+
+Small inputs: allocating scratch buffers per block with the real block size cut
+a 100-byte compress from 25.8 us to 5.3 us (libzstd 3.0 us).
 ## Method notes
 
 - Median of N runs (5 unless stated); single machine: do not compare

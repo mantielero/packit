@@ -50,7 +50,7 @@ Build a fast, safe, and extensible Nim archive library that:
   - `store` (no compression)
   - `deflate` (vendored libdeflate 1.26 by default; pure Nim with
     `-d:packitPure`, zippy with `-d:packitPure -d:packitZippyDeflate`)
-  - `zstd` (optional, `-d:packitZstd` + system libzstd; ZIP method 93)
+  - `zstd` (own pure-Nim codec, levels 1-9; ZIP method 93; `-d:packitZstd` selects system libzstd instead)
 - **Single-stream wrappers**
   - gzip (`gzipCompress`/`gzipDecompress`), CRC32 + ISIZE verified
   - zlib (`zlibCompress`/`zlibDecompress`), Adler-32 verified
@@ -94,7 +94,7 @@ Build a fast, safe, and extensible Nim archive library that:
 - opt-in Unix permission restoration (setuid/setgid/sticky bits never restored)
 - decompression limits (per-entry / total / compression ratio guards)
 - ZIP encryption: ZipCrypto (pure Nim) and WinZip AES (optional
-  `-d:packitAes` + libcrypto) via `encryption`/`password` options
+  `-d:packitAes` + the pure-Nim `nimcrypto` package, no C library) via `encryption`/`password` options
 - parallel per-entry batches (`addEntriesParallel` /
   `readAllEntriesParallel`, `workers` option, `--threads:on`)
 - explicit unsupported-method/format errors for unsupported ZIP features

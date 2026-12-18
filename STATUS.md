@@ -1,6 +1,6 @@
 # packit status
 
-Last updated: 2026-12-17
+Last updated: 2026-12-18
 
 This file tracks roadmap progress. See `AGENTS.md` for the phases and
 `README.md` for user-facing capabilities.
@@ -49,11 +49,13 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
       corpus bench (`benchmarks/bench_inflate_stream_corpus.nim`) added.
       `benchmarks/profile.sh` (callgrind) added. Synthetic benches remain
       stress-only (not acceptance).
-- [x] Task 2.1 (partial): direct len/dist code tables, 32-bit
-      bit-writer flush, `int32` match tables, packed `uint64` token.
-      Real-corpus (v3 measurement, geo mean, release/ORC): comp
-      2.17x/1.15x/0.49x, size 1.040x/1.046x/1.060x (L1/L6/L9). L6 time
-      improved but size/thresholds not met per class; L9 fast but larger.
+- [x] Task 2.1 (superseded by rewritten encoder): direct len/dist code
+      tables, 32-bit bit-writer flush, `int32` match tables, packed
+      `uint64` token. The earlier real-corpus measurements were comp
+      2.17x/1.15x/0.49x, size 1.040x/1.046x/1.060x (L1/L6/L9); the
+      rewritten `deflate_huff`/`deflate_mf`/`deflate_enc` encoder now
+      gives comp 1.10x/1.12x/1.13x with size 1.000x (byte-identical to
+      libdeflate) on 2026-12-18.
 - [x] Real-corpus decompression measured (v3, direct/exact-size ref):
       direct bench `text.nim.md` 3.39x, `binary.bin` 2.99x,
       `data.json` 3.41x, `sources.tar` 3.60x; real-corpus geo mean
@@ -77,17 +79,21 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
       decoder suites, and differential fuzz vs libdeflate/reference
       through the integrated path (valid, truncations, 4000 mutations,
       3000 junk) in release/debug; CI runs the test and a pure-mode pass.
-      Performance (median 9, release/ORC, integrated known-size path):
-      direct bench 1.15-1.16x vs libdeflate (was 3.06-3.82x); real-corpus
-      overall geo mean dec 1.12x/1.14x/1.15x (was 2.94x/2.91x/2.81x);
-      per-class 1.02-1.23x, one `tar L9` cell 1.23x so the 1.2x meta is
-      **not declared met** per class/ARM. Memory (text L6 VmHWM): 11,976 KB
-      vs baseline 10,224 / libdeflate 10,360 / zippy 20,484. Current
-      snapshot in `PERFORMANCE.md`; detail in `PERFORMANCE_HISTORY.md`.
-- [ ] Plan v3.1 Task 1c incremental/sink integration: wire fast2 into
-      `InflateStream` and the remaining whole-buffer/unknown-size/sink API
-      surface (snapshot/rollback/overread), then measure the incremental
-      corpus and repeat on ARM.
+      Performance (median 9, release/ORC, integrated known-size path,
+      2026-12-18): direct bench 1.15-1.28x at L6 vs libdeflate (was
+      3.06-3.82x); real-corpus overall geo mean dec 1.13x/1.14x/1.13x
+      (was 2.94x/2.91x/2.81x); per-class 1.02-1.19x integrated (direct
+      1.03-1.20x, text L6 at the 1.20x boundary) so the 1.2x meta is
+      **not declared met** per class/ARM. Memory (text L6 VmHWM):
+      12,100 KB vs baseline 10,516 / libdeflate 10,528 / zippy 26,960.
+      Current snapshot in `PERFORMANCE.md`; detail in
+      `PERFORMANCE_HISTORY.md`.
+- [x] Plan v3.1 Task 1c incremental/sink integration (A2): persistent
+      resumable `codecs/inflate_state.nim` core drives `InflateStream`,
+      `inflateToSinkConsumed` and unknown-size `inflateInto`; the
+      `fastSymbols` path brings `bench_inflate_stream_corpus` geo mean
+      to 2.13x (from 4.79x persistent core / 6.60x old block core) on
+      2026-12-18. Remaining: ARM repetition and final A thresholds.
 - [x] Declared-size allocation hardening: validate `maxDecompressedSize`
       and DEFLATE max expansion (~1032x) before allocating in libdeflate,
       pure/fast2 and zippy codecs; use `newSeqUninit` for exact-size
@@ -109,13 +115,13 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
       ~1.7 GB/s here; slicing-by-16 measured *slower* (~1.5 GB/s,
       cache pressure) and zlib's ~3 GB/s needs asm/PCLMUL. No change
       merged without a measured, portable win.
-- [x] Task D (partial): own PCLMULQDQ/SSE4.1 folding CRC with
-      runtime detection + slicing-by-8 fallback (`codecs/crc32_fast.nim`,
-      now used by `crc32`/`crc32Update`). Measured 1.49× libdeflate on
-      16 MiB (was 12.2× with slicing); the ≤1.2× threshold is **not
-      met** and not lowered. libdeflate picks VPCLMULQDQ/AVX2 here;
-      porting that variant is the remaining step. Removing libdeflate
-      entirely waits on Tasks A–C.
+- [x] Task D: own CRC with PCLMULQDQ/SSE4.1 plus VPCLMULQDQ/AVX2
+      (256-bit, runtime detection) and slicing-by-8 fallback
+      (`codecs/crc32_fast.nim`, now used by `crc32`/`crc32Update`).
+      2026-12-18: 1.15x libdeflate on the 9.6 MB real corpus and 1.07x
+      on 16 MiB; the ≤1.2x threshold is met on these runs (SSE-only was
+      1.49x), pending ARM repetition. Removing libdeflate entirely waits
+      on ARM repetition of Tasks A–C.
 - [ ] Deflate backend selection still compile-time only (by design for now)
 
 ## Phase 2 - architecture, streaming, ZIP64
@@ -168,8 +174,8 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
       splices at the central-directory offset without rewriting existing
       local entries; refuses non-clean layouts (junk before the CD)
 - [x] encryption: ZipCrypto (pure Nim, default) + WinZip AES
-      (optional `-d:packitAes` + system libcrypto; method 99)
-- [x] zstd codec (optional, `-d:packitZstd` + system libzstd; ZIP method 93)
+      (optional `-d:packitAes` + pure-Nim `nimcrypto`; method 99)
+- [x] zstd codec (own pure-Nim, levels 1-9, ZIP method 93; optional `-d:packitZstd` = system libzstd)
 
 ## Known limitations
 
@@ -207,33 +213,28 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
   history) instead of new output bytes, which broke `InflateStream`
   with a known limit. The replacement `codecs/inflate_fast2.nim`
   (validated in Task 1a-1d and integrated for the whole-buffer known-size
-  path in Task A1) reaches 1.12-1.15x overall geo mean on the real corpus;
-  incremental/sink integration and ARM remain open. Current snapshot in
-  `PERFORMANCE.md`, history in `PERFORMANCE_HISTORY.md`.
-- Own compressor size (Task B, `codecs/deflate_dyn.nim`): one-shot
-  path with per-block stored/fixed/dynamic choice and 15-bit-limited
-  optimal lengths is the pure codec's `compress` for levels 1..9.
-  Measured ≤1.005× libdeflate output on the fixed corpus
-  (x86_64, release; see `PERFORMANCE_HISTORY.md`), pending ARM repetition.
-  The incremental `DeflateCompressor` still emits fixed blocks;
-  porting the dynamic choice there is part of Task C.
-- Own compressor speed (Task C, in progress): measured tokenization
-  optimizations (word-wise match extension, pre-reversed codes,
-  token reserve, chain early-exit, stored early-exit probe, 64-bit
-  bit writer, 4-byte hash, 2-way `ht` at level 1) bring text/
-  repetitive/large to ~1.1–1.3× and incompressible data to ≤0.6×
-  libdeflate, but mixed remains 5×–7× at levels 1/6 — the ≤1.3×
-  threshold is **not met** and is not lowered.
-  Closing it needs a segment-aware matchfinder for mixed data
-  (see `PERFORMANCE_HISTORY.md`).
+  path in Task A1) reaches 1.13-1.14x overall geo mean on the real corpus
+  (2026-12-18); Task A2's `inflate_state.nim` covers incremental/sink/
+  unknown-size. ARM remains open. Current snapshot in `PERFORMANCE.md`,
+  history in `PERFORMANCE_HISTORY.md`.
+- Own compressor size (Task B, `codecs/deflate_dyn.nim`): rewritten
+  encoder (`deflate_huff`/`deflate_mf`/`deflate_enc`: fastest/greedy/
+  lazy/lazy2, exact stored/fixed/dynamic choice, 15-bit-limited Huffman)
+  is the pure codec's `compress` for levels 1..9. Output is byte-identical
+  to libdeflate over all 54 real-corpus cells (1.000x), pending ARM
+  repetition.
+- Own compressor speed (Task C): the rewritten encoder reaches time geo
+  mean 1.10x/1.12x/1.13x at L1/L6/L9 with size 1.000x on the real corpus
+  (2026-12-18); every class/level passes the joint gate on this machine.
+  ARM repetition pending.
 - TAR write emits USTAR, GNU longname (`L`/`K`) or a pax `x` header when the
   name/link does not fit ustar. Sparse files are read (GNU 'S', holes expanded) and
   can be written as GNU sparse (`S`) when holes/segments fit the in-header map;
   `addEntryFromStream` streams payloads. tar.gz is assembled in memory and gzipped on `close`.
 - Unix permissions are restored only when `preservePermissions` is enabled; only
   the 0o777 bits are applied and setuid/setgid/sticky bits are never restored.
-- zstd requires `-d:packitZstd` + system libzstd; WinZip AES requires
-  `-d:packitAes` + system libcrypto. Without those flags the features
+- zstd is pure Nim by default (`-d:packitZstd` uses system libzstd); WinZip AES requires
+  `-d:packitAes` + `nimcrypto` (`nimble install nimcrypto`). Without those flags the features
   raise unsupported. ZipCrypto is pure Nim but weak (interop only).
   ZipCrypto streaming write is incremental; WinZip AES and encrypted
   raw-copy paths buffer the payload.
