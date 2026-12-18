@@ -93,9 +93,15 @@ when compileOption("threads"):
     CompressCtx = object
       jobs: ptr UncheckedArray[ptr CompressJobShared]
       nextIdx: Atomic[int]
+      completed: Atomic[int]
+      release: Atomic[int]
       count: int
 
   proc compressWorker(ctx: ptr CompressCtx) {.thread, gcsafe.} =
+    # Output buffers are allocated here and freed here once the caller has
+    # copied them. Freeing worker-allocated shared memory from the main
+    # thread after the worker exits crashes on Windows with ORC (Nim 2.2.4).
+    var ownedOut: seq[ptr byte] = @[]
     while true:
       let i = ctx.nextIdx.fetchAdd(1)
       if i >= ctx.count:
@@ -114,9 +120,15 @@ when compileOption("threads"):
         if compressed.len > 0:
           job.outPtr = cast[ptr byte](allocShared0(compressed.len))
           copyMem(job.outPtr, unsafeAddr compressed[0], compressed.len)
+          ownedOut.add(job.outPtr)
         job.errCode = 0
       except CatchableError:
         job.errCode = 1
+      discard ctx.completed.fetchAdd(1)
+    while ctx.release.load() == 0:
+      sleep(1)
+    for p in ownedOut:
+      deallocShared(p)
 
 proc addEntriesParallel*(w: ZipWriter; entries: openArray[ZipEntryData]) =
   ## Add many entries, compressing payloads in parallel.
@@ -165,23 +177,32 @@ proc addEntriesParallel*(w: ZipWriter; entries: openArray[ZipEntryData]) =
       for i in 0 ..< entries.len:
         cast[ptr UncheckedArray[ptr CompressJobShared]](ctx.jobs)[i] = sharedJobs[i]
       ctx.nextIdx.store(0)
+      ctx.completed.store(0)
+      ctx.release.store(0)
       var threads: seq[Thread[ptr CompressCtx]] = newSeq[Thread[ptr CompressCtx]](workers)
       for t in 0 ..< workers:
         createThread(threads[t], compressWorker, ctx)
+      while ctx.completed.load() < entries.len:
+        sleep(1)
+      var firstErr = -1
+      for i, job in sharedJobs:
+        if job.errCode != 0:
+          if firstErr < 0:
+            firstErr = i
+        elif job.outLen > 0:
+          compressedAll[i] = newSeq[byte](int(job.outLen))
+          copyMem(addr compressedAll[i][0], job.outPtr, int(job.outLen))
+      ctx.release.store(1)
       for th in threads.mitems:
         joinThread(th)
       deallocShared(ctx.jobs)
       deallocShared(ctx)
-      for i, job in sharedJobs:
-        if job.errCode != 0:
-          raise packitCodec("parallel compression failed for entry " & entries[i].name)
-        if job.outLen > 0:
-          compressedAll[i] = newSeq[byte](int(job.outLen))
-          copyMem(addr compressedAll[i][0], job.outPtr, int(job.outLen))
-          deallocShared(job.outPtr)
+      for job in sharedJobs:
         if job.inPtr != nil:
           deallocShared(job.inPtr)
         deallocShared(job)
+      if firstErr >= 0:
+        raise packitCodec("parallel compression failed for entry " & entries[firstErr].name)
     else:
       for i, e in entries:
         var opts = defaultCodecOptions()
@@ -285,6 +306,8 @@ when compileOption("threads"):
       jobs: ptr UncheckedArray[ptr ReadJobShared]
       work: ptr UncheckedArray[ReadEntryWork]
       nextIdx: Atomic[int]
+      completed: Atomic[int]
+      release: Atomic[int]
       count: int
       archivePath: cstring
       pathLen: int
@@ -300,6 +323,8 @@ when compileOption("threads"):
       dataLen: csize_t
 
   proc readWorker(ctx: ptr ReadCtx) {.thread, gcsafe.} =
+    # See compressWorker: output buffers are freed by the worker itself.
+    var ownedOut: seq[ptr byte] = @[]
     while true:
       let i = ctx.nextIdx.fetchAdd(1)
       if i >= ctx.count:
@@ -310,6 +335,7 @@ when compileOption("threads"):
         if wk.isDir:
           job.outLen = csize_t(0)
           job.errCode = 0
+          discard ctx.completed.fetchAdd(1)
           continue
         var cipher: seq[byte] = @[]
         if wk.compSize > 0:
@@ -352,6 +378,7 @@ when compileOption("threads"):
         if data.len > 0:
           job.outPtr = cast[ptr byte](allocShared0(data.len))
           copyMem(job.outPtr, unsafeAddr data[0], data.len)
+          ownedOut.add(job.outPtr)
         job.errCode = 0
       except CatchableError as e:
         job.errCode = 1
@@ -360,6 +387,11 @@ when compileOption("threads"):
         for k in 0 ..< n:
           job.errBuf[k] = byte(msg[k])
         job.errLen = cint(n)
+      discard ctx.completed.fetchAdd(1)
+    while ctx.release.load() == 0:
+      sleep(1)
+    for p in ownedOut:
+      deallocShared(p)
 
 proc readAllEntriesParallel*(z: ZipArchive): seq[seq[byte]] =
   ## Read and decompress every entry, in parallel when configured.
@@ -438,11 +470,13 @@ proc readAllEntriesParallel*(z: ZipArchive): seq[seq[byte]] =
         ctx.dataPtr = cast[ptr byte](z.sourceMap.mem)
         ctx.dataLen = csize_t(z.sourceSize)
       ctx.nextIdx.store(0)
+      ctx.completed.store(0)
+      ctx.release.store(0)
       var threads: seq[Thread[ptr ReadCtx]] = newSeq[Thread[ptr ReadCtx]](workers)
       for t in 0 ..< workers:
         createThread(threads[t], readWorker, ctx)
-      for th in threads.mitems:
-        joinThread(th)
+      while ctx.completed.load() < z.entries.len:
+        sleep(1)
 
       var firstErr = -1
       var firstMsg = ""
@@ -459,8 +493,10 @@ proc readAllEntriesParallel*(z: ZipArchive): seq[seq[byte]] =
             copyMem(addr result[i][0], job.outPtr, int(job.outLen))
           else:
             result[i] = @[]
-        if job.outPtr != nil:
-          deallocShared(job.outPtr)
+      ctx.release.store(1)
+      for th in threads.mitems:
+        joinThread(th)
+      for job in jobs:
         deallocShared(job)
       # Destroy GC copies held by workSeq entries before freeing shared buffers.
       for i in 0 ..< workSeq.len:
