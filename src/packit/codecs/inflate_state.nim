@@ -462,6 +462,169 @@ proc copyStored(core: var InflateCore; br: var EReader;
   drDone
 
 # ---------------------------------------------------------------------------
+# Fast symbol loop. Decodes whole symbols while at least 8 real input bytes
+# remain, so one refill always provides the 48 bits a literal/length +
+# distance pair can need and no NeedInput check is required. Anything
+# unusual (EOB, invalid entries, bad distance, output limit, short input)
+# restores the symbol-boundary snapshot and returns; the exact path above
+# then handles that symbol and raises or suspends as appropriate. It is one
+# proc per call, not per symbol, so the (platform-costly) error-flag setup
+# of raising procs is paid once.
+# ---------------------------------------------------------------------------
+
+const MaxMatchLen = 258
+
+proc fastSymbols(core: var InflateCore; br: var EReader;
+                 ip: ptr UncheckedArray[byte]) =
+  if core.tabs.lit.empty or core.tabs.dist.empty or core.window.len == 0 or
+     br.cnt >= 64:
+    return
+  let lt = cast[ptr UncheckedArray[uint32]](addr core.tabs.lit.entries[0])
+  let ln = core.tabs.lit.entries.len
+  let lbits = core.tabs.lit.bits
+  let lmask = (1'u64 shl lbits) - 1'u64
+  let dt = cast[ptr UncheckedArray[uint32]](addr core.tabs.dist.entries[0])
+  let dn = core.tabs.dist.entries.len
+  let dbits = core.tabs.dist.bits
+  let dmask = (1'u64 shl dbits) - 1'u64
+  let hasSink = core.sink != nil
+  let lim = if core.maxOut == 0'u64: high(uint64) shr 1 else: core.maxOut
+  let inEnd = br.inEnd
+  var bb = br.buf
+  var bc = br.cnt
+  var bp = br.pos
+  var s0b = bb
+  var s0c = bc
+  var s0p = bp
+  var wl = core.winLen
+  var tot = core.total
+  # 	ot is only synchronised at checkpoints: between them it is
+  # totBase + (wl - wlBase).
+  var totBase = tot
+  var wlBase = core.winLen
+  var op = cast[ptr UncheckedArray[byte]](addr core.window[0])
+  var cap = core.window.len
+  var wlStop = 0
+  # Symbols are only decoded while `wl < wlStop`: that keeps a full match plus
+  # the copy overrun margin inside the window, stays clear of the output
+  # limit and stops where the next sink flush is due.
+  template computeStop() =
+    wlStop = cap - OutMargin - MaxMatchLen
+    if hasSink:
+      wlStop = min(wlStop, core.flushMark + FlushSize)
+    if lim - tot < uint64(MaxMatchLen) + 1'u64:
+      wlStop = wl
+    elif lim - tot < uint64(1 shl 40):
+      wlStop = min(wlStop, wl + int(lim - tot) - MaxMatchLen - 1)
+  computeStop()
+  block fast:
+    while true:
+      s0b = bb
+      s0c = bc
+      s0p = bp
+      if bp + 8 > inEnd:
+        break fast
+      block refill:
+        # Branchless refill (libdeflate style): bits above c may be stale
+        # copies of upcoming input; every use masks, and the exit path
+        # clears them before handing the state back.
+        var w: uint64
+        copyMem(addr w, addr ip[bp], 8)
+        bb = bb or (w shl bc)
+        bp += (63 - bc) shr 3
+        bc = bc or 56
+      if wl >= wlStop:
+        tot = totBase + uint64(wl - wlBase)
+        core.winLen = wl
+        core.total = tot
+        if hasSink and wl - core.flushMark >= FlushSize:
+          flushWindow(core, false)
+          wl = core.winLen
+        wlBase = wl
+        totBase = tot
+        if wl + MaxMatchLen + OutMargin > cap:
+          ensureWindow(core, wl + MaxMatchLen + OutMargin)
+          op = cast[ptr UncheckedArray[byte]](addr core.window[0])
+          cap = core.window.len
+        computeStop()
+        if wl >= wlStop:
+          break fast
+
+      var e = lt[int(bb and lmask)]
+      if (e and ExcFlag) != 0'u32:
+        if (e and SubFlag) == 0'u32:
+          break fast
+        let tb = int(e and 0xff'u32)
+        let sbits = int((e shr 8) and 0xf'u32)
+        bb = bb shr tb
+        bc -= tb
+        let idx = int(e shr 16) + int(bb and ((1'u64 shl sbits) - 1'u64))
+        if idx >= ln:
+          break fast
+        e = lt[idx]
+        if (e and ExcFlag) != 0'u32:
+          break fast
+      let lcl = int((e shr 8) and 0xf'u32)
+      bb = bb shr lcl
+      bc -= lcl
+      if (e and LitFlag) != 0'u32:
+        op[wl] = byte(e shr 16)
+        inc wl
+        # A refill leaves >= 56 bits: two more plain literals (<= 15 bits each)
+        # fit without another refill. No reak fast below, so the snapshot
+        # stays consistent with wl.
+        let e2 = lt[int(bb and lmask)]
+        if (e2 and LitFlag) != 0'u32:
+          let c2 = int((e2 shr 8) and 0xf'u32)
+          bb = bb shr c2
+          bc -= c2
+          op[wl] = byte(e2 shr 16)
+          inc wl
+          let e3 = lt[int(bb and lmask)]
+          if (e3 and LitFlag) != 0'u32:
+            let c3 = int((e3 shr 8) and 0xf'u32)
+            bb = bb shr c3
+            bc -= c3
+            op[wl] = byte(e3 shr 16)
+            inc wl
+      else:
+        let extra = int(e and 0xff'u32) - lcl
+        let length = int(e shr 16) + int(bb and ((1'u64 shl extra) - 1'u64))
+        bb = bb shr extra
+        bc -= extra
+
+        var d = dt[int(bb and dmask)]
+        if (d and ExcFlag) != 0'u32:
+          if (d and SubFlag) == 0'u32:
+            break fast
+          let tb = int(d and 0xff'u32)
+          let sbits = int((d shr 8) and 0xf'u32)
+          bb = bb shr tb
+          bc -= tb
+          let idx = int(d shr 16) + int(bb and ((1'u64 shl sbits) - 1'u64))
+          if idx >= dn:
+            break fast
+          d = dt[idx]
+          if (d and ExcFlag) != 0'u32:
+            break fast
+        let dcl = int((d shr 8) and 0xf'u32)
+        bb = bb shr dcl
+        bc -= dcl
+        let dextra = int(d and 0xff'u32) - dcl
+        let dist = int(d shr 16) + int(bb and ((1'u64 shl dextra) - 1'u64))
+        bb = bb shr dextra
+        bc -= dextra
+        if dist < 1 or dist > wl:
+          break fast
+        discard copyMatchFast(op, wl, dist, length)
+        wl += length
+  br.buf = s0b and ((1'u64 shl s0c) - 1'u64)
+  br.cnt = s0c
+  br.pos = s0p
+  core.winLen = wl
+  core.total = totBase + uint64(wl - wlBase)
+
+# ---------------------------------------------------------------------------
 # Main resumable decode driver.
 # ---------------------------------------------------------------------------
 
@@ -551,6 +714,7 @@ proc decodeAvailable*(core: var InflateCore): DecodeResult =
         # the reader persist in `core` across NeedInput suspensions. EOB ends
         # the block; non-final blocks return to phHeader for the next header.
         while true:
+          fastSymbols(core, br, ip)
           # Symbol-boundary snapshot: if input runs out mid-symbol, restore
           # here and resume by re-decoding only this symbol (never the block).
           let sPos = br.pos
