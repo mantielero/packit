@@ -206,6 +206,7 @@ proc crc32Feed*(c: uint32; data: openArray[byte]): uint32 =
     result = Crc32Tables[0][int((result xor uint32(data[i])) and 0xff'u32)] xor (result shr 8)
     inc i
 
+{.push checks: off, raises: [].}
 proc crc32*(data: openArray[byte]; start: uint32 = 0'u32): uint32 =
   ## Compute CRC-32 over `data`, optionally continuing from `start`.
   ## The returned value is the standard zip CRC32 (finalized).
@@ -223,6 +224,8 @@ proc crc32*(data: openArray[byte]; start: uint32 = 0'u32): uint32 =
     else:
       c = crc32Feed(c, data)
   result = not c
+
+{.pop.}
 
 const Adler32Mod = 65521'u32
 
@@ -242,6 +245,7 @@ proc adler32*(data: openArray[byte]; start: uint32 = 1'u32): uint32 =
     b = b mod Adler32Mod
   result = (b shl 16) or a
 
+{.push checks: off, raises: [].}
 proc crc32Update*(state: uint32; data: openArray[byte]): uint32 =
   ## Update a running CRC32 state (already finalized form) with more data.
   ## This allows chunked computation: `crc32Update(crc32(chunk1), chunk2)`.
@@ -256,6 +260,8 @@ proc crc32Update*(state: uint32; data: openArray[byte]): uint32 =
     var c = not state
     c = crc32Feed(c, data)
     not c
+
+{.pop.}
 
 proc crc32Init*(): uint32 {.inline.} =
   ## Initial raw CRC32 state (not finalized).
