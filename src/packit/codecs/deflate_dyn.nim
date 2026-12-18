@@ -1,790 +1,311 @@
-## One-shot DEFLATE compressor with size-aware block choice (Task B).
+## One-shot DEFLATE compressor (levels 1..9) written in Nim.
 ##
-## Pipeline per block (input chunk <= 65535 bytes, so a stored block
-## is always an exact candidate):
+## Per level: 1 = hash-table match finder with fixed blocks; 2..4 =
+## greedy parsing; 5..7 = lazy parsing; 8..9 = lazy parsing with two
+## positions of look-ahead (all hash-chain based, 2..9). Blocks are
+## split by an observation-based heuristic and each block is output as
+## stored / static / dynamic Huffman, whichever is exactly cheapest.
 ##
-## 1. Tokenize with the existing greedy hash-chain matcher (levels
-##    1: short chain; >=2: lazy 1-step deferral when a longer match
-##    starts at the next position).
-## 2. Build length-limited (<=15 bits) optimal Huffman lengths for
-##    the literal/length and distance alphabets with boundary
-##    package-merge.
-## 3. Price stored / fixed / dynamic in exact bits (dynamic price
-##    includes its header with run-length coding of the code-length
-##    sequence) and emit the cheapest.
+## The level table, parsers, minimum-match-length heuristic and block
+## splitting follow libdeflate's `deflate_compress.c` (MIT license,
+## Copyright 2016 Eric Biggers). This is an independent Nim
+## implementation; no C code is linked. See `deflate_huff`,
+## `deflate_mf` and `deflate_enc` for the other parts.
 ##
-## The streaming `DeflateCompressor` in `deflate_compress` still
-## emits fixed blocks; it is ported in Task C.
-import ../errors
-import ./deflate_common
-import ./deflate_compress
+## Memory safety: the parsers run with runtime checks disabled. All
+## indexes are derived from the input length (`inLen`) with the
+## invariants documented at the match finder calls: a match is only
+## searched with `maxLen = min(258, remaining)`, so no load reaches
+## past the input end, and the sequence store is sized from the same
+## limits that end a block.
+
+import ./deflate_huff
+import ./deflate_mf
+import ./deflate_enc
+
+export deflate_huff.limitedLengths
+
+when defined(gcc) or defined(clang):
+  {.localPassC: "-O2".}
 
 const
-  DynBlockMax* = 262144       # bytes of input per block; stored winners
-                              # are re-chunked to <=65535 at emission
-  LitAlphabet = 288
-  DistAlphabet = 30
-  CodeLenAlphabet = 19
-  MaxHuffBits = 15
-  CodeLenOrder = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+  MaxMatchLen = 258
+  MinMatchLen = 3
 
-proc maxChainForLevelDyn(level: int): int {.gcsafe.} =
-  # With hash4 the chains contain far fewer false hits, so shorter
-  # walks keep size (measured) at a fraction of the time.
+type
+  Parser = enum
+    pFastest, pGreedy, pLazy, pLazy2
+
+proc levelParams(level: int): tuple[parser: Parser, depth, nice: int] =
   case level
-  of 1: 8
-  of 2: 8
-  of 3: 12
-  of 4: 16
-  of 5: 24
-  of 6: 32
-  of 7: 64
-  of 8: 128
-  else: 256
+  of 1: (pFastest, 0, 32)
+  of 2: (pGreedy, 6, 10)
+  of 3: (pGreedy, 12, 14)
+  of 4: (pGreedy, 16, 30)
+  of 5: (pLazy, 16, 30)
+  of 6: (pLazy, 35, 65)
+  of 7: (pLazy, 100, 130)
+  of 8: (pLazy2, 300, MaxMatchLen)
+  else: (pLazy2, 600, MaxMatchLen)
 
-type
-  Token = uint64
-  ## Compact packed token (perf: the old object was ~80 bytes and the
-  ## token passes dominated cache misses).
-  ##
-  ## bit 63 = match flag. Literal: low byte is the literal value.
-  ## Match fields (fixed widths):
-  ##   len 9 | dist 15 | lenCode 5 | lenExtra 3 | distCode 5 | distExtra 4
-  ## Codes and extra-bit widths are derivable from len/dist with the
-  ## O(1) tables, so only the extra *values* widths are stored.
+{.push checks: off, boundChecks: off, overflowChecks: off.}
 
-const
-  TokMatchBit = 1'u64 shl 63
-  TokLenShift = 54
-  TokDistShift = 39
-  TokLenCodeShift = 34
-  TokLenExtraShift = 31
-  TokDistCodeShift = 26
-  TokDistExtraShift = 22
-
-proc makeTokenLit(b: byte): Token {.gcsafe.} =
-  Token(b)
-
-proc makeTokenMatch(length, dist: int): Token {.gcsafe.} =
-  let (lc, leb, _) = findLengthCode(length)
-  let (dc, deb, _) = findDistCode(dist)
-  # dist is 1..32768: store dist-1 so 32768 fits in 15 bits.
-  TokMatchBit or
-    (uint64(length) shl TokLenShift) or
-    (uint64(dist - 1) shl TokDistShift) or
-    (uint64(lc - 257) shl TokLenCodeShift) or
-    (uint64(leb) shl TokLenExtraShift) or
-    (uint64(dc) shl TokDistCodeShift) or
-    (uint64(deb) shl TokDistExtraShift)
-
-template isMatchTok(t: Token): bool = (t and TokMatchBit) != 0'u64
-template litOf(t: Token): byte = byte(t and 0xff'u64)
-template lenOf(t: Token): int = int((t shr TokLenShift) and 0x1ff'u64)
-template distOf(t: Token): int = int((t shr TokDistShift) and 0x7fff'u64) + 1
-template lenCodeOf(t: Token): int = int((t shr TokLenCodeShift) and 0x1f'u64) + 257
-template lenExtraBitsOf(t: Token): int = int((t shr TokLenExtraShift) and 0x7'u64)
-template distCodeOf(t: Token): int = int((t shr TokDistCodeShift) and 0x1f'u64)
-template distExtraBitsOf(t: Token): int = int((t shr TokDistExtraShift) and 0xf'u64)
-template lenExtraValOf(t: Token): int = lenOf(t) - LengthTable[lenCodeOf(t) - 257].baseLen
-template distExtraValOf(t: Token): int = distOf(t) - DistTable[distCodeOf(t)].baseDist
-
-# ------------------------------------------------------------------
-# Length-limited Huffman lengths (boundary package-merge).
-# ------------------------------------------------------------------
-
-type
-  PMItem = object
-    weight: uint64
-    members: seq[int]   # positions in weight-sorted leaf order
-
-proc limitedLengths*(freqs: openArray[int]; maxBits: int): seq[int] {.gcsafe.} =
-  ## Exported for property tests (Task 0).
-  ## Optimal length-limited code lengths for `freqs` (0 = unused).
-  ## Degenerate alphabets: none -> all zero; one -> length 1.
-  result = newSeq[int](freqs.len)
-  var syms: seq[int] = @[]
-  for i, f in freqs:
-    if f > 0:
-      syms.add(i)
-  let m = syms.len
-  if m == 0:
-    return result
-  if m == 1:
-    result[syms[0]] = 1
-    return result
-  # Sort symbols by frequency ascending (stable by index).
-  var order = syms
-  for i in 1 ..< order.len:
-    let x = order[i]
-    var j = i - 1
-    while j >= 0 and freqs[order[j]] > freqs[x]:
-      order[j + 1] = order[j]
-      dec j
-    order[j + 1] = x
-  var leaves: seq[PMItem] = @[]
-  for pos, s in order:
-    leaves.add(PMItem(weight: uint64(freqs[s]), members: @[pos]))
-  var cur = leaves
-  for _ in 1 ..< maxBits:
-    var pkgs: seq[PMItem] = @[]
-    var i = 0
-    while i + 1 < cur.len:
-      pkgs.add(PMItem(weight: cur[i].weight + cur[i + 1].weight,
-                      members: cur[i].members & cur[i + 1].members))
-      i += 2
-    var merged: seq[PMItem] = @[]
-    var a = 0
-    var b = 0
-    while a < leaves.len or b < pkgs.len:
-      if b >= pkgs.len or (a < leaves.len and leaves[a].weight <= pkgs[b].weight):
-        merged.add(leaves[a])
-        inc a
-      else:
-        merged.add(pkgs[b])
-        inc b
-    cur = merged
-  let takeN = min(2 * m - 2, cur.len)
-  var counts = newSeq[int](m)
-  for t in 0 ..< takeN:
-    for pos in cur[t].members:
-      inc counts[pos]
-  for pos, s in order:
-    result[s] = counts[pos]
-
-type
-  RevCode = object
-    rev: uint32   # canonical code pre-reversed for LSB-first emission
-    len: int
-
-proc canonicalCodes(lens: openArray[int]): seq[RevCode] {.gcsafe.} =
-  ## Canonical codes with the bit-reversed form precomputed, so the
-  ## emitter never calls `reverseBits` per symbol (perf: emission
-  ## was ~11% in `writeBitsReversed`).
-  result = newSeq[RevCode](lens.len)
-  var count: array[16, int]
-  for l in lens:
-    if l > 0:
-      inc count[l]
-  var nextCode: array[16, uint32]
-  var code: uint32 = 0
-  for bits in 1 .. 15:
-    code = (code + uint32(count[bits - 1])) shl 1
-    nextCode[bits] = code
-  for sym, l in lens:
-    if l > 0:
-      result[sym] = RevCode(rev: reverseBits(nextCode[l], l), len: l)
-      inc nextCode[l]
-
-proc fixedLitLen(sym: int): int {.gcsafe.} =
-  if sym <= 143: 8
-  elif sym <= 255: 9
-  elif sym <= 279: 7
-  else: 8
-
-# ------------------------------------------------------------------
-# Tokenizer (whole-buffer matcher over `input`, window = input itself).
-# ------------------------------------------------------------------
-
-template hash4Ptr(dp: ptr UncheckedArray[byte]; pos: int): int =
-  # Same mixing as deflate_compress.hash4, without openArray bounds.
-  var v: uint32
-  copyMem(addr v, addr dp[pos], 4)
-  int(((v * 2654435761'u32) shr 17) and uint32(HashSize - 1))
-
-proc matchLenWordsPtr(input: ptr UncheckedArray[byte]; cand, pos, maxM: int): int {.gcsafe.} =
-  ## Length of match between `input[cand..]` and `input[pos..]`,
-  ## capped at `maxM`. Word-at-a-time on little-endian hosts with a
-  ## bytewise tail; always within input bounds (maxM respects `pos`,
-  ## and cand+maxM <= cand+(n-pos) <= n iff dist = pos-cand, ensured
-  ## by callers only probing overlapping-safe ranges... note: for
-  ## overlapping matches cand+mm may pass pos, which is fine since
-  ## both reads stay below n by the maxM cap on the pos side and
-  ## cand < pos).
-  var mm = 0
-  when cpuEndian == littleEndian:
-    while mm + 8 <= maxM:
-      var a, b: uint64
-      copyMem(addr a, addr input[cand + mm], 8)
-      copyMem(addr b, addr input[pos + mm], 8)
-      let x = a xor b
-      if x != 0:
-        # trailing zero bytes of x = matching prefix bytes
-        var t = x
-        var k = 0
-        while (t and 0xff'u64) == 0'u64:
-          t = t shr 8
-          inc k
-        return mm + k
-      mm += 8
-  while mm < maxM and input[cand + mm] == input[pos + mm]:
-    inc mm
-  mm
-
-proc matchLenWords(input: openArray[byte]; cand, pos, maxM: int): int {.gcsafe.} =
-  ## openArray wrapper (kept for callers outside the hot loop).
-  matchLenWordsPtr(cast[ptr UncheckedArray[byte]](unsafeAddr input[0]), cand, pos, maxM)
-
-proc findMatchAtPtr(input: ptr UncheckedArray[byte]; n: int; pos: int;
-                    head, prev: var seq[int32]; maxChain: int;
-                    doInsert: bool = true): (int, int) {.gcsafe.} =
-  ## Longest match at `pos` (inserts `pos` into the hash first,
-  ## unless `doInsert` is false for sparse-insertion stretches).
-  ## Returns (length, dist); length 0 if none >= MinMatch.
-  if pos + MinMatch > n:
-    return (0, 0)
-  let h = hash4Ptr(input, pos)
-  var candidate = int(head[h])
-  if doInsert:
-    prev[pos and (MaxWindow - 1)] = int32(candidate)
-    head[h] = int32(pos)
-  let maxM = min(MaxMatch, n - pos)
-  var bestLen = 0
-  var bestDist = 0
-  var tries = 0
-  var sinceImprovement = 0
-  var precheckMisses = 0
-  while candidate >= 0 and (pos - candidate) <= MaxWindow and tries < maxChain:
-    # Early exits (perf, measured): a 16-byte match is "good enough"
-    # (zlib-style); stop after long non-improving runs or when the
-    # 1-byte precheck keeps failing (incompressible stretches).
-    if bestLen >= 16:
-      break
-    if sinceImprovement >= 64 and bestLen == 0:
-      break
-    if precheckMisses >= 16:
-      break
-    if bestLen < maxM and candidate + bestLen < n and
-       input[candidate + bestLen] == input[pos + bestLen]:
-      precheckMisses = 0
-      let mm = matchLenWordsPtr(input, candidate, pos, maxM)
-      if mm > bestLen:
-        bestLen = mm
-        bestDist = pos - candidate
-        sinceImprovement = 0
-        if bestLen == MaxMatch:
-          break
-      else:
-        inc sinceImprovement
-    elif bestLen == 0:
-      inc precheckMisses
-      let mm = matchLenWordsPtr(input, candidate, pos, maxM)
-      if mm > bestLen:
-        bestLen = mm
-        bestDist = pos - candidate
-        sinceImprovement = 0
-        if bestLen == MaxMatch:
-          break
-      else:
-        inc sinceImprovement
+proc chooseMinMatchLen(numUsedLiterals, maxSearchDepth: int): int =
+  ## Few distinct literals => literals are cheap => short matches are
+  ## not worthwhile.
+  const minLens = [9'u8, 9, 9, 9, 9, 9, 8, 8, 7, 7, 6, 6, 6, 6, 6, 6,
+                   5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
+                   5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 4, 4, 4,
+                   4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+                   4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4]
+  if numUsedLiterals >= minLens.len:
+    return MinMatchLen
+  result = int(minLens[numUsedLiterals])
+  if maxSearchDepth < 16:
+    if maxSearchDepth < 5:
+      result = min(result, 4)
+    elif maxSearchDepth < 10:
+      result = min(result, 5)
     else:
-      inc sinceImprovement
-      inc precheckMisses
-    candidate = int(prev[candidate and (MaxWindow - 1)])
-    inc tries
-  if bestLen >= MinMatch:
-    (bestLen, bestDist)
-  else:
-    (0, 0)
+      result = min(result, 7)
 
-proc findMatchAt(input: openArray[byte]; pos: int; head, prev: var seq[int32];
-                 maxChain: int; doInsert: bool = true): (int, int) {.gcsafe.} =
-  ## openArray wrapper (kept for callers outside the hot loop).
-  findMatchAtPtr(cast[ptr UncheckedArray[byte]](unsafeAddr input[0]),
-                 input.len, pos, head, prev, maxChain, doInsert)
+proc calculateMinMatchLen(inp: Bytes; start, dataLen, maxSearchDepth: int): int =
+  if dataLen < 512:
+    return MinMatchLen
+  var used: array[256, bool]
+  var n = 0
+  for i in start ..< start + min(dataLen, 4096):
+    if not used[int(inp[i])]:
+      used[int(inp[i])] = true
+      inc n
+  chooseMinMatchLen(n, maxSearchDepth)
 
-proc peekMatchAt(input: openArray[byte]; pos: int; head, prev: openArray[int32];
-                 maxChain: int): (int, int) {.gcsafe.} =
-  ## Like findMatchAt but does not insert `pos` (for lazy lookahead).
-  ## Uses a snapshot head: candidate chain head is the last inserted
-  ## position for this hash (pos-1 chain after insertion by caller).
-  let n = input.len
-  if pos + MinMatch > n:
-    return (0, 0)
-  let h = hash4(input, pos)
-  var candidate = int(head[h])
-  let maxM = min(MaxMatch, n - pos)
-  var bestLen = 0
-  var bestDist = 0
-  var tries = 0
-  while candidate >= 0 and candidate < pos and (pos - candidate) <= MaxWindow and tries < maxChain:
-    if bestLen < maxM and candidate + bestLen < n and
-       input[candidate + bestLen] == input[pos + bestLen]:
-      let mm = matchLenWords(input, candidate, pos, maxM)
-      if mm > bestLen:
-        bestLen = mm
-        bestDist = pos - candidate
-        if bestLen == MaxMatch:
-          break
-    elif bestLen == 0:
-      let mm = matchLenWords(input, candidate, pos, maxM)
-      if mm > bestLen:
-        bestLen = mm
-        bestDist = pos - candidate
-        if bestLen == MaxMatch:
-          break
-    candidate = int(prev[candidate and (MaxWindow - 1)])
-    inc tries
-  if bestLen >= MinMatch:
-    (bestLen, bestDist)
-  else:
-    (0, 0)
+proc recalculateMinMatchLen(freqs: DeflateFreqs; maxSearchDepth: int): int =
+  var literalFreq = 0'u64
+  for i in 0 ..< 256:
+    literalFreq += freqs.litlen[i]
+  let cutoff = uint32(literalFreq shr 10)
+  var n = 0
+  for i in 0 ..< 256:
+    if freqs.litlen[i] > cutoff:
+      inc n
+  chooseMinMatchLen(n, maxSearchDepth)
 
-proc tokenizeBlock(input: openArray[byte]; startPos: int; level: int;
-                   head, prev: var seq[int32]; endPos: int = -1): seq[Token] {.gcsafe.} =
-  ## Tokenize input[startPos ..< end) where end is min(len, start+DynBlockMax)
-  ## but matches may extend to input end only within the block slice:
-  ## we tokenize the slice [startPos, blockEnd) using matches inside
-  ## the full input restricted so tokens never cross blockEnd.
-  let blockEnd =
-    if endPos >= 0: min(input.len, endPos)
-    else: min(input.len, startPos + DynBlockMax)
-  let maxChain = maxChainForLevelDyn(level)
-  # Lazy stays off: both the length-only rule (Task B) and the
-  # narrow "short match + clearly longer next" rule (Task C) measured
-  # worse in size (3685 -> 3722 on text). Cost-aware lazy needs real
-  # per-block code prices; tracked in PERFORMANCE_HISTORY.md.
-  let lazy = false
-  # Reserve token capacity upfront (perf: repeated `add` growth on
-  # literal-heavy blocks was ~10% + libc churn).
-  result = newSeqOfCap[Token](min((blockEnd - startPos) div 2 + 16, 1 shl 20))
-  var pos = startPos
-  # Pending match deferred by lazy evaluation.
-  var pendLen = 0
-  var pendDist = 0
-  var pendPos = -1
-  var litRun = 0
-  let ip = cast[ptr UncheckedArray[byte]](unsafeAddr input[0])
-  if level == 1:
-    # ht_matchfinder design (Task C): 2-way bucket table, no chains,
-    # no interior insertion after a match. Fast; size is validated by
-    # tests/test_deflate_dyn against libdeflate level 1.
-    let bucketMask = (HashSize div 2) - 1
-    # Only reset at the start of the stream: tokenizeBlock is called once
-    # per block, and positions are absolute, so keeping the table across
-    # calls is both correct and required for sub-block decision schemes.
-    if startPos == 0:
-      for i in 0 ..< head.len:
-        head[i] = -1
-    while pos < blockEnd:
-      var (mLen, mDist) = (0, 0)
-      if pos + MinMatch <= blockEnd:
-        let h = (hash4Ptr(ip, pos) and bucketMask) * 2
-        let s0 = head[h]
-        let s1 = head[h + 1]
-        head[h + 1] = s0
-        head[h] = int32(pos)
-        let maxM = min(MaxMatch, blockEnd - pos)
-        if s0 >= 0 and pos - s0 <= MaxWindow:
-          mLen = matchLenWordsPtr(ip, s0, pos, maxM)
-          mDist = pos - s0
-        if s1 >= 0 and pos - s1 <= MaxWindow:
-          let l1 = matchLenWordsPtr(ip, s1, pos, maxM)
-          if l1 > mLen:
-            mLen = l1
-            mDist = pos - s1
-      if mLen >= MinMatch and mDist > 0:
-        result.add(makeTokenMatch(mLen, mDist))
-        # Sparse interior insertion (every 4th position) recovers most
-        # of the size lost by skipping them, at a fraction of the cost.
-        var i = 2
-        while i < mLen and pos + i + MinMatch <= blockEnd:
-          let q = pos + i
-          let hh = (hash4Ptr(ip, q) and bucketMask) * 2
-          head[hh + 1] = head[hh]
-          head[hh] = int32(q)
-          i += 4
-        pos += mLen
-      else:
-        result.add(makeTokenLit(ip[pos]))
-        inc pos
-    return result
-  while pos < blockEnd:
-    var (mLen, mDist) = (0, 0)
-    if pendPos == pos and pendLen > 0:
-      mLen = pendLen
-      mDist = pendDist
-      # Deferred matches were measured against the full input;
-      # clamp strictly to this block before use.
-      if pos + mLen > blockEnd:
-        mLen = blockEnd - pos
-      if mLen < MinMatch:
-        mLen = 0
-        mDist = 0
-      # pos already inserted by the peek path? No: peek does not insert.
-      # Insert now for future positions.
-      if pos + MinMatch <= blockEnd:
-        let h = hash4Ptr(ip, pos)
-        prev[pos and (MaxWindow - 1)] = head[h]
-        head[h] = int32(pos)
-    else:
-      # Sparse insertion in long literal runs: keep chains short
-      # on incompressible stretches (perf, Task C).
-      let doInsert = litRun < 64 or (pos and 3) == 0
-      (mLen, mDist) = findMatchAtPtr(ip, input.len, pos, head, prev, maxChain, doInsert)
-      # findMatchAt searches against full input; clamp to block.
-      if mLen > 0 and pos + mLen > blockEnd:
-        mLen = blockEnd - pos
-        if mLen < MinMatch:
-          mLen = 0
-          mDist = 0
-    if mLen >= MinMatch and mLen < MaxMatch and lazy and pos + 1 < blockEnd:
-      # Lazy: if next position starts a strictly longer (but not
-      # already-maximal) match, emit one literal now and defer it.
-      # Never defer a 258 match: breaking max-length runs costs size.
-      let (nLen, nDist) = peekMatchAt(input, pos + 1, head, prev, maxChain)
-      if nLen > mLen and nLen >= MinMatch:
-        result.add(makeTokenLit(ip[pos]))
-        pendLen = nLen
-        pendDist = nDist
-        pendPos = pos + 1
-        inc pos
-        continue
-    pendLen = 0
-    pendPos = -1
-    if mLen >= MinMatch and mDist > 0:
-      result.add(makeTokenMatch(mLen, mDist))
-      litRun = 0
-      # Interior insertion: dense at the head and tail of the match
-      # (where the next run usually starts/ends), strided by the match
-      # period in the middle. Full-dense was the dominant text cost
-      # (~80% by perf); a flat period stride cost 9-15% size, this
-      # hybrid is measured in PERFORMANCE_HISTORY.md.
-      let denseHead = min(mLen, mDist)
-      let denseTailFrom = max(denseHead, mLen - 2 * mDist)
-      var i = 1
-      while i < mLen and pos + i + MinMatch <= blockEnd:
-        let p = pos + i
-        if i < denseHead or i >= denseTailFrom:
-          let hh = hash4(input, p)
-          prev[p and (MaxWindow - 1)] = head[hh]
-          head[hh] = int32(p)
-          inc i
-        else:
-          let hh = hash4(input, p)
-          prev[p and (MaxWindow - 1)] = head[hh]
-          head[hh] = int32(p)
-          i += mDist
-      pos += mLen
-    else:
-      result.add(makeTokenLit(ip[pos]))
-      inc litRun
-      inc pos
+template chooseMaxBlockEnd(blockBegin, inEnd, softMax: int): int =
+  if inEnd - blockBegin < softMax + MinBlockLength: inEnd
+  else: blockBegin + softMax
+
+template adjustMaxAndNiceLen(maxLen, niceLen: var int; remaining: int) =
+  if unlikely(remaining < MaxMatchLen):
+    maxLen = remaining
+    niceLen = min(niceLen, maxLen)
+
+template seqEnd(seqs: ptr UncheckedArray[Sequence]; n: int): uint =
+  cast[uint](seqs) + uint(n) * uint(sizeof(Sequence))
+
+proc seqPtr(c: Compressor): ptr UncheckedArray[Sequence] {.inline.} =
+  cast[ptr UncheckedArray[Sequence]](addr c.seqs[0])
 
 # ------------------------------------------------------------------
-# Exact bit costing.
+# Level 1: hash table match finder, fixed-size blocks.
 # ------------------------------------------------------------------
 
-proc alignPadBits(soFar: int): int {.gcsafe.} =
-  ## Bits to byte-align a block header at `soFar` total bits
-  ## (stored blocks align after BFINAL+BTYPE).
-  (8 - (soFar mod 8)) mod 8
-
-proc fixedCostBits(tokens: openArray[Token]): int {.gcsafe.} =
-  var bits = 3 + fixedLitLen(256)   # header + EOB
-  for tok in tokens:
-    if not isMatchTok(tok):
-      bits += fixedLitLen(int(litOf(tok)))
-    else:
-      bits += fixedLitLen(lenCodeOf(tok)) + lenExtraBitsOf(tok) + 5 + distExtraBitsOf(tok)
-  bits
-
-proc storedCostBits(blockLen: int; startBit: int): int {.gcsafe.} =
-  ## Exact stored cost: ceil(blockLen/65535) sub-blocks, each paying
-  ## 3 header bits + alignment pad + 32 (LEN/NLEN) + payload bits.
-  var bits = 0
-  var posBits = startBit
-  var remaining = blockLen
+proc compressFastest(c: Compressor; inp: Bytes; inEnd: int) =
+  var inNext = 0
+  var maxLen = MaxMatchLen
+  var niceLen = min(c.niceLen, maxLen)
+  var nextHash = 0
+  var offset = 0
+  let seqs = seqPtr(c)
+  let sqEnd = seqEnd(seqs, FastSeqStoreLength)
+  init(c.htMf)
   while true:
-    let chunk = min(remaining, 65535)
-    let c = 3 + alignPadBits(posBits + 3) + 32 + chunk * 8
-    bits += c
-    posBits += c
-    remaining -= chunk
-    if remaining <= 0:
-      break
-  bits
-
-type
-  RleOp = object
-    sym: int
-    extraBits: int
-    extraVal: int
-
-  DynPlan = object
-    bits: int
-    hlit: int
-    hdist: int
-    hclen: int
-    litLens: seq[int]
-    distLens: seq[int]
-    clLens: seq[int]
-    litCodes: seq[RevCode]
-    distCodes: seq[RevCode]
-    clCodes: seq[RevCode]
-    ops: seq[RleOp]
-
-proc buildDynPlan(tokens: openArray[Token]; litLens, distLens: openArray[int]): DynPlan {.gcsafe.} =
-  ## Build the full dynamic-block plan (header + canonical codes) once so
-  ## costing and emission share the same RLE/header decision.
-  result.litLens = @litLens
-  result.distLens = @distLens
-  var hlit = result.litLens.len
-  while hlit > 257 and result.litLens[hlit - 1] == 0:
-    dec hlit
-  var hdist = result.distLens.len
-  while hdist > 1 and result.distLens[hdist - 1] == 0:
-    dec hdist
-  result.hlit = hlit
-  result.hdist = hdist
-  var seqLens: seq[int] = @[]
-  for i in 0 ..< hlit:
-    seqLens.add(result.litLens[i])
-  for i in 0 ..< hdist:
-    seqLens.add(result.distLens[i])
-  var i = 0
-  while i < seqLens.len:
-    let v = seqLens[i]
-    var run = 1
-    while i + run < seqLens.len and seqLens[i + run] == v:
-      inc run
-    if v == 0:
-      var rem = run
-      while rem >= 11:
-        let take = min(rem, 138)
-        if take < 11:
+    let blockBegin = inNext
+    let maxBlockEnd = chooseMaxBlockEnd(inNext, inEnd, FastSoftMaxBlockLength)
+    var sq = seqs
+    beginSequences(c, seqs)
+    while true:
+      let remaining = inEnd - inNext
+      if unlikely(remaining < MaxMatchLen):
+        maxLen = remaining
+        if maxLen < HtRequiredBytes:
+          while maxLen > 0:
+            chooseLiteral(c, uint32(inp[inNext]), false, sq)
+            inc inNext
+            dec maxLen
           break
-        result.ops.add(RleOp(sym: 18, extraBits: 7, extraVal: take - 11))
-        rem -= take
-        i += take
-      while rem >= 3:
-        let take = min(rem, 10)
-        result.ops.add(RleOp(sym: 17, extraBits: 3, extraVal: take - 3))
-        rem -= take
-        i += take
-      while rem > 0:
-        result.ops.add(RleOp(sym: 0, extraBits: 0, extraVal: 0))
-        dec rem
-        inc i
-    else:
-      result.ops.add(RleOp(sym: v, extraBits: 0, extraVal: 0))
-      inc i
-      var rem = run - 1
-      while rem >= 3:
-        let take = min(rem, 6)
-        result.ops.add(RleOp(sym: 16, extraBits: 2, extraVal: take - 3))
-        rem -= take
-        i += take
-      while rem > 0:
-        result.ops.add(RleOp(sym: v, extraBits: 0, extraVal: 0))
-        dec rem
-        inc i
-  var clFreq = newSeq[int](19)
-  for op in result.ops:
-    inc clFreq[op.sym]
-  result.clLens = limitedLengths(clFreq, 7)
-  result.hclen = 19
-  while result.hclen > 4 and result.clLens[CodeLenOrder[result.hclen - 1]] == 0:
-    dec result.hclen
-  result.clCodes = canonicalCodes(result.clLens)
-  result.litCodes = canonicalCodes(result.litLens)
-  result.distCodes = canonicalCodes(result.distLens)
-  var bits = 3 + 5 + 5 + 4 + result.hclen * 3
-  for op in result.ops:
-    bits += result.clLens[op.sym] + op.extraBits
-  for tok in tokens:
-    if not isMatchTok(tok):
-      bits += result.litLens[int(litOf(tok))]
-    else:
-      bits += result.litLens[lenCodeOf(tok)] + lenExtraBitsOf(tok) +
-              result.distLens[distCodeOf(tok)] + distExtraBitsOf(tok)
-  bits += result.litLens[256]
-  result.bits = bits
-
-proc dynamicCostBits(tokens: openArray[Token]): DynPlan {.gcsafe.} =
-  var litFreq = newSeq[int](LitAlphabet)
-  var distFreq = newSeq[int](DistAlphabet)
-  for tok in tokens:
-    if not isMatchTok(tok):
-      inc litFreq[int(litOf(tok))]
-    else:
-      inc litFreq[lenCodeOf(tok)]
-      inc distFreq[distCodeOf(tok)]
-  inc litFreq[256]
-  let litLens = limitedLengths(litFreq, MaxHuffBits)
-  var distLens = limitedLengths(distFreq, MaxHuffBits)
-  # Degenerate distance alphabet: if no matches, emit one 1-bit code
-  # (RFC allows a single distance code of length 1). limitedLengths
-  # already yields all-zero for empty; fix to a valid single code.
-  var anyDist = false
-  for f in distFreq:
-    if f > 0:
-      anyDist = true
+        niceLen = min(niceLen, maxLen)
+      let length = htLongestMatch(c.htMf, inp, inNext, maxLen, niceLen,
+                                  nextHash, offset)
+      if length > 0:
+        chooseMatch(c, length, offset, false, sq)
+        htSkipBytes(c.htMf, inp, inNext + 1, inEnd, length - 1, nextHash)
+        inNext += length
+      else:
+        chooseLiteral(c, uint32(inp[inNext]), false, sq)
+        inc inNext
+      if not (inNext < maxBlockEnd and cast[uint](sq) < sqEnd):
+        break
+    finishBlock(c, inp, blockBegin, inNext - blockBegin, seqs, inNext == inEnd)
+    if inNext == inEnd:
       break
-  if not anyDist:
-    distLens = newSeq[int](DistAlphabet)
-    distLens[0] = 1
-  buildDynPlan(tokens, litLens, distLens)
 
 # ------------------------------------------------------------------
-# Emitters.
+# Levels 2..4: greedy parsing.
 # ------------------------------------------------------------------
 
-proc emitStoredBlock(bw: var BitWriter; data: openArray[byte]; isFinal: bool) {.gcsafe.} =
-  ## Emit `data` as stored sub-blocks of <=65535 bytes; BFINAL only
-  ## on the last sub-block (and only if `isFinal`).
-  var pos = 0
+proc compressGreedy(c: Compressor; inp: Bytes; inEnd: int) =
+  var inNext = 0
+  var maxLen = MaxMatchLen
+  var niceLen = min(c.niceLen, maxLen)
+  var nextHashes: array[2, int]
+  var offset = 0
+  let seqs = seqPtr(c)
+  let sqEnd = seqEnd(seqs, SeqStoreLength)
+  init(c.hcMf)
   while true:
-    let chunk = min(data.len - pos, 65535)
-    let lastChunk = (pos + chunk) == data.len
-    bw.writeBits(if isFinal and lastChunk: 1'u32 else: 0'u32, 1)
-    bw.writeBits(0'u32, 2)
-    bw.alignToByte()
-    bw.putByte(byte(chunk and 0xff))
-    bw.putByte(byte((chunk shr 8) and 0xff))
-    let nlen = chunk xor 0xffff
-    bw.putByte(byte(nlen and 0xff))
-    bw.putByte(byte((nlen shr 8) and 0xff))
-    if chunk > 0:
-      bw.putBytes(data.toOpenArray(pos, pos + chunk - 1))
-    pos += chunk
-    if lastChunk:
+    let blockBegin = inNext
+    let maxBlockEnd = chooseMaxBlockEnd(inNext, inEnd, SoftMaxBlockLength)
+    var sq = seqs
+    initBlockSplitStats(c.split)
+    beginSequences(c, seqs)
+    let minLen = calculateMinMatchLen(inp, inNext, maxBlockEnd - inNext, c.maxDepth)
+    while true:
+      adjustMaxAndNiceLen(maxLen, niceLen, inEnd - inNext)
+      let length = hcLongestMatch(c.hcMf, inp, inNext, minLen - 1, maxLen,
+                                  niceLen, c.maxDepth, nextHashes, offset)
+      if length >= minLen and (length > MinMatchLen or offset <= 4096):
+        chooseMatch(c, length, offset, true, sq)
+        hcSkipBytes(c.hcMf, inp, inNext + 1, inEnd, length - 1, nextHashes)
+        inNext += length
+      else:
+        chooseLiteral(c, uint32(inp[inNext]), true, sq)
+        inc inNext
+      if not (inNext < maxBlockEnd and cast[uint](sq) < sqEnd and
+              not shouldEndBlock(c.split, blockBegin, inNext, inEnd)):
+        break
+    finishBlock(c, inp, blockBegin, inNext - blockBegin, seqs, inNext == inEnd)
+    if inNext == inEnd:
       break
 
-proc emitFixedTokens(bw: var BitWriter; tokens: openArray[Token]; isFinal: bool) {.gcsafe.} =
-  bw.writeBits(if isFinal: 1'u32 else: 0'u32, 1)
-  bw.writeBits(1'u32, 2)
-  for tok in tokens:
-    if not isMatchTok(tok):
-      bw.emitLiteral(litOf(tok))
-    else:
-      bw.emitLengthDistance(lenOf(tok), distOf(tok))
-  bw.emitEndOfBlock()
+# ------------------------------------------------------------------
+# Levels 5..9: lazy parsing (lazy2 looks two positions ahead).
+# ------------------------------------------------------------------
 
-proc emitDynPlan(bw: var BitWriter; tokens: openArray[Token];
-                 plan: DynPlan; isFinal: bool) {.gcsafe.} =
-  bw.writeBits(if isFinal: 1'u32 else: 0'u32, 1)
-  bw.writeBits(2'u32, 2)
-  bw.writeBits(uint32(plan.hlit - 257), 5)
-  bw.writeBits(uint32(plan.hdist - 1), 5)
-  bw.writeBits(uint32(plan.hclen - 4), 4)
-  for k in 0 ..< plan.hclen:
-    bw.writeBits(uint32(plan.clLens[CodeLenOrder[k]]), 3)
-  for op in plan.ops:
-    bw.writeBits(plan.clCodes[op.sym].rev, plan.clCodes[op.sym].len)
-    if op.extraBits > 0:
-      bw.writeBits(uint32(op.extraVal), op.extraBits)
-  for tok in tokens:
-    if not isMatchTok(tok):
-      bw.writeBits(plan.litCodes[int(litOf(tok))].rev, plan.litCodes[int(litOf(tok))].len)
-    else:
-      bw.writeBits(plan.litCodes[lenCodeOf(tok)].rev, plan.litCodes[lenCodeOf(tok)].len)
-      if lenExtraBitsOf(tok) > 0:
-        bw.writeBits(uint32(lenExtraValOf(tok)), lenExtraBitsOf(tok))
-      bw.writeBits(plan.distCodes[distCodeOf(tok)].rev, plan.distCodes[distCodeOf(tok)].len)
-      if distExtraBitsOf(tok) > 0:
-        bw.writeBits(uint32(distExtraValOf(tok)), distExtraBitsOf(tok))
-  bw.writeBits(plan.litCodes[256].rev, plan.litCodes[256].len)
+proc compressLazy(c: Compressor; inp: Bytes; inEnd: int; lazy2: static bool) =
+  var inNext = 0
+  var maxLen = MaxMatchLen
+  var niceLen = min(c.niceLen, maxLen)
+  var nextHashes: array[2, int]
+  let seqs = seqPtr(c)
+  let sqEnd = seqEnd(seqs, SeqStoreLength)
+  init(c.hcMf)
+  while true:
+    let blockBegin = inNext
+    let maxBlockEnd = chooseMaxBlockEnd(inNext, inEnd, SoftMaxBlockLength)
+    var nextRecalcMinLen = inNext + min(inEnd - inNext, 10000)
+    var sq = seqs
+    initBlockSplitStats(c.split)
+    beginSequences(c, seqs)
+    var minLen = calculateMinMatchLen(inp, inNext, maxBlockEnd - inNext, c.maxDepth)
+    while true:
+      block body:
+        if inNext >= nextRecalcMinLen:
+          minLen = recalculateMinMatchLen(c.freqs, c.maxDepth)
+          nextRecalcMinLen += min(inEnd - nextRecalcMinLen, inNext - blockBegin)
+        var curOffset = 0
+        var nextOffset = 0
+        adjustMaxAndNiceLen(maxLen, niceLen, inEnd - inNext)
+        var curLen = hcLongestMatch(c.hcMf, inp, inNext, minLen - 1, maxLen,
+                                    niceLen, c.maxDepth, nextHashes, curOffset)
+        if curLen < minLen or (curLen == MinMatchLen and curOffset > 8192):
+          chooseLiteral(c, uint32(inp[inNext]), true, sq)
+          inc inNext
+          break body
+        inc inNext
+        while true:
+          # We have a match at the previous position; it is very long:
+          # take it immediately.
+          if curLen >= niceLen:
+            chooseMatch(c, curLen, curOffset, true, sq)
+            hcSkipBytes(c.hcMf, inp, inNext, inEnd, curLen - 1, nextHashes)
+            inNext += curLen - 1
+            break body
+          # A better match at the next position? Half the depth, since
+          # a match is already in hand.
+          adjustMaxAndNiceLen(maxLen, niceLen, inEnd - inNext)
+          var nextLen = hcLongestMatch(c.hcMf, inp, inNext, curLen - 1, maxLen,
+                                       niceLen, c.maxDepth shr 1, nextHashes,
+                                       nextOffset)
+          inc inNext
+          if nextLen >= curLen and
+              4 * (nextLen - curLen) + (fastLog2Pos(uint64(curOffset)) - fastLog2Pos(uint64(nextOffset))) > 2:
+            chooseLiteral(c, uint32(inp[inNext - 2]), true, sq)
+            curLen = nextLen
+            curOffset = nextOffset
+            continue
+          when lazy2:
+            adjustMaxAndNiceLen(maxLen, niceLen, inEnd - inNext)
+            nextLen = hcLongestMatch(c.hcMf, inp, inNext, curLen - 1, maxLen,
+                                     niceLen, c.maxDepth shr 2, nextHashes,
+                                     nextOffset)
+            inc inNext
+            if nextLen >= curLen and
+                4 * (nextLen - curLen) + (fastLog2Pos(uint64(curOffset)) - fastLog2Pos(uint64(nextOffset))) > 6:
+              chooseLiteral(c, uint32(inp[inNext - 3]), true, sq)
+              chooseLiteral(c, uint32(inp[inNext - 2]), true, sq)
+              curLen = nextLen
+              curOffset = nextOffset
+              continue
+            chooseMatch(c, curLen, curOffset, true, sq)
+            if curLen > 3:
+              hcSkipBytes(c.hcMf, inp, inNext, inEnd, curLen - 3, nextHashes)
+              inNext += curLen - 3
+          else:
+            chooseMatch(c, curLen, curOffset, true, sq)
+            hcSkipBytes(c.hcMf, inp, inNext, inEnd, curLen - 2, nextHashes)
+            inNext += curLen - 2
+          break body
+      if not (inNext < maxBlockEnd and cast[uint](sq) < sqEnd and
+              not shouldEndBlock(c.split, blockBegin, inNext, inEnd)):
+        break
+    finishBlock(c, inp, blockBegin, inNext - blockBegin, seqs, inNext == inEnd)
+    if inNext == inEnd:
+      break
 
-proc sampleIncompressible(input: openArray[byte]; startPos, sampleLen: int): bool {.gcsafe.} =
-  ## One-window probe: near-uniform byte histogram and few repeated
-  ## trigrams => stored likely wins for that window.
-  if sampleLen < 512:
-    return false
-  var seenByte: array[256, bool]
-  var nDistinct = 0
-  # Fixed open-addressing set for 24-bit trigram keys (no hash-table alloc).
-  # 4096 slots for <= ~1022 trigrams keeps load < 0.25.
-  var seenTri: array[4096, uint32] # stores key+1, 0 = empty
-  var repeats = 0
-  let endPos = startPos + sampleLen
-  for i in startPos ..< endPos:
-    let b = input[i]
-    if not seenByte[b]:
-      seenByte[b] = true
-      inc nDistinct
-    if i + 2 < endPos:
-      let key = (uint32(b) shl 16) or (uint32(input[i + 1]) shl 8) or uint32(input[i + 2])
-      let stored = key + 1'u32
-      var slot = int((key * 2654435761'u32) and 4095'u32)
-      while true:
-        let v = seenTri[slot]
-        if v == stored:
-          inc repeats
-          break
-        if v == 0'u32:
-          seenTri[slot] = stored
-          break
-        slot = (slot + 1) and 4095
-  nDistinct > 200 and repeats * 50 < sampleLen
-
-proc looksIncompressible(input: openArray[byte]; startPos, blockLen: int): bool {.gcsafe.} =
-  ## Distributed probe over the whole block: every window must look
-  ## random. Mixed-content blocks (text + random stretches) fall
-  ## through to normal tokenization, so size never regresses.
-  if blockLen < 2048:
-    return false
-  let win = 1024
-  let windows = min(8, blockLen div win)
-  if windows < 2:
-    return false
-  let step = (blockLen - win) div (windows - 1)
-  for k in 0 ..< windows:
-    if not sampleIncompressible(input, startPos + k * step, win):
-      return false
-  true
+{.pop.}
 
 # ------------------------------------------------------------------
 # Entry point.
 # ------------------------------------------------------------------
 
 proc deflateDynCompress*(input: openArray[byte]; level: int): seq[byte] {.gcsafe.} =
-  ## Compress with per-block stored/fixed/dynamic choice (level 1..9).
+  ## Compress `input` into a raw DEFLATE stream (level 1..9, values
+  ## outside are clamped).
   let lvl = if level < 1: 1 elif level > 9: 9 else: level
-  var bw = initBitWriter()
   if input.len == 0:
-    # Single empty final fixed block (cheapest for empty input).
-    bw.writeBits(1'u32, 1)
-    bw.writeBits(1'u32, 2)
-    bw.emitEndOfBlock()
-    return bw.finish()
-  var head = newSeq[int32](HashSize)
-  for i in 0 ..< head.len:
-    head[i] = -1
-  var prev = newSeq[int32](MaxWindow)
-  for i in 0 ..< prev.len:
-    prev[i] = -1
-  var startPos = 0
-  var totalBits = 0   # bits emitted so far (for stored alignment cost)
-  while startPos < input.len:
-    let blockEnd = min(input.len, startPos + DynBlockMax)
-    let isFinal = blockEnd == input.len
-    # Stored early-exit probe: count distinct bytes + repeated
-    # trigrams in a 4096-byte sample. Near-uniform bytes with few
-    # repeated trigrams => incompressible; emit stored without
-    # tokenizing the whole block (dominant cost on random data).
-    # Hash state is left untouched and remains valid.
-    let blockLen0 = blockEnd - startPos
-    if blockLen0 > 16384 and looksIncompressible(input, startPos, min(blockLen0, 4096)):
-      let costStored0 = storedCostBits(blockLen0, totalBits)
-      emitStoredBlock(bw, input[startPos ..< blockEnd], isFinal)
-      totalBits += costStored0
-      startPos = blockEnd
-      continue
-    let tokens = tokenizeBlock(input, startPos, lvl, head, prev)
-    let blockLen = blockEnd - startPos
-    let costStored = storedCostBits(blockLen, totalBits)
-    let costFixed = fixedCostBits(tokens)
-    let dyn = dynamicCostBits(tokens)
-    let costDyn = dyn.bits
-    # Emit cheapest; tie-break: stored > fixed > dynamic (stable).
-    if costStored <= costFixed and costStored <= costDyn:
-      emitStoredBlock(bw, input[startPos ..< blockEnd], isFinal)
-      totalBits += costStored
-    elif costFixed <= costDyn:
-      emitFixedTokens(bw, tokens, isFinal)
-      totalBits += costFixed
-    else:
-      emitDynPlan(bw, tokens, dyn, isFinal)
-      totalBits += costDyn
-    startPos = blockEnd
-  bw.finish()
+    # Single empty final static block.
+    return @[0x03'u8, 0x00'u8]
+  if input.len <= 55 - 4 * lvl:
+    # Too small to be worth the match finder set-up: one stored block.
+    let n = input.len
+    result = newSeq[byte](5 + n)
+    result[0] = 0x01'u8
+    result[1] = byte(n and 0xff)
+    result[2] = byte(n shr 8)
+    result[3] = byte((not n) and 0xff)
+    result[4] = byte(((not n) shr 8) and 0xff)
+    for i in 0 ..< n:
+      result[5 + i] = input[i]
+    return
+  let params = levelParams(lvl)
+  let c = newCompressor(lvl, input.len)
+  c.niceLen = params.nice
+  c.maxDepth = params.depth
+  let inp = cast[Bytes](unsafeAddr input[0])
+  case params.parser
+  of pFastest: compressFastest(c, inp, input.len)
+  of pGreedy: compressGreedy(c, inp, input.len)
+  of pLazy: compressLazy(c, inp, input.len, false)
+  of pLazy2: compressLazy(c, inp, input.len, true)
+  c.takeOutput()
