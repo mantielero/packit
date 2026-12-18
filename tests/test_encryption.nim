@@ -96,6 +96,7 @@ suite "ZipCrypto encryption":
     except PackitUnsupportedError:
       raised = true
     check raised
+    w.close()
 
   test "streaming ZipCrypto roundtrip (deflate + store, chunked)":
     let zipPath = getTempDir() / "packit_zipcrypto_stream.zip"
@@ -223,6 +224,46 @@ suite "WinZip AES encryption":
       var z = openZipFile(zipPath, ropts)
       check z.readEntryData("data.txt") == payload
       z.close()
+
+    const AesDir = currentSourcePath().parentDir() / "data/zip_aes"
+
+    test "reads AES-256 archives created by 7-Zip (deflate + store)":
+      let text = bytes(readFile(AesDir / "text.txt"))
+      let bin = bytes(readFile(AesDir / "bin.dat"))
+      var ropts = defaultZipReadOptions()
+      ropts.password = "FixturePw"
+      for name in ["aes256.zip", "aes256_store.zip"]:
+        var z = openZipFile(AesDir / name, ropts)
+        check z.readEntryData("text.txt") == text
+        check z.readEntryData("bin.dat") == bin
+        z.close()
+
+    test "7-Zip fixture: wrong password and tampered data are rejected":
+      var bad = defaultZipReadOptions()
+      bad.password = "nope"
+      var z = openZipFile(AesDir / "aes256.zip", bad)
+      var raised = false
+      try:
+        discard z.readEntryData("text.txt")
+      except PackitAuthError:
+        raised = true
+      check raised
+      z.close()
+
+      var raw = bytes(readFile(AesDir / "aes256_store.zip"))
+      # Flip a ciphertext byte inside the first entry (after the local header).
+      raw[raw.len div 4] = raw[raw.len div 4] xor 0x55'u8
+      var ropts = defaultZipReadOptions()
+      ropts.password = "FixturePw"
+      var z2 = openZipBytes(raw, ropts)
+      raised = false
+      try:
+        discard z2.readEntryData("text.txt")
+        discard z2.readEntryData("bin.dat")
+      except PackitAuthError:
+        raised = true
+      check raised
+      z2.close()
   else:
     test "AES write is unsupported without -d:packitAes":
       let zipPath = getTempDir() / "packit_aes_off.zip"
@@ -238,3 +279,4 @@ suite "WinZip AES encryption":
       except PackitUnsupportedError:
         raised = true
       check raised
+      w.close()
