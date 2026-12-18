@@ -449,11 +449,12 @@ chains, 4-way bucket, narrow 1-step lazy) are kept in commit history.
 
 ## Task D — Own hardware CRC32 (`crc32_fast`)
 
-`src/packit/codecs/crc32_fast.nim`: CRC folding with PCLMULQDQ + SSE4.1
-and a VPCLMULQDQ + AVX2 (256-bit, libdeflate `VL==32`) kernel, port of
-libdeflate's paths (MIT, attribution in the module), runtime detection
-(`__builtin_cpu_supports`) and slicing-by-8 as fallback. 16-byte..32 KiB
-prologue paths and an alignment prologue for >64 KiB inputs.
+`src/packit/codecs/crc32_fast.nim`: CRC folding with PCLMULQDQ + SSE4.1,
+VPCLMULQDQ + AVX2 (256-bit, libdeflate `VL==32`) and VPCLMULQDQ +
+AVX-512VL (512-bit, `VL==64`) kernels, port of libdeflate's paths (MIT,
+attribution in the module), runtime detection (`__builtin_cpu_supports`)
+and slicing-by-8 as fallback. 16-byte..32 KiB prologue paths and an
+alignment prologue for >64 KiB inputs.
 `crc32`/`crc32Update` use it for ≥16 bytes; they no longer depend on
 libdeflate for CRC (it also works with `-d:packitPure`).
 

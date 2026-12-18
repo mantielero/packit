@@ -211,10 +211,11 @@ nim c -r -d:release --mm:orc --path:src benchmarks/bench_zip_compare.nim
 ## CRC32 — real corpus
 
 Concatenated corpus bytes (9,596,056 B), median of 9, same
-`bench_real_codec_compare` run: own VPCLMULQDQ/AVX2 folding CRC
-0.346 ms vs libdeflate 0.300 ms (**1.15x**); the <=1.2x threshold is met on
-this run (the SSE4.1 path was 2.01x before the 256-bit kernel). ARM
-repetition is pending.
+`bench_real_codec_compare` run: own VPCLMULQDQ folding CRC (512-bit
+AVX-512VL when available, else 256-bit AVX2) 0.346 ms vs libdeflate
+0.300 ms (**1.15x**); the <=1.2x threshold is met on this run (the
+SSE4.1 path was 2.01x before the 256-bit kernel). ARM repetition is
+pending.
 
 ## Memory usage — text.nim.md L6 single decode
 

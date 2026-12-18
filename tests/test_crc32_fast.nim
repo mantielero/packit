@@ -41,11 +41,14 @@ suite "crc32 hardware path":
       c = crc32Feed(c, data[65536 ..< data.len])
       check (not c) == refCrc(data)
 
-  test "both hardware kernels match the reference for all alignments":
+  test "all available hardware kernels match the reference for all alignments":
     if not crc32HardwareAvailable():
       check true
     else:
-      echo "    vpclmulqdq/avx2 kernel selected: ", crc32VpclmulAvailable()
+      let has256 = crc32VpclmulAvailable()
+      let has512 = crc32Vpclmul512Available()
+      echo "    vpclmulqdq/avx2 kernel: ", has256,
+           " vpclmulqdq/avx512 kernel: ", has512
       var data = newSeq[byte](300000 + 64)
       var x = 0x12345678'u32
       for i in 0 ..< data.len:
@@ -55,9 +58,17 @@ suite "crc32 hardware path":
         let want = not crc32Feed(not 0'u32, piece)
         check (not crc32HardwareFeed(not 0'u32, piece)) == want
         check (not crc32HardwareFeed128(not 0'u32, piece)) == want
+        if has256:
+          check (not crc32HardwareFeed256(not 0'u32, piece)) == want
+        if has512:
+          check (not crc32HardwareFeed512(not 0'u32, piece)) == want
         let seeded = not crc32Feed(0xdeadbeef'u32, piece)
         check (not crc32HardwareFeed(0xdeadbeef'u32, piece)) == seeded
         check (not crc32HardwareFeed128(0xdeadbeef'u32, piece)) == seeded
+        if has256:
+          check (not crc32HardwareFeed256(0xdeadbeef'u32, piece)) == seeded
+        if has512:
+          check (not crc32HardwareFeed512(0xdeadbeef'u32, piece)) == seeded
       # Every length 16..600 at several misalignments.
       for off in [0, 1, 7, 15, 16, 31, 33]:
         for n in 16 .. 600:

@@ -175,6 +175,8 @@ less_than_vl_remaining:
 
 #define CRC32_X2079_MODG 0xce3371cb
 #define CRC32_X2015_MODG 0xe95c1271
+#define CRC32_X4127_MODG 0x1072db28
+#define CRC32_X4063_MODG 0x0c30f51d
 
 #define PACKIT_VP_TARGET __attribute__((target("vpclmulqdq,pclmul,avx2")))
 #define PACKIT_VP_INLINE static inline __attribute__((always_inline)) PACKIT_VP_TARGET
@@ -351,6 +353,227 @@ int packit_crc32_have_vpclmul(void)
         && __builtin_cpu_supports("avx2");
 }
 
+/* ---- VPCLMULQDQ + AVX512VL: 512-bit vectors (libdeflate VL == 64) ---- */
+
+#define PACKIT_VL64_TARGET __attribute__((target("vpclmulqdq,pclmul,avx512bw,avx512vl")))
+#define PACKIT_VL64_INLINE static inline __attribute__((always_inline)) PACKIT_VL64_TARGET
+
+PACKIT_VL64_INLINE __m128i
+packit_crc_fold128_vl64(__m128i src, __m128i dst, __m128i mults)
+{
+    dst = _mm_xor_si128(dst, _mm_clmulepi64_si128(src, mults, 0x00));
+    dst = _mm_xor_si128(dst, _mm_clmulepi64_si128(src, mults, 0x11));
+    return dst;
+}
+
+PACKIT_VL64_INLINE __m256i
+packit_crc_fold256_vl64(__m256i src, __m256i dst, __m256i mults)
+{
+    return _mm256_ternarylogic_epi32(
+            _mm256_clmulepi64_epi128(src, mults, 0x00),
+            _mm256_clmulepi64_epi128(src, mults, 0x11),
+            dst,
+            0x96);
+}
+
+PACKIT_VL64_INLINE __m512i
+packit_crc_fold512_vl64(__m512i src, __m512i dst, __m512i mults)
+{
+    return _mm512_ternarylogic_epi32(
+            _mm512_clmulepi64_epi128(src, mults, 0x00),
+            _mm512_clmulepi64_epi128(src, mults, 0x11),
+            dst,
+            0x96);
+}
+
+PACKIT_VL64_INLINE __m128i
+packit_crc_fold_lessthan16_vl64(__m128i x, const uint8_t *p, size_t len, __m128i mults)
+{
+    __m128i lshift = _mm_loadu_si128((const void *)&packit_crc_shift_tab[len]);
+    __m128i rshift = _mm_loadu_si128((const void *)&packit_crc_shift_tab[len + 16]);
+    __m128i x0 = _mm_shuffle_epi8(x, lshift);
+    __m128i x1 = _mm_blendv_epi8(_mm_shuffle_epi8(x, rshift),
+                                _mm_loadu_si128((const void *)(p + len - 16)),
+                                rshift);
+    return packit_crc_fold128_vl64(x0, x1, mults);
+}
+
+#define VL64LOAD(q) _mm512_loadu_si512((const void *)(q))
+
+/* Precondition: len >= 16; p != NULL. */
+static PACKIT_VL64_TARGET uint32_t
+packit_crc32_vpclmul512_impl(uint32_t crc, const uint8_t *p, size_t len)
+{
+    const __m512i mults_8v = _mm512_set_epi64(CRC32_X4063_MODG, CRC32_X4127_MODG,
+                                              CRC32_X4063_MODG, CRC32_X4127_MODG,
+                                              CRC32_X4063_MODG, CRC32_X4127_MODG,
+                                              CRC32_X4063_MODG, CRC32_X4127_MODG);
+    const __m512i mults_4v = _mm512_set_epi64(CRC32_X2015_MODG, CRC32_X2079_MODG,
+                                              CRC32_X2015_MODG, CRC32_X2079_MODG,
+                                              CRC32_X2015_MODG, CRC32_X2079_MODG,
+                                              CRC32_X2015_MODG, CRC32_X2079_MODG);
+    const __m512i mults_2v = _mm512_set_epi64(CRC32_X991_MODG, CRC32_X1055_MODG,
+                                              CRC32_X991_MODG, CRC32_X1055_MODG,
+                                              CRC32_X991_MODG, CRC32_X1055_MODG,
+                                              CRC32_X991_MODG, CRC32_X1055_MODG);
+    const __m512i mults_1v = _mm512_set_epi64(CRC32_X479_MODG, CRC32_X543_MODG,
+                                              CRC32_X479_MODG, CRC32_X543_MODG,
+                                              CRC32_X479_MODG, CRC32_X543_MODG,
+                                              CRC32_X479_MODG, CRC32_X543_MODG);
+    const __m128i mults_128b = _mm_set_epi64x(CRC32_X95_MODG, CRC32_X159_MODG);
+    const __m128i barrett = _mm_set_epi64x(CRC32_BARRETT_CONSTANT_2,
+                                          CRC32_BARRETT_CONSTANT_1);
+    __m512i v0, v1, v2, v3, v4, v5, v6, v7;
+    __m256i y0;
+    __m128i x0 = _mm_cvtsi32_si128((int)crc);
+    __m128i x1;
+
+    if (len < 8*64) {
+        if (len < 64) {
+            if (len < 16) {
+                /* Caller guards len >= 16; keep the function self-contained. */
+                return crc;
+            }
+            x0 = _mm_xor_si128(_mm_loadu_si128((const void *)p), x0);
+            if (len >= 32) {
+                x0 = packit_crc_fold128_vl64(x0, _mm_loadu_si128((const void *)(p + 16)),
+                                              mults_128b);
+                if (len >= 48)
+                    x0 = packit_crc_fold128_vl64(x0, _mm_loadu_si128((const void *)(p + 32)),
+                                                  mults_128b);
+            }
+            p += len & ~(size_t)15;
+            goto less_than_16_remaining;
+        }
+        v0 = _mm512_xor_si512(VL64LOAD(p), _mm512_zextsi128_si512(x0));
+        if (len < 2*64) {
+            p += 64;
+            goto less_than_vl_remaining;
+        }
+        v1 = VL64LOAD(p + 64);
+        if (len < 4*64) {
+            p += 2*64;
+            goto less_than_2vl_remaining;
+        }
+        v2 = VL64LOAD(p + 2*64);
+        v3 = VL64LOAD(p + 3*64);
+        p += 4*64;
+    } else {
+        if (len > 65536 && ((uintptr_t)p & 63)) {
+            size_t align = -(uintptr_t)p & 63;
+
+            len -= align;
+            x0 = _mm_xor_si128(_mm_loadu_si128((const void *)p), x0);
+            p += 16;
+            if (align & 15) {
+                x0 = packit_crc_fold_lessthan16_vl64(x0, p, align & 15, mults_128b);
+                p += align & 15;
+                align &= ~(size_t)15;
+            }
+            while (align) {
+                x0 = packit_crc_fold128_vl64(x0, _mm_loadu_si128((const void *)p), mults_128b);
+                p += 16;
+                align -= 16;
+            }
+            v0 = _mm512_zextsi128_si512(x0);
+            v0 = _mm512_inserti32x4(v0, _mm_loadu_si128((const void *)p), 1);
+            v0 = _mm512_inserti64x4(v0, _mm256_loadu_si256((const void *)(p + 16)), 1);
+            p -= 16;
+        } else {
+            v0 = _mm512_xor_si512(VL64LOAD(p), _mm512_zextsi128_si512(x0));
+        }
+        v1 = VL64LOAD(p + 1*64);
+        v2 = VL64LOAD(p + 2*64);
+        v3 = VL64LOAD(p + 3*64);
+        v4 = VL64LOAD(p + 4*64);
+        v5 = VL64LOAD(p + 5*64);
+        v6 = VL64LOAD(p + 6*64);
+        v7 = VL64LOAD(p + 7*64);
+        p += 8*64;
+
+        while (len >= 16*64) {
+            v0 = packit_crc_fold512_vl64(v0, VL64LOAD(p + 0*64), mults_8v);
+            v1 = packit_crc_fold512_vl64(v1, VL64LOAD(p + 1*64), mults_8v);
+            v2 = packit_crc_fold512_vl64(v2, VL64LOAD(p + 2*64), mults_8v);
+            v3 = packit_crc_fold512_vl64(v3, VL64LOAD(p + 3*64), mults_8v);
+            v4 = packit_crc_fold512_vl64(v4, VL64LOAD(p + 4*64), mults_8v);
+            v5 = packit_crc_fold512_vl64(v5, VL64LOAD(p + 5*64), mults_8v);
+            v6 = packit_crc_fold512_vl64(v6, VL64LOAD(p + 6*64), mults_8v);
+            v7 = packit_crc_fold512_vl64(v7, VL64LOAD(p + 7*64), mults_8v);
+            p += 8*64;
+            len -= 8*64;
+        }
+
+        v0 = packit_crc_fold512_vl64(v0, v4, mults_4v);
+        v1 = packit_crc_fold512_vl64(v1, v5, mults_4v);
+        v2 = packit_crc_fold512_vl64(v2, v6, mults_4v);
+        v3 = packit_crc_fold512_vl64(v3, v7, mults_4v);
+        if (len & (4*64)) {
+            v0 = packit_crc_fold512_vl64(v0, VL64LOAD(p + 0*64), mults_4v);
+            v1 = packit_crc_fold512_vl64(v1, VL64LOAD(p + 1*64), mults_4v);
+            v2 = packit_crc_fold512_vl64(v2, VL64LOAD(p + 2*64), mults_4v);
+            v3 = packit_crc_fold512_vl64(v3, VL64LOAD(p + 3*64), mults_4v);
+            p += 4*64;
+        }
+    }
+    v0 = packit_crc_fold512_vl64(v0, v2, mults_2v);
+    v1 = packit_crc_fold512_vl64(v1, v3, mults_2v);
+    if (len & (2*64)) {
+        v0 = packit_crc_fold512_vl64(v0, VL64LOAD(p + 0*64), mults_2v);
+        v1 = packit_crc_fold512_vl64(v1, VL64LOAD(p + 1*64), mults_2v);
+        p += 2*64;
+    }
+less_than_2vl_remaining:
+    v0 = packit_crc_fold512_vl64(v0, v1, mults_1v);
+    if (len & 64) {
+        v0 = packit_crc_fold512_vl64(v0, VL64LOAD(p), mults_1v);
+        p += 64;
+    }
+less_than_vl_remaining:
+    {
+        const __m256i mults_256b = _mm256_set_epi64x(CRC32_X223_MODG, CRC32_X287_MODG,
+                                                     CRC32_X223_MODG, CRC32_X287_MODG);
+        y0 = packit_crc_fold256_vl64(_mm512_extracti64x4_epi64(v0, 0),
+                                     _mm512_extracti64x4_epi64(v0, 1),
+                                     mults_256b);
+        if (len & 32) {
+            y0 = packit_crc_fold256_vl64(y0, _mm256_loadu_si256((const void *)p),
+                                         mults_256b);
+            p += 32;
+        }
+        x0 = packit_crc_fold128_vl64(_mm256_extracti128_si256(y0, 0),
+                                     _mm256_extracti128_si256(y0, 1), mults_128b);
+        if (len & 16) {
+            x0 = packit_crc_fold128_vl64(x0, _mm_loadu_si128((const void *)p), mults_128b);
+            p += 16;
+        }
+    }
+less_than_16_remaining:
+    len &= 15;
+    if (len)
+        x0 = packit_crc_fold_lessthan16_vl64(x0, p, len, mults_128b);
+
+    x0 = _mm_xor_si128(_mm_clmulepi64_si128(x0, mults_128b, 0x10),
+                      _mm_bsrli_si128(x0, 8));
+    x1 = _mm_clmulepi64_si128(x0, barrett, 0x00);
+    x1 = _mm_clmulepi64_si128(x1, barrett, 0x10);
+    x0 = _mm_xor_si128(x0, x1);
+    return (uint32_t)_mm_extract_epi32(x0, 2);
+}
+
+uint32_t packit_crc32_vpclmul512(uint32_t crc, uint8_t *p, size_t len)
+{
+    return packit_crc32_vpclmul512_impl(crc, (const uint8_t *)p, len);
+}
+
+int packit_crc32_have_vpclmul512(void)
+{
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("vpclmulqdq") && __builtin_cpu_supports("pclmul")
+        && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw")
+        && __builtin_cpu_supports("avx512vl");
+}
+
 /* Non-const parameter to match Nim's `ptr byte` importc declaration. */
 uint32_t packit_crc32_pclmul(uint32_t crc, uint8_t *p, size_t len)
 {
@@ -376,8 +599,13 @@ int packit_crc32_have_pclmul(void)
   proc packitCrc32Vpclmul(crc: uint32; p: ptr byte; len: csize_t): uint32
     {.importc: "packit_crc32_vpclmul".}
 
+  proc packitCrc32HaveVpclmul512(): cint {.importc: "packit_crc32_have_vpclmul512".}
+  proc packitCrc32Vpclmul512(crc: uint32; p: ptr byte; len: csize_t): uint32
+    {.importc: "packit_crc32_vpclmul512".}
+
   let pclmulReady = packitCrc32HavePclmul() != 0
   let vpclmulReady = pclmulReady and packitCrc32HaveVpclmul() != 0
+  let vpclmul512Ready = vpclmulReady and packitCrc32HaveVpclmul512() != 0
 
 {.push checks: off, stacktrace: off, raises: [].}
 
@@ -395,11 +623,31 @@ proc crc32HardwareFeed*(c: uint32; data: openArray[byte]): uint32
   ## `data.len >= 16`; otherwise returns `c` unchanged.
   when PclmulSupported:
     if pclmulReady and data.len >= 16:
+      if vpclmul512Ready:
+        return packitCrc32Vpclmul512(c, unsafeAddr data[0], csize_t(data.len))
       if vpclmulReady:
         return packitCrc32Vpclmul(c, unsafeAddr data[0], csize_t(data.len))
       # Raw state in, raw state out (same convention as crc32Feed);
       # the public crc32()/crc32Update() invert around it.
       return packitCrc32Pclmul(c, unsafeAddr data[0], csize_t(data.len))
+    c
+  else:
+    c
+
+proc crc32HardwareFeed512*(c: uint32; data: openArray[byte]): uint32 {.gcsafe, inline.} =
+  ## Forces the 512-bit VPCLMULQDQ+AVX512 kernel (tests/oracle).
+  when PclmulSupported:
+    if vpclmul512Ready and data.len >= 16:
+      return packitCrc32Vpclmul512(c, unsafeAddr data[0], csize_t(data.len))
+    c
+  else:
+    c
+
+proc crc32HardwareFeed256*(c: uint32; data: openArray[byte]): uint32 {.gcsafe, inline.} =
+  ## Forces the 256-bit VPCLMULQDQ+AVX2 kernel (tests/oracle).
+  when PclmulSupported:
+    if vpclmulReady and data.len >= 16:
+      return packitCrc32Vpclmul(c, unsafeAddr data[0], csize_t(data.len))
     c
   else:
     c
@@ -415,9 +663,16 @@ proc crc32HardwareFeed128*(c: uint32; data: openArray[byte]): uint32 {.gcsafe, i
     c
 
 proc crc32VpclmulAvailable*(): bool {.gcsafe, inline.} =
-  ## True when the 256-bit VPCLMULQDQ+AVX2 kernel is selected.
+  ## True when the 256-bit VPCLMULQDQ+AVX2 kernel is available.
   when PclmulSupported:
     vpclmulReady
+  else:
+    false
+
+proc crc32Vpclmul512Available*(): bool {.gcsafe, inline.} =
+  ## True when the 512-bit VPCLMULQDQ+AVX512 kernel is selected.
+  when PclmulSupported:
+    vpclmul512Ready
   else:
     false
 {.pop.}
