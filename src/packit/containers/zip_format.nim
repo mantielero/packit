@@ -23,7 +23,7 @@ const
   ZipVersionZip64* = 45'u16        # 4.5
   ZipMethodStore* = 0'u16
   ZipMethodDeflate* = 8'u16
-  ZipMethodZstd* = 93'u16          # Zstandard (requires -d:packitZstd)
+  ZipMethodZstd* = 93'u16          # Zstandard (own codec; -d:packitZstd = libzstd)
   ZipMethodAes* = 99'u16           # WinZip AES (extra field 0x9901)
 
   FlagUtf8* = 0x0800'u16           # Language encoding flag (UTF-8)

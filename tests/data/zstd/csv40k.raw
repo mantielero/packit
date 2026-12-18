@@ -1,0 +1,908 @@
+id,summary,len
+line_0,"# AGENTS.md",11
+line_1,"",0
+line_2,"## Project Purpose",18
+line_3,"This repository defines a **Nim** library",295
+line_4,"",0
+line_5,"## Roadmap / Scope",18
+line_6,"**Current implemented baseline (ZIP MVP):**",43
+line_7,"- `.zip` container with `store` (0)",54
+line_8,"- Read/list/extract/create, CRC32 verification, path-safety checks,",111
+line_9,"",0
+line_10,"**Planned phases (priority order):**",36
+line_11,"1. **Phase 0 (foundation):** `packit.nimble` packaging,",143
+line_12,"2. **Phase 1 (correctness + cheap",244
+line_13,"3. **Phase 2 (architecture + streaming",166
+line_14,"4. **Phase 3 (compatibility):** metadata/timestamps/attrs/CP437, append/raw-copy,",166
+line_15,"5. **Phase 4 (performance beyond baseline):**",155
+line_16,"",0
+line_17,"## Work plan (current)",22
+line_18,"This plan supersedes the previous policy",115
+line_19,"",0
+line_20,"1. **Goal:** own DEFLATE and CRC32",310
+line_21,"2. **Transition:** libdeflate stays the default",272
+line_22,"3. **Tasks in order:** Task 0",333
+line_23,"4. **Rules:** one commit/PR per step",404
+line_24,"",0
+line_25,"### Progress (2026-12-17)",25
+line_26,"",0
+line_27,"| Task | State | Evidence",27
+line_28,"|---|---|---|",13
+line_29,"| 0 base | Done |",286
+line_30,"| 0 real-corpus (plan v3) |",694
+line_31,"| A decompressor | Not met",735
+line_32,"| A fast2 (plan v3.1 T1",1815
+line_33,"| A2 incremental inflate_fast2 integration |",1826
+line_34,"| Security: declared-size hardening | Done",446
+line_35,"| B output size | Done",294
+line_36,"| C speed | Partial (real-corpus",372
+line_37,"| D CRC32 | Partial |",258
+line_38,"| E AES/zstd | Pending |",39
+line_39,"",0
+line_40,"### Next steps (planned)",24
+line_41,"",0
+line_42,"1. **Task A2 incremental integration done",612
+line_43,"2. **Task C (later):** matchfinder (hash4",141
+line_44,"3. **Task D (later):** AVX2/VPCLMULQDQ variant",121
+line_45,"4. **Task E:** AES via nimcrypto;",59
+line_46,"",0
+line_47,"### Workflow notes (agent sessions)",35
+line_48,"",0
+line_49,"- Project text (code comments, markdown",135
+line_50,"- `PERFORMANCE.md` is the concise current",251
+line_51,"- Do not commit build artifacts",154
+line_52,"- Commit only validated states: `nimble",87
+line_53,"",0
+line_54,"Do not claim unsupported features as",154
+line_55,"",0
+line_56,"---",3
+line_57,"",0
+line_58,"## Architecture Principles",26
+line_59,"1. **Strict Separation Between Container and",53
+line_60,"- A **Codec** compresses or decompresses",118
+line_61,"- A **Container** manages entries (paths/names,",163
+line_62,"- Never mix `.zip`-specific header logic",137
+line_63,"",0
+line_64,"2. **Dual I/O Support (Buffers and",46
+line_65,"- Maintain clear APIs for both",171
+line_66,"",0
+line_67,"3. **Modular Backends (vendored libdeflate default,",68
+line_68,"- Default deflate backend is **libdeflate",66
+line_69,"     `src/packit/third_party/libdeflate/` and compiled statically (`{.compile.}`),",82
+line_70,"so no system package is required.",66
+line_71,"     links the system `-ldeflate` instead.",42
+line_72,"- Pure-Nim core remains first-class via",59
+line_73,"     `-d:packitPure` (pure deflate; add `-d:packitZippyDeflate`",63
+line_74,"+ zippy on the path for",55
+line_75,"     `registry.makeCodec`; containers/codecs stay decoupled.",60
+line_76,"- Isolate external adapters or bindings",170
+line_77,"- External pure-Nim dependencies are allowed",240
+line_78,"",0
+line_79,"4. **Modularity and File Size:**",32
+line_80,"- Keep modules cohesive and focused",203
+line_81,"",0
+line_82,"5. **Performance and Safety Discipline:**",41
+line_83,"- No performance PR without before/after",57
+line_84,"- Codec changes must round-trip against",109
+line_85,"- Do not weaken path/symlink/limit safety",108
+line_86,"- Fuzz ZIP parser/inflate paths for",56
+line_87,"",0
+line_88,"---",3
+line_89,"",0
+line_90,"## Planned Directory Structure",30
+line_91,"```text",7
+line_92,"src/",4
+line_93,"├── packit.nim # Public facade and",67
+line_94,"└── packit/",17
+line_95,"├── errors.nim # Custom error types",82
+line_96,"├── types.nim # Enums (ContainerKind, CodecKind),",91
+line_97,"├── io.nim # Read/write abstractions and",74
+line_98,"    ├── codecs/",21
+line_99,"│ ├── codec_base.nim # Common codec",78
+line_100,"│ ├── store.nim # Uncompressed method",68
+line_101,"│ └── deflate.nim # DEFLATE (pure",70
+line_102,"    ├── containers/",25
+line_103,"│ ├── container_base.nim # Common container",67
+line_104,"│ └── zip.nim # ZIP container",91
+line_105,"    └── backends/",23
+line_106,"        └── pure_nim.nim       # Base pure-Nim implementation",67
+line_107,"tests/",6
+line_108,"├── data/                      # Fixtures by container/source",67
+line_109,"├── helpers/",18
+line_110,"└── test_*.nim",20
+line_111,"benchmarks/",11
+line_112,"└── bench_*.nim                # Reproducible benchmarks (CSV/median)",75
+line_113,"```",3
+line_114,"",0
+line_115,"# PERFORMANCE.md",16
+line_116,"",0
+line_117,"Current measured performance snapshot for `packit`.",74
+line_118,"comparison of packit with **libdeflate**, **zippy**",68
+line_119,"Historical detail, methodology, experiment evolution and",69
+line_120,"notes live in `PERFORMANCE_HISTORY.md`; do not",72
+line_121,"",0
+line_122,"Measured 2026-12-17 on Linux x86_64 (16",62
+line_123,"Nim 2.2.14, `-d:release --mm:orc`, median of",65
+line_124,"Real corpus: `benchmarks/make_corpus.nim` (>= 8 MB",73
+line_125,"Ratios are time ratios (lower is",72
+line_126,"libdeflate output bytes.",24
+line_127,"",0
+line_128,"Packit's default deflate backend is still",72
+line_129,"default build is at ~1.0x libdeflate",72
+line_130,"below are the own-codec path (`-d:packitPure`",65
+line_131,"",0
+line_132,"## Unified real-corpus comparison vs libdeflate",47
+line_133,"",0
+line_134,"All numbers below are measured on",71
+line_135,"DEFLATE; single run for ZIP end-to-end).",70
+line_136,"against libdeflate = 1.00x; lower is",68
+line_137,"implementation in that column. L1/L6/L9.",40
+line_138,"",0
+line_139,"### Times (ratio vs libdeflate)",31
+line_140,"",0
+line_141,"| Implementation | Deflate compress L1/L6/L9",96
+line_142,"|---|---:|---:|---:|",20
+line_143,"| libdeflate / packit default backend",107
+line_144,"| packit own codec | 2.11",70
+line_145,"| zippy | **0.65** / 1.63",59
+line_146,"| zip2-rs | - | -",33
+line_147,"",0
+line_148,"ZIP times use packit's default libdeflate",72
+line_149,"zip2-rs is a ZIP container (no",71
+line_150,"packit own, libdeflate and zippy.",33
+line_151,"",0
+line_152,"### Compression efficiency (output bytes /",60
+line_153,"",0
+line_154,"| Implementation | Deflate L1/L6/L9 |",54
+line_155,"|---|---:|---:|",15
+line_156,"| libdeflate / packit default backend",79
+line_157,"| packit own codec | 1.040",48
+line_158,"| zippy | 1.122 / 1.050",37
+line_159,"| zip2-rs | - | 1.004",23
+line_160,"",0
+line_161,"### Memory (peak RSS, KB; lower",42
+line_162,"",0
+line_163,"| Implementation | Workload | Peak",85
+line_164,"|---|---|---:|---:|---|",23
+line_165,"| libdeflate | raw decode text",65
+line_166,"| packit integrated | raw decode",62
+line_167,"| zippy | raw decode text",51
+line_168,"| packit ZIP default (libdeflate) |",79
+line_169,"| zip2-rs | ZIP write+read real",63
+line_170,"",0
+line_171,"Raw-decode baseline (compressed input + decoded",74
+line_172,"packit's extra RSS is dominated by",71
+line_173,"copy. ZIP memory includes all 9.6",72
+line_174,"process (Linux `/proc/self/status` VmHWM; packit benchmark",65
+line_175,"`vmhwm_kb`, zip2 Rust benchmark prints `vmhwm_kb`).",51
+line_176,"",0
+line_177,"Best per axis: **libdeflate** for raw-deflate",73
+line_178,"decoder memory; **zippy** for L1 compression",75
+line_179,"**packit own** for L9 compression time",63
+line_180,"**packit ZIP with libdeflate backend** for",74
+line_181,"size; **zip2-rs** for ZIP process memory.",41
+line_182,"",0
+line_183,"## Deflate decompression — real corpus",62
+line_184,"",0
+line_185,"Geometric mean per file class, integrated",70
+line_186,"(`inflateFast2` via `inflateInto(..., expectedSize)`), same exact-size",70
+line_187,"preallocated-output conditions as libdeflate (`benchmarks/bench_real_corpus.nim`):",82
+line_188,"",0
+line_189,"| Class | L1 | L6",24
+line_190,"|---|---:|---:|---:|",20
+line_191,"| text | 1.16x | 1.19x",32
+line_192,"| binary | 1.14x | 1.18x",34
+line_193,"| json-csv | 1.13x | 1.16x",36
+line_194,"| tar | 1.14x | 1.14x",35
+line_195,"| compressed | 1.04x | 1.02x",38
+line_196,"| **overall geo mean** | **1.12x**",60
+line_197,"",0
+line_198,"The direct-fast2 benchmark (`benchmarks/bench_inflate_fast2.nim`, same corpus",77
+line_199,"and median 9) measured per class",56
+line_200,"**1.13x / 1.13x / 1.12x** (L1/L6/L9).",73
+line_201,"meta is **not declared met** per",69
+line_202,"`tar L9 = 1.23x` (and earlier",68
+line_203,"repetition is pending.",22
+line_204,"",0
+line_205,"Zippy reference (whole-buffer pure-Nim API; its",74
+line_206,"the output because it has no",62
+line_207,"fast2/zippy was 0.47-0.75x per class and",74
+line_208,"(L1/L6/L9); directly against libdeflate on the",74
+line_209,"**2.11x / 1.95x / 1.91x** slower.",33
+line_210,"",0
+line_211,"Reproduce:",10
+line_212,"",0
+line_213,"```bash",7
+line_214,"nim c -r benchmarks/make_corpus.nim",35
+line_215,"nim c -r -d:release --mm:orc --path:src",72
+line_216,"ZIPPY=$(nimble path zippy | head -n1)",37
+line_217,"nim c -r -d:release --mm:orc --path:src",90
+line_218,"```",3
+line_219,"",0
+line_220,"## Incremental streaming (Task A2) —",66
+line_221,"",0
+line_222,"`benchmarks/bench_inflate_stream_corpus.nim`, 64 KiB input chunks, median",76
+line_223,"release/ORC, real corpus. Ratio is InflateStream",76
+line_224,"known-size preallocated decompress (lower is better);",71
+line_225,"`inflate_fast` block core, after = persistent",71
+line_226,"core, same committed script and machine",53
+line_227,"",0
+line_228,"| File | Before | After",25
+line_229,"|---|---:|---:|",15
+line_230,"| text.nim.md | 10.72x | 5.17x",32
+line_231,"| already.gz | 6.35x | 5.08x",30
+line_232,"| binary.bin | 5.88x | 4.28x",30
+line_233,"| data.csv | 5.40x | 4.63x",28
+line_234,"| data.json | 6.18x | 4.97x",29
+line_235,"| sources.tar | 6.21x | 4.68x",31
+line_236,"| **geo mean** | **6.60x** |",40
+line_237,"",0
+line_238,"Whole-input and 1-byte/4 KiB feeds improve",77
+line_239,"an incomplete block on every chunk",76
+line_240,"per block; the persistent core suspends/resumes",72
+line_241,"keeps one compacted input tail. Covered",42
+line_242,"`tests/test_inflate_incremental.nim`. Known-size whole-buffer fast2 is",70
+line_243,"unchanged (~1.12-1.15x). ARM and the final",72
+line_244,"pending.",8
+line_245,"",0
+line_246,"## Deflate compression — real corpus",71
+line_247,"",0
+line_248,"Median of 9, release/ORC, same corpus",75
+line_249,"(`benchmarks/bench_real_codec_compare.nim`), every compression output",69
+line_250,"round-trip checked. Cells are ratios against",74
+line_251,"packit is the pure-Nim codec (`newDeflateCodec`),",67
+line_252,"Compression was not changed by Task",39
+line_253,"",0
+line_254,"Time ratio (packit / zippy):",28
+line_255,"",0
+line_256,"| Class | L1 | L6",24
+line_257,"|---|---:|---:|---:|",20
+line_258,"| text | 2.90x / 1.08x",56
+line_259,"| binary | 3.22x / 0.79x",58
+line_260,"| json-csv | 3.17x / 1.12x",60
+line_261,"| tar | 3.11x / 1.07x",55
+line_262,"| compressed | 0.30x / 0.07x",62
+line_263,"| **overall geo mean** | **2.11x",84
+line_264,"",0
+line_265,"Size ratio (packit / zippy):",28
+line_266,"",0
+line_267,"| Class | L1 | L6",24
+line_268,"|---|---:|---:|---:|",20
+line_269,"| text | 1.058x / 1.193x",62
+line_270,"| binary | 1.039x / 1.097x",64
+line_271,"| json-csv | 1.045x / 1.137x",66
+line_272,"| tar | 1.053x / 1.177x",61
+line_273,"| compressed | 1.001x / 1.001x",68
+line_274,"| **overall geo mean** | **1.040x",90
+line_275,"",0
+line_276,"Compression time/size thresholds remain **not met**",71
+line_277,"A quick single-run real-corpus packit-vs-zippy check",74
+line_278,"`benchmarks/bench_compare.nim`.",31
+line_279,"",0
+line_280,"```bash",7
+line_281,"nim c -r benchmarks/make_corpus.nim",35
+line_282,"ZIPPY=$(nimble path zippy | head -n1)",37
+line_283,"nim c -r -d:release --mm:orc --path:src",95
+line_284,"```",3
+line_285,"",0
+line_286,"## ZIP end-to-end — real corpus",70
+line_287,"",0
+line_288,"`benchmarks/bench_zip_compare.nim` (packit, default vendored libdeflate) and",76
+line_289,"`benchmarks/zip2bench_main.rs` (Rust `zip = 2`, `--release`).",75
+line_290,"contain all 6 non-empty `benchmarks/corpus` files.",50
+line_291,"",0
+line_292,"| Case | Impl | Write",64
+line_293,"|---|---|---:|---:|---:|---:|",29
+line_294,"| real corpus deflate-6 | packit",67
+line_295,"| real corpus deflate-6 | zip2-rs",68
+line_296,"| real corpus store | packit",60
+line_297,"| real corpus store | zip2-rs",61
+line_298,"",0
+line_299,"Peak RSS for the same runs",74
+line_300,"",0
+line_301,"```bash",7
+line_302,"nim c -r benchmarks/make_corpus.nim",35
+line_303,"nim c -r -d:release --mm:orc --path:src",72
+line_304,"# zip2: build benchmarks/zip2bench_main.rs in a",66
+line_305,"# zip = { version =",76
+line_306,"# run from the repository root.",31
+line_307,"```",3
+line_308,"",0
+line_309,"## CRC32 — real corpus",24
+line_310,"",0
+line_311,"Concatenated corpus bytes (9,596,056 B), median",58
+line_312,"`bench_real_codec_compare` run: own PCLMULQDQ/SSE4.1 folding CRC",64
+line_313,"0.642 ms vs libdeflate 0.320 ms",72
+line_314,"met.",4
+line_315,"",0
+line_316,"## Memory usage — text.nim.md L6",48
+line_317,"",0
+line_318,"Peak RSS (`VmHWM`) for one separate",69
+line_319,"compressed payload (1.6 MB) + decoded",72
+line_320,"reads input and allocates output without",50
+line_321,"",0
+line_322,"| Process | Peak RSS (KB)",47
+line_323,"|---|---:|---:|",15
+line_324,"| baseline (input + output only)",47
+line_325,"| packit integrated known-size (`inflateInto`) |",69
+line_326,"| inflate_fast2 direct (`inflateFast2Into`) | 11,856",66
+line_327,"| old `inflate_fast` path | 11,976",48
+line_328,"| libdeflate | 10,360 | +136",33
+line_329,"| zippy (output allocated internally) |",61
+line_330,"",0
+line_331,"Packit/fast2 overhead is dominated by the",70
+line_332,"copy required by the fast2 contract",68
+line_333,"reusable decode tables.",23
+line_334,"",0
+line_335,"## Current limitations",22
+line_336,"",0
+line_337,"- Known-size whole-buffer (Task A1, `inflateInto(...,",70
+line_338,"`DeflateCodec` with `opts.expectedSize`) uses `inflate_fast2`. Task",72
+line_339,"moved the incremental `InflateStream`, the sink",54
+line_340,"  (`inflateToSinkConsumed`) and the unknown-size growable `inflateInto`",71
+line_341,"onto the persistent resumable `inflate_state.nim` core",69
+line_342,"fast2 tables); `inflate_fast.nim` and the bit-by-bit",71
+line_343,"fallback/oracle. The raw `inflateConsumed` seq API",71
+line_344,"  the `inflate_fast` fallback engine.",37
+line_345,"- ARM measurements are pending; do",72
+line_346,"  threshold proof.",18
+line_347,"- Compression, CRC32 and the remaining",67
+line_348,"`STATUS.md`; their detailed history and experiments",60
+line_349,"  `PERFORMANCE_HISTORY.md`.",27
+line_350,"",0
+line_351,"# PERFORMANCE_HISTORY.md",24
+line_352,"",0
+line_353,"Historical performance log, methodology, detailed experiments",75
+line_354,"of `packit`. For the current concise",65
+line_355,"libdeflate, zippy, zip2-rs), see `PERFORMANCE.md`.",50
+line_356,"",0
+line_357,"Performance baseline for `packit`, updated to",63
+line_358,"(libdeflate 1.26 vendored by default, zero-copy",59
+line_359,"per-entry parallelism).",23
+line_360,"",0
+line_361,"> **Real-data criterion (plan v2).** The",67
+line_362,"> stress/micro cases and are **not**",61
+line_363,"> acceptance benchmark is `benchmarks/bench_real_corpus.nim` over",69
+line_364,"> deterministic corpus built by `benchmarks/make_corpus.nim`",69
+line_365,"> of real sources, a compiled",69
+line_366,"> already-compressed file). Numbers below in",65
+line_367,"> ones to use for threshold",38
+line_368,"",0
+line_369,"> Every number in this document",68
+line_370,"> machine with the commands shown.",69
+line_371,"> `benchmarks/baseline_release_orc.csv` (vendored default, median",65
+line_372,"> of 5).",8
+line_373,"",0
+line_374,"## Environment",14
+line_375,"",0
+line_376,"- Date: 2026-12-13",18
+line_377,"- OS/CPU: Linux x86_64, 16 cores",60
+line_378,"- Nim: `2.2.14`",15
+line_379,"- Flags: `-d:release --mm:orc` (+ `--threads:on`",61
+line_380,"- Deflate backends: vendored libdeflate 1.26",57
+line_381,"`-d:packitPure` (pure Nim) · zippy 0.10.20",85
+line_382,"- Rust reference: `zip = 2`",87
+line_383,"",0
+line_384,"## Real-data compression (Task 0, plan",58
+line_385,"",0
+line_386,"Corpus: `benchmarks/make_corpus.nim` (9.6 MB total: Nim/Markdown/C/H",68
+line_387,"text, a compiled executable, derived JSON/CSV,",67
+line_388,"gzip-compressed file). Same machine as above,",68
+line_389,"Nim 2.2.14, libdeflate vendored 1.26 in",66
+line_390,"",0
+line_391,"```bash",7
+line_392,"nim c -r benchmarks/make_corpus.nim",35
+line_393,"nim c -r -d:release --mm:orc --path:src",72
+line_394,"```",3
+line_395,"",0
+line_396,"The benchmark uses the SAME conditions",65
+line_397,"decompression is called with known `expectedSize`",68
+line_398,"output buffer (`decompressInto`, no size-estimation retries);",68
+line_399,"uses `inflateInto` with known `maxOut` and",65
+line_400,"Ratios are reported per file and",69
+line_401,"is per class and requires time+size",65
+line_402,"",0
+line_403,"Per-file (median of 9, 2026-12-17, this",49
+line_404,"",0
+line_405,"| File | class | L1",73
+line_406,"|---|---|---:|---:|---:|",24
+line_407,"| already.gz | compressed | 0.30x",102
+line_408,"| binary.bin | binary | 3.16x",98
+line_409,"| data.csv | json-csv | 3.37x",98
+line_410,"| data.json | json-csv | 3.45x",99
+line_411,"| sources.tar | tar | 3.21x",96
+line_412,"| text.nim.md | text | 3.00x",97
+line_413,"",0
+line_414,"Per-class geometric mean (gate, section 7):",70
+line_415,"meets dec <= 1.2x; comp/size also",68
+line_416,"mean (per-file): comp `2.17x / 1.15x",76
+line_417,"dec `2.94x / 2.91x / 2.81x`",39
+line_418,"",0
+line_419,"Reading: the corrected (direct, exact-size) measurement",70
+line_420,"decompression gap is ~3.0-3.6x on real",70
+line_421,"reported before plan v3, which used",60
+line_422,"size-estimation path and under-measured the reference).",70
+line_423,"time is below libdeflate but size",70
+line_424,"yet), so it does not satisfy",69
+line_425,"cases below remain stress tests only.",37
+line_426,"",0
+line_427,"## How to reproduce",19
+line_428,"",0
+line_429,"```bash",7
+line_430,"# Official baseline (vendored default) ->",60
+line_431,"nim c -r -d:release --mm:orc --path:src",120
+line_432,"",0
+line_433,"# Same baseline in pure mode",57
+line_434,"nim c -r -d:release --mm:orc -d:packitPure",92
+line_435,"ZIPPY=$(nimble path zippy | head -n1)",37
+line_436,"nim c -r -d:release --mm:orc -d:packitPure",130
+line_437,"",0
+line_438,"# ZIP end-to-end packit vs zip2",38
+line_439,"nim c -r -d:release --mm:orc --path:src",72
+line_440,"nim c -r -d:release --mm:orc --path:src",74
+line_441,"# zip2: copy benchmarks/zip2bench_main.rs (or _selective.rs)",107
+line_442,"",0
+line_443,"# Parallelism (requires threads)",32
+line_444,"nim c -r -d:release --mm:orc --threads:on",82
+line_445,"",0
+line_446,"# Regression vs direct libdeflate (gated",68
+line_447,"nim c -r -d:release --mm:orc --path:src",71
+line_448,"",0
+line_449,"# inflate_fast2 direct real-corpus decompression (plan",67
+line_450,"ZIPPY=$(nimble path zippy | head -n1)",37
+line_451,"nim c -r -d:release --mm:orc --path:src",90
+line_452,"```",3
+line_453,"",0
+line_454,"## Official baseline (median of 5)",55
+line_455,"",0
+line_456,"`write` / `read+extract` in ms; `open+list`",65
+line_457,"sub-ms in every case except small",40
+line_458,"",0
+line_459,"| Case | Codec | Write",59
+line_460,"|---|---|---:|---:|---:|",24
+line_461,"| text 1MiB ×1 | store",51
+line_462,"| text 1MiB ×1 | deflate-6",51
+line_463,"| zeros 1MiB ×1 | deflate-6",52
+line_464,"| random 256KiB ×4 | deflate-6",59
+line_465,"| mixed 64KiB ×20 | deflate-6",56
+line_466,"| small 1KiB ×200 | deflate-6",56
+line_467,"",0
+line_468,"Honest note: the `small` case (200",70
+line_469,"levels through sequential `addEntry`) pays a",68
+line_470,"the write path; it is not",61
+line_471,"large-entry cases. The parallel bench covers",58
+line_472,"",0
+line_473,"## Same cases, three backends (median",47
+line_474,"",0
+line_475,"| deflate-6 case | Vendored (default)",58
+line_476,"|---|---:|---:|---:|",20
+line_477,"| text 1MiB write | 1.95",40
+line_478,"| text 1MiB read | 0.16",39
+line_479,"| zeros 1MiB archive | 1,184",52
+line_480,"| random 256KiB×4 write | 9.76",49
+line_481,"| random 256KiB×4 read | 0.30",47
+line_482,"| mixed 64KiB×20 write | 9.05",47
+line_483,"| mixed 64KiB×20 read | 1.66",46
+line_484,"| mixed 64KiB×20 archive | 681,542",63
+line_485,"",0
+line_486,"Reading: the vendored backend matches or",69
+line_487,"and size, and is well ahead",67
+line_488,"available with `-d:packitPure` for C-free builds.",49
+line_489,"",0
+line_490,"## ZIP end-to-end vs zip-rs/zip2 (same",54
+line_491,"",0
+line_492,"| Case | impl | Write",58
+line_493,"|---|---|---:|---:|---:|",24
+line_494,"| 1KiB ×100 deflate | packit",54
+line_495,"| 1KiB ×100 deflate | zip2",53
+line_496,"| 64KiB ×20 deflate | packit",53
+line_497,"| 64KiB ×20 deflate | zip2",51
+line_498,"| 1MiB ×5 deflate | packit",53
+line_499,"| 1MiB ×5 deflate | zip2",51
+line_500,"| 1MiB ×5 store | packit",53
+line_501,"| 1MiB ×5 store | zip2",51
+line_502,"",0
+line_503,"With the vendored backend, packit stays",70
+line_504,"deflate writes and ahead on deflate",62
+line_505,"`store` reads it still pays the",63
+line_506,"direct access (2.06 vs 0.78 ms).",52
+line_507,"`bench_zip_compare`/`zip2bench`: use it as an order-of-magnitude",64
+line_508,"reference, not as a CI gate.",50
+line_509,"`bench_regression` (packit vs direct libdeflate, measured",64
+line_510,"0.98–1.08, threshold 1.1×).",30
+line_511,"",0
+line_512,"## Selective ZIP (lazy range reads",42
+line_513,"",0
+line_514,"1000 entries × 64 KiB deflate:",31
+line_515,"",0
+line_516,"| Operation | packit (today) |",45
+line_517,"|---|---:|---:|",15
+line_518,"| archive | 684,802 B |",35
+line_519,"| build | 236.78 ms |",33
+line_520,"| open + list | 0.71",35
+line_521,"| extract one | 0.02 ms",35
+line_522,"| extract all | 13.78 ms",37
+line_523,"",0
+line_524,"Sizes match byte for byte: both",66
+line_525,"level over the same payload. Reads",66
+line_526,"opening (EOCD+CD) or extracting (mmap views).",45
+line_527,"",0
+line_528,"## Per-entry parallelism (`workers`, Phase 4)",45
+line_529,"",0
+line_530,"`benchmarks/bench_parallel.nim` (registered version; `--threads:on`,",68
+line_531,"median of 5, 16 cores). Notation:",61
+line_532,"`sequential read → ×8`.",26
+line_533,"",0
+line_534,"| Case | Backend | Write",33
+line_535,"|---|---|---:|---:|",19
+line_536,"| mixed 64KiB×40 | vendored |",85
+line_537,"| random 256KiB×16 | vendored |",87
+line_538,"| text 1MiB×8 | vendored |",82
+line_539,"| mixed 64KiB×40 | pure |",81
+line_540,"| random 256KiB×16 | pure |",85
+line_541,"| text 1MiB×8 | pure |",78
+line_542,"",0
+line_543,"Stable conclusion: with 8 workers, multi-entry",72
+line_544,"reads stop being the bottleneck on",67
+line_545,"entries the pool's fixed cost dominates",54
+line_546,"(`workers=0`, default) is preferable.",37
+line_547,"",0
+line_548,"## Task A — Own fast",52
+line_549,"",0
+line_550,"New core `src/packit/codecs/inflate_fast.nim` (9/8-bit tables",61
+line_551,"+ secondary level, 64-bit buffer, safe",63
+line_552,"accounting). It is the default path",58
+line_553,"`inflateToSinkConsumed` (whole-buffer and sink); the bit-by-bit",63
+line_554,"reference remains as `inflateConsumedRef`/`inflateToSinkConsumedRef`",68
+line_555,"(test oracle and big-endian fallback). `inflateInto`/`inflateFastInto`",70
+line_556,"decompress into a caller-preallocated buffer (used",68
+line_557,"",0
+line_558,"```bash",7
+line_559,"nim c -r -d:release --mm:orc --path:src",73
+line_560,"```",3
+line_561,"",0
+line_562,"> **Note (plan v3):** the synthetic",72
+line_563,"> numbers, not acceptance criteria (they",71
+line_564,"> The acceptance measurement is the",64
+line_565,"> (`bench_inflate_direct.nim`) with exact-size preallocated output",69
+line_566,"> both sides. Real-corpus result (2026-12-17,",70
+line_567,"> `text.nim.md` 3.39x, `binary.bin` 2.99x, `data.json`",61
+line_568,"> `sources.tar` 3.60x vs libdeflate. Task",82
+line_569,"",0
+line_570,"Median of 5, `-d:release --mm:orc`, same",73
+line_571,"",0
+line_572,"| Case | fast (ms) |",84
+line_573,"|---|---:|---:|---:|---:|---:|",30
+line_574,"| text 1MiB | 0.71 |",48
+line_575,"| repetitive 1MiB | 0.26 |",54
+line_576,"| binary 1MiB (stored) | 0.07",59
+line_577,"| text 8MiB | 3.49 |",49
+line_578,"",0
+line_579,"Before/after of the fast core (same",63
+line_580,"decompressor took ~2.2 ms (1MiB text)",60
+line_581,"0.71 / 3.49 ms (~3.1× /",70
+line_582,"on the real corpus the structural",68
+line_583,"the structural decode pass (plan v3).",37
+line_584,"",0
+line_585,"Incremental `InflateStream` (persistent `FastBlockState` bit-reader +",69
+line_586,"shared window, one block per attempt",68
+line_587,"of 5 on 1 MiB text:",62
+line_588,"0.61-0.63 ms), down from **5.02×** with",66
+line_589,"remaining cost was `seq` copies: using",68
+line_590,"window in place removed the `eqcopy_`/`setLen`",64
+line_591,"profile. Validation:",20
+line_592,"`tests/test_inflate_fast.nim` (differential vs reference and vs",63
+line_593,"libdeflate/nim outputs at levels 0/1/6/9, limits,",61
+line_594,"300 hostile cases + 300 mutations)",62
+line_595,"ARC and ORC.",12
+line_596,"",0
+line_597,"Linearity verified in the same bench",49
+line_598,"1.000 entries → 3.43 ms (file)",52
+line_599,"4.000 entries → 15.41 ms /",65
+line_600,"calls (allocator plateau after warmup, no",55
+line_601,"",0
+line_602,"## Plan v3.1 Task 1a-1d —",69
+line_603,"",0
+line_604,"`src/packit/codecs/inflate_fast2.nim` started as a parallel decoder",67
+line_605,"(isolated during 1a-1d; integrated into the",72
+line_606,"in Task A1 below) with the",58
+line_607,"input (+64 B), 64-bit LSB bit",70
+line_608,"boundaries, table entries carrying extra-bit counts",55
+line_609,"exceptional/literal flags, libdeflate-style fast loop (preloaded",71
+line_610,"entry, up to three fast literals",72
+line_611,"loop boundary), unrolled match copies (5-word",71
+line_612,"stepped stores for 2..7), reusable preallocated",64
+line_613,"incremental doubling with a byte-reverse table,",67
+line_614,"validations for all untrusted-input conditions. Compiler",71
+line_615,"checks are disabled locally via a",67
+line_616,"explicit checks.",16
+line_617,"",0
+line_618,"Reproduce (median of 9 per file,",61
+line_619,"preallocated-output conditions on both sides, per-class",65
+line_620,"means):",7
+line_621,"",0
+line_622,"```bash",7
+line_623,"nim c -r benchmarks/make_corpus.nim # if",71
+line_624,"ZIPPY=$(nimble path zippy | head -n1)",37
+line_625,"nim c -r -d:release --mm:orc --path:src",90
+line_626,"```",3
+line_627,"",0
+line_628,"The benchmark also times zippy as",68
+line_629,"zippy has no known-size/preallocated inflate API,",72
+line_630,"allocating the output; it is not",73
+line_631,"0.50-0.76x per class and 0.57x/0.59x/0.58x overall",62
+line_632,"",0
+line_633,"Two consecutive runs, 2026-12-17, this machine",75
+line_634,"",0
+line_635,"| Class | L1 | L6",24
+line_636,"|---|---:|---:|---:|",20
+line_637,"| text | 1.17x / 1.19x",56
+line_638,"| binary | 1.18x / 1.15x",58
+line_639,"| json-csv | 1.15x / 1.19x",60
+line_640,"| tar | 1.16x / 1.17x",55
+line_641,"| compressed | 1.06x / 1.04x",62
+line_642,"| **overall geo mean** | **1.15x",84
+line_643,"",0
+line_644,"Reading: the 1.6x milestone (T1 1d)",67
+line_645,"whole-buffer corpus; the 1.2x meta is",66
+line_646,"(overall 1.10-1.18x, run A had three",67
+line_647,"and is **not yet declared met**",69
+line_648,"measurement is pending incremental integration; whole-buffer",72
+line_649,"followed in Task A1 below.",26
+line_650,"",0
+line_651,"Callgrind (`--branch-sim=yes`, 1 iteration minus 0,",72
+line_652,"per output byte):",17
+line_653,"",0
+line_654,"| | Ir/B | Bcm/B |",18
+line_655,"|---|---:|---:|",15
+line_656,"| `inflate_fast2` text | 8.73 |",39
+line_657,"| libdeflate text | 7.08 |",34
+line_658,"| `inflate_fast2` binary | 13.87 |",42
+line_659,"| libdeflate binary | 10.74 |",37
+line_660,"",0
+line_661,"Before this pass the same direct",68
+line_662,"Validation: `tests/test_inflate_fast2.nim` (ORC+ARC, release and",64
+line_663,"checks-enabled), full `nimble test`, and a",68
+line_664,"against libdeflate (valid streams at levels",67
+line_665,"truncation at every/sampled cut, 4000 byte",70
+line_666,"inputs) in release, debug and checks-enabled",67
+line_667,"symbols 286/287 are rejected (matching zlib/reference)",71
+line_668,"is lenient; truncated streams raise a",56
+line_669,"(`PackitCodecError` or `PackitLimitError` depending on where",65
+line_670,"padding is hit).",16
+line_671,"",0
+line_672,"## Task A1 — whole-buffer known-size",50
+line_673,"",0
+line_674,"`inflate_fast2` is wired into the normal",67
+line_675,"caller knows the exact output size:",35
+line_676,"",0
+line_677,"- `inflateInto(input, dst, maxOut, expectedSize)` gained",69
+line_678,"`expectedSize` argument and dispatches to `inflateFast2Into`",67
+line_679,"`expectedSize > 0` (reference fallback on",68
+line_680,"  The unknown-size path remains unchanged (`inflateFastInto`).",62
+line_681,"- `DeflateCodec.decompress` and `decompressInto` pass",53
+line_682,"`opts.expectedSize` through; ZIP entry reads (which",69
+line_683,"central directory) therefore use fast2 under",63
+line_684,"- Decode tables and fixed-table construction",67
+line_685,"module-global table state), making the path",65
+line_686,"- Expected-size output overflow is reported",68
+line_687,"  (`PackitCodecError`); configured `maxDecompressedSize` is checked up",70
+line_688,"front (`PackitLimitError`). Historical empty-input success and",70
+line_689,"  output semantics are preserved.",33
+line_690,"- Incremental `InflateStream`, sink/streaming, and unknown-size",63
+line_691,"  `inflateConsumed` are deliberately unchanged.",47
+line_692,"",0
+line_693,"Before/after on the direct benchmark (`bench_inflate_direct.nim`,",75
+line_694,"text/binary/json/tar at L6): old `inflate_fast` ratios",59
+line_695,"**3.41x / 3.06x / 3.37x /",70
+line_696,"fast2 gives **1.15x / 1.16x /",66
+line_697,"geometric mean decompression ratio moved from",71
+line_698,"(L1/L6/L9) to **1.12x / 1.14x /",73
+line_699,"in `PERFORMANCE.md` (one cell, `tar L9`,",73
+line_700,"so the 1.2x target is not",50
+line_701,"",0
+line_702,"Memory (text L6, one decode per",71
+line_703,"included): baseline 10,224 KB; integrated packit",72
+line_704,"11,856 KB; old `inflate_fast` 11,976 KB;",68
+line_705,"20,484 KB. The packit delta is",71
+line_706,"copy plus ~45 KB reusable decode",40
+line_707,"",0
+line_708,"Validation: `tests/test_inflate_fast2.nim` (differential vs reference and",73
+line_709,"libdeflate, limits/mismatch/truncation/empty/Into), full `nimble test`",70
+line_710,"(ORC), key ARC suites, release and",67
+line_711,"`-d:packitPure`, and differential fuzz (valid, truncations,",75
+line_712,"3000 junk) through the integrated path",74
+line_713,"CI now runs `test_inflate_fast2` in the",69
+line_714,"",0
+line_715,"Real-corpus benchmark set used for the",56
+line_716,"`bench_inflate_fast2.nim` (packit fast2 vs libdeflate vs",64
+line_717,"`bench_inflate_direct.nim` (integrated known-size path),",56
+line_718,"`bench_real_corpus.nim` (compression/decompression per class/level),",68
+line_719,"`bench_real_codec_compare.nim` (real-corpus compression packit/libdeflate/",74
+line_720,"zippy + CRC32), `bench_zip_compare.nim` + `zip2bench_main.rs`",74
+line_721,"ZIP end-to-end). The older `bench_compare.nim` synthetic",72
+line_722,"`RESULTS.md` synthetic tables are kept as",55
+line_723,"",0
+line_724,"## Task B — Own compressor",56
+line_725,"",0
+line_726,"One-shot path `src/packit/codecs/deflate_dyn.nim`: greedy",57
+line_727,"tokenization (hash chains), optimal Huffman lengths",62
+line_728,"15 bits (package-merge), exact bit cost",64
+line_729,"dynamic, dynamic header included) and emission",63
+line_730,"256 KiB blocks; stored winners are",58
+line_731,"Fixed `deflateCompress` stays as the baseline;",61
+line_732,"(`-d:packitPure`) uses the new path at",67
+line_733,"`DeflateCompressor` still emits fixed blocks (ported",64
+line_734,"",0
+line_735,"```bash",7
+line_736,"nim c -r -d:release --mm:orc --path:src",75
+line_737,"# size corpus (scratch): pure vs",64
+line_738,"nim c -r -d:release --mm:orc --path:src",66
+line_739,"```",3
+line_740,"",0
+line_741,"Output size (bytes) and ratio vs",58
+line_742,"same machine (2026-12-14). Before (fixed only):",65
+line_743,"(3.20×), repetitive 11190 B (3.59×), large",62
+line_744,"",0
+line_745,"| Case | Level 1 |",38
+line_746,"|---|---:|---:|---:|",20
+line_747,"| text 1MiB | 3686 (0.960×)",64
+line_748,"| binary 1MiB | 1048676 (1.000×)",75
+line_749,"| compressed 1MiB | 1048676 (1.000×)",79
+line_750,"| repetitive 1MiB | 3119 (0.030×)*",71
+line_751,"| mixed 1MiB | 543267 (0.988×)",71
+line_752,"| small 1KiB | 41 (0.976×)",59
+line_753,"| large 8MiB | 29033 (0.960×)",68
+line_754,"",0
+line_755,"\* libdeflate level 1 uses its",61
+line_756,"repetitive case); our level 1 searches",66
+line_757,"Task B threshold: ≤1.02× at levels",66
+line_758,"corpus (max 1.005× at levels 6/9).",65
+line_759,"reference, the fast core and libdeflate",39
+line_760,"(`tests/test_deflate_dyn.nim`, ARC+ORC, release+checks).",56
+line_761,"ARM repetition pending. Bug fixed along",48
+line_762,"`findLengthCode(258)` returned code 284 (+5 extra",66
+line_763,"the dedicated 285 — it cost",58
+line_764,"",0
+line_765,"### Compression speed (Task C, in",65
+line_766,"",0
+line_767,"Median of 5, `-d:release --mm:orc`, same",65
+line_768,"≤1.3× libdeflate at levels 1/6/9 **while",60
+line_769,"criterion**. Measured and kept optimizations: word-wise",61
+line_770,"extension, precomputed reversed codes, token capacity",62
+line_771,"chain early-exit, distributed stored-first probe,",49
+line_772,"4-byte hash and 64K hash table,",60
+line_773,"flushing. Tried and reverted by measurement:",59
+line_774,"period strided insertion, hash dedup, shorter",63
+line_775,"bucket, insertion from `i=1`, narrow 1-step",65
+line_776,"sub-blocks. Also reverted 2026-12-17 (isolated Task",66
+line_777,"fast block choice that skipped optimal",67
+line_778,"emitted stored/fixed only. Real-corpus release/ORC median",59
+line_779,"(`bench_real_codec_compare`): L1 time geo 2.14x ->",65
+line_780,"absolute was within noise (60.2 ->",65
+line_781,"geo 1.040x -> 1.177x (text 1.058x",60
+line_782,"+0.10-0.19). Dynamic Huffman planning is therefore",68
+line_783,"and is not the L1 time",68
+line_784,"committed. **Threshold not met on mixed**",68
+line_785,"not lowered; the figures are reported.",38
+line_786,"",0
+line_787,"| Case | Level | pure",54
+line_788,"|---|---:|---:|---:|---:|",25
+line_789,"| text 1MiB | 1 |",40
+line_790,"| text 1MiB | 6 |",40
+line_791,"| text 1MiB | 9 |",40
+line_792,"| binary 1MiB | 1/6/9 |",60
+line_793,"| repetitive 1MiB | 6 |",46
+line_794,"| mixed 1MiB | 1 |",42
+line_795,"| mixed 1MiB | 6 |",42
+line_796,"| mixed 1MiB | 9 |",43
+line_797,"| large 8MiB | 6 |",43
+line_798,"",0
+line_799,"Before this pass: text level 6",59
+line_800,"8×–11×. Now text/repetitive/large/binary meet or beat",61
+line_801,"≤1.3× threshold; **mixed is still out**",71
+line_802,"Remaining bottleneck in mixed: random stretches",57
+line_803,"tokenized; the level-1 hash is not",51
+line_804,"",0
+line_805,"",0
+line_806,"## Task D — Own hardware",47
+line_807,"",0
+line_808,"`src/packit/codecs/crc32_fast.nim`: CRC folding with PCLMULQDQ +",72
+line_809,"port of libdeflate's 128-bit path (MIT,",67
+line_810,"runtime detection (`__builtin_cpu_supports`) and slicing-by-8 as",64
+line_811,"fallback. `crc32`/`crc32Update` use it for ≥16",70
+line_812,"depend on libdeflate for CRC (it",66
+line_813,"",0
+line_814,"16 MiB, `-d:release --mm:orc`, median of",57
+line_815,"",0
+line_816,"| Implementation | ms | ratio",45
+line_817,"|---|---:|---:|",15
+line_818,"| slicing-by-8 (before, `-d:packitPure`) | 10.47",59
+line_819,"| folding PCLMULQDQ/SSE (now) | 1.17",47
+line_820,"| libdeflate (reference) | 0.79 |",41
+line_821,"",0
+line_822,"Plan threshold: ≤1.2×. **Not met with",69
+line_823,"libdeflate selects VPCLMULQDQ/AVX2 (or AVX-512) on",66
+line_824,"processes 32/64 B per instruction vs",68
+line_825,"on large buffers was reverted: it",63
+line_826,"improve the measured time. Next step",64
+line_827,"AVX2 (VPCLMULQDQ) variant with the same",57
+line_828,"Validation: `tests/test_crc32_fast.nim` (differential vs slicing on",67
+line_829,"lengths 0..70001, chained states) in release/checks,",52
+line_830,"ARC/ORC and `-d:packitPure`.",28
+line_831,"",0
+line_832,"## Regression vs direct libdeflate",34
+line_833,"",0
+line_834,"`benchmarks/bench_regression.nim` (same process, same corpus):",62
+line_835,"packit/direct ratios **0.98–1.08** for compression/decompression and",70
+line_836,"**1.08** for CRC32 on 16 MiB,",66
+line_837,"1.1× time, 1.2× CRC. Default CRC32",68
+line_838,"on 64 MiB; pure slicing-by-8: ~1.7",40
+line_839,"",0
+line_840,"## Streaming (bounded memory)",29
+line_841,"",0
+line_842,"- Write: incremental `DeflateCompressor` (32 KiB",69
+line_843,"the pure backend in `startEntry/writeEntry/finishEntry`; with",67
+line_844,"vendored libdeflate, streamed input is buffered",62
+line_845,"  `finishEntry` (libdeflate has no incremental API).",52
+line_846,"- Read: `readEntryTo`/`extractAll` emit in chunks;",50
+line_847,"  `gzipCompressToStream`/`zlibCompressToStream` compress in chunks.",67
+line_848,"Gzip/zlib decompression from a `Stream` reads",65
+line_849,"decoder consumes the whole member (no",59
+line_850,"  STATUS.md).",13
+line_851,"",0
+line_852,"## Method notes",15
+line_853,"",0
+line_854,"- Median of N runs (5",68
+line_855,"  absolute numbers across different machines.",45
+line_856,"- Historical one-run synthetic benches are",66
+line_857,"acceptance references; the real-corpus bench (plan",63
+line_858,"  reference for deflate/CRC work.",33
+line_859,"",0
+line_860,"# packit",8
+line_861,"",0
+line_862,"`packit` is a Nim library for",122
+line_863,"",0
+line_864,"The project is designed around a",63
+line_865,"",0
+line_866,"- **Containers** know archive structure (entries,",102
+line_867,"- **Codecs** know compression/decompression only (bytes",71
+line_868,"- **I/O** is treated as a",129
+line_869,"",0
+line_870,"The long-term goal is to support",203
+line_871,"",0
+line_872,"## Project goal",15
+line_873,"",0
+line_874,"Build a fast, safe, and extensible",60
+line_875,"",0
+line_876,"- supports both in-memory and file/stream",52
+line_877,"- scales from small archives to",47
+line_878,"- keeps container and codec implementations",52
+line_879,"- provides clear errors and safe",86
+line_880,"- makes performance work measurable (benchmarks",62
+line_881,"",0
+line_882,"## Current status (early MVP)",29
+line_883,"",0
+line_884,"`packit` is in an early but",45
+line_885,"",0
+line_886,"### Implemented",15
+line_887,"",0
+line_888,"- **ZIP container (read/write, Phase 1",45
+line_889,"  - create ZIP archives",23
+line_890,"- open ZIP from bytes or",31
+line_891,"  - list entries",16
+line_892,"  - read/extract entries",24
+line_893,"  - extract all entries to disk",31
+line_894,"- `extractAll` copies stored entries in",66
+line_895,"- stream a single entry to",73
+line_896,"(`extractEntryTo`); deflate output is emitted in",73
+line_897,"history window instead of buffering the",55
+line_898,"- stream an entry from a",76
+line_899,"- stream an entry of unknown",70
+line_900,"`finishEntry` (data descriptor; works on non-seekable",73
+line_901,"- raw-copy entries between ZIPs without",72
+line_902,"    `readEntryRawTo`, `addRawEntry`, `copyEntriesTo`)",53
+line_903,"- append by safe rewrite (`newZipRewriteWriter`,",74
+line_904,"    `appendToZipFile`, `appendZipFile`)",39
+line_905,"- true in-place append by splicing",61
+line_906,"    (`openZ

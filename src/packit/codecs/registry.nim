@@ -11,6 +11,8 @@
 ##   -d:packitPure           pure Nim; add `-d:packitZippyDeflate`
 ##                           (+ zippy on the path) for the zippy backend
 ##   -d:packitLibdeflate     legacy alias for the system library
+## zstd: own pure-Nim codec (`zstd_pure`) by default; `-d:packitZstd`
+## selects the libzstd FFI codec (`zstd_codec`).
 ## The pure-Nim core remains available and is what `-d:packitPure`
 ## selects; see AGENTS.md ("Pure Nim by Default" was superseded by
 ## the Paso 3 decision to vendor libdeflate as the default backend).
@@ -26,6 +28,8 @@ when not defined(packitPure):
   import ./libdeflate_deflate
 when defined(packitZstd):
   import ./zstd_codec
+else:
+  import ./zstd_pure
 export codec_base
 
 proc makeCodec*(kind: CodecKind): Codec =
@@ -43,6 +47,6 @@ proc makeCodec*(kind: CodecKind): Codec =
     when defined(packitZstd):
       Codec(newZstdCodec())
     else:
-      raise packitUnsupported("No codec implementation for: ccZstd (rebuild with -d:packitZstd to enable libzstd)")
+      Codec(newPureZstdCodec())
   else:
     raise packitUnsupported("No codec implementation for: " & $kind)

@@ -1,10 +1,10 @@
 ## Optional zstd codec backend backed by system libzstd (FFI).
 ##
-## This module is optional: it is compiled only with
+## This module is an optional alternative to the own pure-Nim codec
+## (`zstd_pure`, the default). It is compiled only with
 ## `-d:packitZstd` and links against the system `libzstd`
-## (`-lzstd`, header `<zstd.h>`). The default build stays pure Nim
-## and does not depend on zstd; requesting `ccZstd` without the
-## flag raises a clear `PackitUnsupportedError` from the registry.
+## (`-lzstd`, header `<zstd.h>`); the registry then returns it for
+## `ccZstd` instead of the pure-Nim codec.
 ##
 ## It does not couple ZIP container logic to zstd: the container
 ## only sees the generic `Codec` interface (ZIP method 93).
