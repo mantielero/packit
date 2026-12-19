@@ -1,36 +1,38 @@
 # AGENTS.md
 
 ## Project Purpose
-This repository defines a **Nim** library designed to provide a unified interface for working with **archive containers** (`.zip`, and in later phases `.tar`, `.7z`, and single-stream wrappers) and **compression algorithms** (`store`, `deflate`, and in later phases `zstd`, `lzma`, `lz4`, etc.).
+This repository defines a **Nim** library designed to provide a unified interface for working with **archive containers** (`.zip`, `.tar`/`.tar.gz`, single-stream gzip/zlib; future `.7z`) and **compression algorithms** (`store`, `deflate`, own pure-Nim `zstd`; future `lzma`, `lz4`, etc.).
 
 ## Roadmap / Scope
-**Current implemented baseline (ZIP MVP):**
-- `.zip` container with `store` (0) and `deflate` (8).
-- Read/list/extract/create, CRC32 verification, path-safety checks, ZIP64 read support, lazy file-backed reads.
+**Current implemented baseline:**
+- ZIP container (read/write, ZIP64, streaming, raw-copy, append, parallel batches, ZipCrypto/WinZip AES)
+- TAR and tar.gz containers (USTAR/GNU/pax, sparse read/write, path-safety validation)
+- gzip/zlib single-stream wrappers
+- Deflate: pure-Nim codec by default; optional system libdeflate (`-d:packitLibdeflate`) or zippy (`-d:packitZippyDeflate`)
+- Zstd: own pure-Nim codec levels 1-9 (ZIP method 93), optional system libzstd (`-d:packitZstd`)
+- Path-safety checks, declared-size/limit hardening, fuzz tests, real-corpus benchmarks
 
-**Planned phases (priority order):**
-1. **Phase 0 (foundation):** `packit.nimble` packaging, CI (Linux/Windows/macOS, ARC/ORC), reproducible benchmarks (median/CSV, varied corpus).
-2. **Phase 1 (correctness + cheap perf):** fix known ZIP correctness issues, add name index, faster CRC32/SIMD path, reduce copies, make deflate backend selectable (`zippy` backend optional; decision on default backend is explicit, not hidden).
-3. **Phase 2 (architecture + streaming + ZIP64):** split ZIP module, unify parser/reader, streaming read/write APIs, ZIP64 write, constant-memory large-file handling.
-4. **Phase 3 (compatibility):** metadata/timestamps/attrs/CP437, append/raw-copy, gzip/zlib/tar.gz, encryption (AES/ZipCrypto via vetted crypto libs), zstd, symlinks.
-5. **Phase 4 (performance beyond baseline):** parallel per-entry compress/extract, optional C backend (`libdeflate`), own-deflate work only when justified.
+**Roadmap phases (status):**
+1. **Phase 0 (foundation):** `packit.nimble` packaging, CI (Linux/Windows/macOS, ARC/ORC), reproducible benchmarks (median/CSV, varied corpus) - Done.
+2. **Phase 1 (correctness + cheap perf):** ZIP correctness fixes, name index, hardware CRC32, own pure-Nim deflate codec and decompression/encoder performance - Done on x86_64 (ARM repetition pending).
+3. **Phase 2 (architecture + streaming + ZIP64):** split ZIP modules, unified parser/reader, streaming read/write APIs, ZIP64 write, constant-memory large-file handling - Done.
+4. **Phase 3 (compatibility):** metadata/timestamps/attrs/CP437, append/raw-copy, gzip/zlib/tar.gz, encryption (AES/ZipCrypto via vetted crypto libs), zstd, symlinks - Mostly done.
+5. **Phase 4 (performance beyond baseline):** parallel per-entry compress/extract, optional C backend (`libdeflate`), own-deflate work - Done (libdeflate remains opt-in; per-entry parallelism done).
 
 ## Work plan (current)
-This plan supersedes the previous policy wherever they conflict (including the default deflate backend and performance thresholds).
-
-1. **Goal:** own DEFLATE and CRC32 codecs in Nim, with speed and output size close to libdeflate. No linked or compiled C library (compiler intrinsics, system calls and Nim dependencies declared in `packit.nimble` are allowed). Do not use zippy as a default/intermediate backend (reference in benchmarks only).
-2. **Default backend:** the pure-Nim deflate codec is the default build. Vendored libdeflate remains opt-in via `-d:packitLibdeflate` (and system libdeflate via `-d:packitLibdeflateSystem`) for comparison/fallback; `-d:packitPure` is a legacy no-op. ARM repetition of the thresholds is still pending before deciding whether to retire the vendored backend.
-3. **Tasks in order:** Task 0 base (source-relative `{.compile.}` paths, `third_party` inside `src`, external-consumer CI, fixed median/CSV benchmark, docs); Task A own decompressor; Task B output size; Task C compression speed; Task D own CRC32 and libdeflate removal; Task E AES (nimcrypto) and zstd (evaluate zimstd), independent.
+1. **Goal:** own DEFLATE and CRC32 codecs in Nim, with speed and output size close to libdeflate. Default builds compile no C library (compiler intrinsics, system calls and Nim dependencies declared in `packit.nimble` are allowed). Do not use zippy as a default/intermediate backend (reference in benchmarks only).
+2. **Default backend:** the pure-Nim deflate codec is the default build. System libdeflate remains opt-in via `-d:packitLibdeflate` (legacy alias `-d:packitLibdeflateSystem`) for comparison/fallback; zippy is opt-in via `-d:packitZippyDeflate`. `-d:packitPure` is a legacy no-op. ARM repetition of the thresholds is still pending.
+3. **Tasks in order:** Task 0 base (source-relative paths, external-consumer CI, fixed median/CSV benchmark, docs); Task A own decompressor; Task B output size; Task C compression speed; Task D own CRC32; Task E AES (nimcrypto) and zstd, independent.
 4. **Rules:** one commit/PR per step with `nimble test` green (ARC/ORC); no performance change without before/after figures; publish with `-d:release` (danger as reference only) and repeat on ARM before declaring a threshold met; input data is untrusted (packit errors, not `doAssert`/compiler checks); never relax size limits or path/symlink validation; do not hand-roll crypto; do not lower thresholds.
 
 ### Progress (2026-12-18, re-measured on AMD Ryzen 7 5800H x86_64)
 
 | Task | State | Evidence |
 |---|---|---|
-| 0 base | Done | `third_party` moved to `src/packit/third_party`; source-relative `{.compile.}` paths (consumer compile from an empty dir verified); fixed median/CSV codec baseline (`benchmarks/bench_codec_baseline.nim` + `baseline_codec_release_orc.csv`); external-consumer CI step. |
+| 0 base | Done | Source-relative compile paths (consumer compile from an empty dir verified); fixed median/CSV codec baseline (`benchmarks/bench_codec_baseline.nim` + `baseline_codec_release_orc.csv`); external-consumer CI step. Vendored third-party sources were removed once pure Nim became the default and libdeflate became a system opt-in. |
 | 0 real-corpus (plan v3) | Done | Deterministic >= 8 MB corpus builder (`benchmarks/make_corpus.nim`, output gitignored under `benchmarks/corpus/`) and corrected real-corpus benchmark (`benchmarks/bench_real_corpus.nim`, median 9, per-file/per-class geo mean, joint time+size gate): libdeflate reference uses exact-size + preallocated output (`decompressInto`), packit uses `inflateInto` with known `maxOut`. Added `benchmarks/bench_inflate_direct.nim` (direct inflate reference), `benchmarks/bench_inflate_stream_corpus.nim` (InflateStream over real corpus), `benchmarks/profile.sh` (callgrind). Property test `tests/test_limited_lengths_property.nim`. Synthetic benches remain stress-only. |
-| A decompressor | Not met (real data) | `inflate_fast.nim` fast core used by whole-buffer and incremental paths; `inflateInto`/`inflateFastInto` added (caller-preallocated). Plan-v3 direct measurement (exact-size, preallocated, both sides, 2026-12-17): `text.nim.md` 3.39x, `binary.bin` 2.99x, `data.json` 3.41x, `sources.tar` 3.60x vs libdeflate; real-corpus geo mean dec 2.94x/2.91x/2.81x (L1/L6/L9). `InflateStream` real-corpus: 1.56x (already.gz) up to 10.60x (text.nim.md). Previous ~1.0-1.1x/<=1.2x claim was based on synthetic/mis-measured reference and is superseded. Fixed: `inflateFastBlock` applied `maxOut` to total window length (incl. history) instead of new output bytes. Task 1 structural decode pass still required. |
-| A fast2 (plan v3.1 T1 1a-1d, A1 integrated) | Whole-buffer known-size path integrated and validated; 1.6x milestone met, 1.2x not declared per class; incremental pending | `src/packit/codecs/inflate_fast2.nim` (`inflateFast2`/`inflateFast2Into`, known output size) wired into `inflateInto(input,dst,maxOut,expectedSize)` and `DeflateCodec.decompress/decompressInto` when `opts.expectedSize > 0`; reference decoder remains fallback/oracle; tables are per-call/gcsafe. Core: zero-padded input, 64-bit LSB reader, reusable tables, entries with extra-bit counts + flags, libdeflate-style fast loop (preloaded litlen, 3 fast literals/refill), unrolled match copies, doubling table fill, local checks pragma with explicit Packit validations. Integrated real-corpus bench `bench_inflate_fast2`/`bench_inflate_direct`/`bench_real_corpus` (median 9, release/ORC, exact-size preallocated both sides; zippy reference included, 2026-12-18): overall geo mean dec 1.13/1.14/1.13x (L1/L6/L9), per-class 1.02-1.19x integrated (direct 1.03-1.20x, text L6 at 1.20x boundary, so 1.2x meta not declared per class/ARM); direct bench 1.15-1.28x at L6 (was 3.06-3.82x); old real-corpus overall 2.94/2.91/2.81x. Callgrind text 8.73 Ir/B (0.066 Bcm/B) vs libdeflate 7.08/0.062; binary 13.87/0.126 vs 10.74/0.116. Memory (text L6 VmHWM): 12,100 KB vs baseline 10,516 / libdeflate 10,528 / zippy 26,960. Validation: `tests/test_inflate_fast2.nim` (ORC+ARC, release/checks-enabled, pure mode), full `nimble test` ORC, ARC decoder suites, integrated differential fuzz vs libdeflate/reference (valid, truncations, 4000 mutations, 3000 junk) in release/debug; CI runs the test in the default pure mode and with the libdeflate backend. Incremental/sink/unknown-size integration is Task A2 below; ARM pending. Current snapshot in `PERFORMANCE.md`, history in `PERFORMANCE_HISTORY.md`. |
+| A initial fast inflate (superseded) | Superseded by fast2/A1/A2 | `inflate_fast.nim` was the initial fast core; its earlier real-corpus baseline (~2.9x vs libdeflate) is superseded by fast2/A1/A2 below. `inflate_fast.nim` and the reference decoder remain fallback/oracle. |
+| A fast2 (plan v3.1 T1 1a-1d, A1 integrated) | Whole-buffer known-size path integrated and validated; 1.6x milestone met, 1.2x meta not declared per class/ARM; incremental/sink covered by A2 | `src/packit/codecs/inflate_fast2.nim` (`inflateFast2`/`inflateFast2Into`, known output size) wired into `inflateInto(input,dst,maxOut,expectedSize)` and `DeflateCodec.decompress/decompressInto` when `opts.expectedSize > 0`; reference decoder remains fallback/oracle; tables are per-call/gcsafe. Core: zero-padded input, 64-bit LSB reader, reusable tables, entries with extra-bit counts + flags, libdeflate-style fast loop (preloaded litlen, 3 fast literals/refill), unrolled match copies, doubling table fill, local checks pragma with explicit Packit validations. Integrated real-corpus bench `bench_inflate_fast2`/`bench_inflate_direct`/`bench_real_corpus` (median 9, release/ORC, exact-size preallocated both sides; zippy reference included, 2026-12-18): overall geo mean dec 1.13/1.14/1.13x (L1/L6/L9), per-class 1.02-1.19x integrated (direct 1.03-1.20x, text L6 at 1.20x boundary, so 1.2x meta not declared per class/ARM); direct bench 1.15-1.28x at L6. Callgrind text 8.73 Ir/B (0.066 Bcm/B) vs libdeflate 7.08/0.062; binary 13.87/0.126 vs 10.74/0.116. Memory (text L6 VmHWM): 12,100 KB vs baseline 10,516 / libdeflate 10,528 / zippy 26,960. Validation: `tests/test_inflate_fast2.nim` (ORC+ARC, release/checks-enabled, default pure), full `nimble test` ORC, ARC decoder suites, integrated differential fuzz vs libdeflate/reference (valid, truncations, 4000 mutations, 3000 junk) in release/debug; CI runs the test in the default pure mode and with the libdeflate backend. Current snapshot in `PERFORMANCE.md`, history in `PERFORMANCE_HISTORY.md`. |
 | A2 incremental inflate_fast2 integration | Done on x86_64; ARM/thresholds pending | New persistent resumable exact core `src/packit/codecs/inflate_state.nim` reusing fast2 tables/builder/entry encoding/match copy: exact chunk-aware 64-bit reader (real-bit refill; NeedInput suspend vs malformed PackitError), persistent `pos`/`buf`/`cnt` + reusable `Fast2Tables` + one contiguous 32 KiB history/pending window with amortized sink flush, symbol-boundary snapshot/resume (no whole-block re-decode, no per-block full input copy, no input pointer retained across calls), stored/fixed/dynamic + BFINAL/stream-end, unknown-size growable output. Wired into `InflateStream`, `inflateToSinkConsumed` and unknown-size `inflateInto`; gzip/zlib stream+sink and ZIP extraction flow through those. Known-size `inflateFast2Into` (A1) is untouched; `inflate_fast.nim` + reference remain fallback/oracle. New `tests/test_inflate_incremental.nim`: 1-byte/odd chunks, two-feed resume after every byte cut, prefix-only truncation, bit/block-type transitions, history/matches across flush boundaries, empty/final blocks, output limits, mutation/junk differential vs reference; full `nimble test` ORC and ARC key decoder/stream/fuzz suites green. Committed `bench_inflate_stream_corpus.nim` (64 KiB chunks, median 9, release/ORC, vs libdeflate): InflateStream geo ratio 6.60x -> 4.79x after the persistent core; after the `fastSymbols` path (whole-symbol decode while >= 8 real input bytes remain, symbol-boundary snapshot fallback) it is **2.13x** on this machine (text 2.41x, already.gz 1.86x, binary 1.93x, data.csv 2.11x, data.json 2.37x, sources.tar 2.18x). 1-byte/4 KiB/whole-input feeds improve much more (block rollback and per-block copy removed; covered by the new tests). Known-size fast2 stays ~1.13-1.15x vs libdeflate (no A1 regression). ARM and final A per-class/meta thresholds still pending. |
 | Security: declared-size hardening | Done | Validate configured limits and DEFLATE max expansion (1032x + slack) before allocating in libdeflate/pure/fast2/zippy; exact buffers use `newSeqUninit`; zstd forged content size checked/streamed; tar sparse/segment and zip ratio-overflow guards; tests include forged 2.5 GB central-directory entry (sequential, codec-level, parallel) and forged zstd header. Gzip ISIZE is not used for preallocation. |
 | B output size | Done on x86_64 real corpus | Rewritten `deflate_dyn.nim` on top of `deflate_huff`/`deflate_mf`/`deflate_enc` (fastest/greedy/lazy/lazy2, hash chains + row hash, exact stored/fixed/dynamic, length-limited Huffman): output is byte-identical to libdeflate over all 54 real-corpus file/level cells, size geo mean 1.000x (L1/L6/L9). ARM repetition pending. |
@@ -41,7 +43,7 @@ This plan supersedes the previous policy wherever they conflict (including the d
 
 ### Next steps (planned)
 
-1. **Task A/B/C/D on x86_64 (next: ARM repetition):** tasks A1/A2 (known-size fast2 and persistent incremental `inflate_state` with `fastSymbols`), B/C (rewritten deflate encoder: byte-identical output, time geo 1.10/1.12/1.13x) and D (VPCLMULQDQ/AVX2 CRC: 1.15x real corpus / 1.07x 16 MiB) meet their thresholds on this machine except the 1.2x decoder boundary (text L6 1.19-1.20x). Remaining: repeat A/B/C/D figures on ARM before declaring thresholds met; then decide on retiring libdeflate. `inflate_fast.nim` and the reference decoder stay as fallback/oracle.
+1. **Task A/B/C/D on x86_64 (next: ARM repetition):** tasks A1/A2 (known-size fast2 and persistent incremental `inflate_state` with `fastSymbols`), B/C (rewritten deflate encoder: byte-identical output, time geo 1.10/1.12/1.13x) and D (PCLMULQDQ/SSE4.1 + VPCLMULQDQ/AVX2 + VPCLMULQDQ/AVX-512VL CRC: 1.15x real corpus / 1.07x 16 MiB on this host) meet their thresholds on this machine except the 1.2x decoder boundary (text L6 1.19-1.20x). Remaining: repeat A/B/C/D figures on ARM before declaring thresholds met. `inflate_fast.nim` and the reference decoder stay as fallback/oracle.
 2. **Task E:** AES done. Own zstd codec integrated; remaining: close the cells above threshold on the current Linux libzstd reference (`already.gz` L1/L2, `binary.bin` L1/L3/L4, `data.csv` L1/L2 time; `data.json` L1/L2 size; decoder 1.46-1.49x), constant-memory streaming (Z4), `.tar.zst`, ARM figures.
 
 ### Workflow notes (agent sessions)
@@ -67,16 +69,15 @@ Do not claim unsupported features as implemented. When adding a feature, convert
 3. **Modular Backends (pure-Nim default, libdeflate opt-in):**
    - The default deflate backend is the **pure-Nim codec** (`deflate.nim`),
      needing no C library or system package.
-   - Vendored libdeflate 1.26 under `src/packit/third_party/libdeflate/`
-     is opt-in with `-d:packitLibdeflate` (compiled statically via
-     `{.compile.}`); `-d:packitLibdeflateSystem` links the system
-     `-ldeflate` instead.
+   - System libdeflate is opt-in with `-d:packitLibdeflate` (legacy alias
+     `-d:packitLibdeflateSystem`): it links `-ldeflate`/`libdeflate.lib`
+     and requires the system headers/library.
    - Zippy is selected with `-d:packitZippyDeflate` (+ zippy on the path);
      `-d:packitPure` is accepted as a legacy no-op. Precedence when several
      flags are given: libdeflate > zippy > pure. Selection lives in
      `registry.makeCodec`; containers/codecs stay decoupled.
    - Isolate external adapters or bindings (C/Rust/system CLI tools) behind submodules or compile-time flags (`-d:...`), never as hidden requirements in the core library.
-   - External pure-Nim dependencies are allowed only when declared explicitly (e.g. `.nimble`) and kept behind clear module boundaries; default-backend policy changes must be documented (see `src/packit/third_party/libdeflate/VENDORED.md`).
+   - External pure-Nim dependencies are allowed only when declared explicitly (e.g. `.nimble`) and kept behind clear module boundaries; default-backend policy changes must be documented.
 
 4. **Modularity and File Size:**
    - Keep modules cohesive and focused (ideally around **400–600 lines** per file where practical; split modules early rather than creating large monolithic files that are difficult to audit and test).
@@ -89,25 +90,26 @@ Do not claim unsupported features as implemented. When adding a feature, convert
 
 ---
 
-## Planned Directory Structure
+## Directory Structure
 ```text
 src/
 ├── packit.nim                 # Public facade and re-exports
 └── packit/
-    ├── errors.nim             # Custom error types and clear error messages
-    ├── types.nim              # Enums (ContainerKind, CodecKind), EntryInfo, options
-    ├── io.nim                 # Read/write abstractions and helpers
+    ├── errors.nim, types.nim, io.nim, names.nim, fsutil.nim, cp437.nim
     ├── codecs/
-    │   ├── codec_base.nim     # Common codec interfaces and contracts
-    │   ├── store.nim          # Uncompressed method (Store)
-    │   └── deflate.nim        # DEFLATE (pure Nim / adapters)
+    │   ├── codec_base.nim, registry.nim, store.nim
+    │   ├── deflate*.nim, inflate*.nim, libdeflate_deflate.nim,
+    │   │   zippy_deflate.nim, crc32_fast.nim
+    │   └── zstd_*.nim
     ├── containers/
-    │   ├── container_base.nim # Common container interface
-    │   └── zip.nim            # ZIP container (to be split into zip/* as it grows)
-    └── backends/
-        └── pure_nim.nim       # Base pure-Nim implementation
+    │   ├── container_base.nim
+    │   ├── zip*.nim, zip_aes.nim, zip_crypto.nim, zip_parallel.nim,
+    │   │   zip_ranges.nim
+    │   ├── tar.nim, gzip.nim, zlib.nim
+    │   └── ...
+    └── backends/pure_nim.nim
 tests/
-├── data/                      # Fixtures by container/source
+├── data/                      # Fixtures (zip2, zstd, zip_aes, metadata, ...)
 ├── helpers/
 └── test_*.nim
 benchmarks/

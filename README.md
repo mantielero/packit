@@ -67,8 +67,8 @@ notes are in `AGENTS.md`.
 - **Compression methods**
   - `store` (no compression)
   - `deflate` — own pure-Nim encoder/decoder by default; opt in to
-    vendored libdeflate with `-d:packitLibdeflate`, system libdeflate with
-    `-d:packitLibdeflateSystem`, or zippy with `-d:packitZippyDeflate`
+    system libdeflate with `-d:packitLibdeflate` (legacy alias
+    `-d:packitLibdeflateSystem`), or zippy with `-d:packitZippyDeflate`
   - `zstd` — own pure-Nim codec, levels 1-9 (ZIP method 93);
     `-d:packitZstd` selects the system libzstd FFI backend instead
   - pure-Nim deflate internals: rewritten encoder (fastest/greedy/lazy/
@@ -95,9 +95,9 @@ notes are in `AGENTS.md`.
 - **Deflate backends (explicit, documented in AGENTS.md)**
   - default: pure-Nim deflate (`src/packit/codecs/deflate.nim`), no C
     library or system package required
-  - `-d:packitLibdeflate`: vendored libdeflate 1.26 compiled statically,
-    sources under `src/packit/third_party/libdeflate`
-  - `-d:packitLibdeflateSystem`: link the system `-ldeflate`
+  - `-d:packitLibdeflate`: link system libdeflate (`-ldeflate` /
+    `libdeflate.lib`; requires the system headers/library)
+  - `-d:packitLibdeflateSystem`: legacy alias for the same system backend
   - `-d:packitZippyDeflate`: zippy backend (add zippy to the path)
   - `-d:packitPure`: legacy no-op (pure Nim is the default)
 
@@ -121,7 +121,7 @@ notes are in `AGENTS.md`.
 
 On the real corpus (`benchmarks/corpus`) versus libdeflate, zippy and
 zip2-rs (the default build uses the own pure-Nim deflate codec;
-`-d:packitLibdeflate` selects the vendored libdeflate backend):
+`-d:packitLibdeflate` selects the system libdeflate backend):
 
 - own deflate encoder: output is byte-identical to libdeflate (1.000x
   size) and compression time is ~1.10-1.13x at L1/L6/L9;
@@ -137,8 +137,8 @@ ARM repetition is still pending before declaring thresholds met.
 
 ## Not implemented yet / roadmap
 
-- repeat the deflate/CRC performance thresholds on ARM, then decide
-  whether to retire the opt-in vendored libdeflate backend;
+- repeat the deflate/CRC performance thresholds on ARM; system
+  libdeflate remains an optional comparison backend;
 - incremental deflate write streaming is currently for the pure-Nim
   backend (level > 0): libdeflate, zippy and level 0 buffer until
   `finishEntry`; gzip/zlib streaming APIs also buffer compressed input;
@@ -241,6 +241,9 @@ Optional extras:
 # WinZip AES (pure-Nim nimcrypto dependency)
 nimble install nimcrypto
 nim c -r --mm:orc -d:packitAes --path:src tests/test_encryption.nim
+
+# System libdeflate backend (headers + libdeflate library required)
+nim c -r --mm:orc -d:packitLibdeflate --path:src tests/test_libdeflate.nim
 
 # zstd oracle tests use the system libzstd when present (PACKIT_LIBZSTD);
 # they skip oracle checks when the library is not available.

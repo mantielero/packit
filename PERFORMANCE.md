@@ -12,7 +12,7 @@ Measured 2026-12-18 on Linux x86_64:
 - CPU: AMD Ryzen 7 5800H (Zen3), 8 cores / 16 threads, 16 MiB L3 cache
 - RAM: 13 GiB; kernel `7.3.4-arch1-1`
 - Nim 2.2.14, `-d:release --mm:orc`, median of 9 runs unless noted
-- References: vendored libdeflate 1.26 (opt-in with
+- References: system libdeflate 1.26 (opt-in with
   `-d:packitLibdeflate`), zippy 0.10.20, zip2-rs 2.6.1 (`zip = 2`,
   `--release`), system libzstd 1.5.7
 
@@ -21,8 +21,8 @@ Ratios are time ratios (lower is better); size ratios are output bytes /
 libdeflate output bytes.
 
 Packit's default deflate backend is the own pure-Nim codec
-(`deflate.nim` / `inflate_fast2`); vendored libdeflate is opt-in with
-`-d:packitLibdeflate` (system libdeflate with `-d:packitLibdeflateSystem`).
+(`deflate.nim` / `inflate_fast2`); system libdeflate is opt-in with
+`-d:packitLibdeflate` (legacy alias `-d:packitLibdeflateSystem`).
 
 ## Unified real-corpus comparison vs libdeflate
 
@@ -189,7 +189,7 @@ nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" benchmarks/bench_real_co
 ## ZIP end-to-end — real corpus (packit vs zip2-rs, single run each)
 
 `benchmarks/bench_zip_compare.nim` (packit with `-d:packitLibdeflate`,
-vendored libdeflate) and `benchmarks/zip2bench_main.rs` (Rust
+system libdeflate) and `benchmarks/zip2bench_main.rs` (Rust
 `zip = 2`, `--release`). Both archives contain all 6 non-empty
 `benchmarks/corpus` files.
 

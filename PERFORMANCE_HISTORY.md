@@ -5,7 +5,7 @@ of `packit`. For the current concise comparison snapshot (packit,
 libdeflate, zippy, zip2-rs), see `PERFORMANCE.md`.
 
 Performance baseline for `packit`, updated to the current state
-(pure-Nim deflate by default, vendored libdeflate opt-in with
+(pure-Nim deflate by default, system libdeflate opt-in with
 `-d:packitLibdeflate`, zero-copy mmap reads, per-entry parallelism).
 
 > **Real-data criterion (plan v2).** The synthetic tables below are
@@ -20,7 +20,7 @@ Performance baseline for `packit`, updated to the current state
 > each section; the current snapshot (2026-12-18, AMD Ryzen 7 5800H) was
 > re-measured with the commands shown and supersedes earlier values for
 > the current code. The official versioned artifact is
-> `benchmarks/baseline_release_orc.csv` (vendored-libdeflate baseline,
+> `benchmarks/baseline_release_orc.csv` (libdeflate baseline,
 > median of 5).
 
 ## Environment (current session)
@@ -31,7 +31,7 @@ Performance baseline for `packit`, updated to the current state
 - Nim: `2.2.14`
 - Flags: `-d:release --mm:orc` (+ `--threads:on` where noted)
 - Deflate backends: pure Nim (default) · `-d:packitLibdeflate`
-  (vendored libdeflate 1.26; `-d:packitLibdeflateSystem` for system) ·
+  (system libdeflate 1.26; `-d:packitLibdeflateSystem` legacy alias) ·
   zippy 0.10.20 (`-d:packitZippyDeflate`)
 - Zstd reference: system libzstd 1.5.7 (`libzstd.so.1`)
 - Rust reference: `zip = 2` (zip-rs 2.6.1) via `benchmarks/zip2bench_*.rs`, `cargo --release`
@@ -41,7 +41,8 @@ Performance baseline for `packit`, updated to the current state
 Corpus: `benchmarks/make_corpus.nim` (9.6 MB total: Nim/Markdown/C/H
 text, a compiled executable, derived JSON/CSV, a sources tar, and a
 gzip-compressed file). Same machine as above, `-d:release --mm:orc`,
-Nim 2.2.14, libdeflate vendored 1.26 in the same process. Command:
+Nim 2.2.14, libdeflate 1.26 in the same process (system opt-in backend
+when rebuilding with `-d:packitLibdeflate`). Command:
 
 ```bash
 nim c -r benchmarks/make_corpus.nim
@@ -82,7 +83,7 @@ remain stress tests only.
 ## How to reproduce
 
 ```bash
-# Official baseline (vendored libdeflate) -> versioned artifact
+# Official baseline (libdeflate backend) -> versioned artifact
 nim c -r -d:release --mm:orc -d:packitLibdeflate --path:src benchmarks/bench_baseline.nim --runs:5 --csv:benchmarks/baseline_release_orc.csv
 
 # Baseline in default pure mode and with zippy (same corpus)
@@ -95,7 +96,7 @@ nim c -r -d:release --mm:orc -d:packitLibdeflate --path:src benchmarks/bench_zip
 nim c -r -d:release --mm:orc -d:packitLibdeflate --path:src benchmarks/bench_zip_selective.nim
 # zip2: copy benchmarks/zip2bench_main.rs (or _selective.rs) into a cargo project and `cargo run --release`
 
-# Parallelism (requires threads; default pure, add -d:packitLibdeflate for vendored)
+# Parallelism (requires threads; default pure, add -d:packitLibdeflate for libdeflate)
 nim c -r -d:release --mm:orc --threads:on --path:src benchmarks/bench_parallel.nim
 nim c -r -d:release --mm:orc --threads:on -d:packitLibdeflate --path:src benchmarks/bench_parallel.nim
 
@@ -107,7 +108,7 @@ ZIPPY=$(nimble path zippy | head -n1)
 nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" benchmarks/bench_inflate_fast2.nim
 ```
 
-## Official baseline (median of 5) — vendored libdeflate (`-d:packitLibdeflate`)
+## Official baseline (median of 5) — libdeflate (`-d:packitLibdeflate`)
 
 `write` / `read+extract` in ms; `open+list` omitted (sub-ms in every
 case). Measured 2026-12-18 on this machine.
@@ -128,7 +129,7 @@ large-entry cases. The parallel bench covers that profile.
 
 ## Same cases, three backends (median of 5, ms)
 
-| deflate-6 case | Vendored (`-d:packitLibdeflate`) | Pure Nim (default) | zippy |
+| deflate-6 case | libdeflate (`-d:packitLibdeflate`) | Pure Nim (default) | zippy |
 |---|---:|---:|---:|
 | text 1MiB write | 1.84 | 1.77 | 1.29 |
 | text 1MiB read | 0.14 | 0.14 | 0.20 |
@@ -140,8 +141,8 @@ large-entry cases. The parallel bench covers that profile.
 | mixed 64KiB×20 archive | 681,542 B | 681,542 B | 681,642 B |
 
 Reading: after the rewritten encoder, the pure backend (now the default
-build) matches the vendored backend in decompression and archive size
-(identical output on these cases) and is close in write time; vendored
+build) matches the libdeflate backend in decompression and archive size
+(identical output on these cases) and is close in write time; system
 libdeflate is opt-in with `-d:packitLibdeflate`. zippy is fastest on the
 highly compressible write cases but produces slightly larger archives.
 
@@ -161,7 +162,7 @@ Kept as history; the current real-corpus ZIP comparison is in
 | 1MiB ×5 store | packit | 2.58 | 2.06 | 5,243,382 |
 | 1MiB ×5 store | zip2 | 2.39 | 0.78 | 5,243,382 |
 
-With the vendored backend, packit stays within ~1.0–1.2× of zip2 on
+With the libdeflate backend, packit stays within ~1.0–1.2× of zip2 on
 deflate writes and ahead on deflate reads for these cases; for
 `store` reads it still pays the range-based path against zip2's
 direct access (2.06 vs 0.78 ms). One run per case in
@@ -194,9 +195,9 @@ median of 5, 8 cores / 16 threads, 2026-12-18). Notation:
 
 | Case | Backend | Write | Read |
 |---|---|---:|---:|
-| mixed 64KiB×40 | vendored | 13.37 → 1.82 ms (7.3×) | 3.06 → 0.65 ms (4.7×) |
-| random 256KiB×16 | vendored | 37.17 → 5.16 ms (7.2×) | 0.96 → 1.15 ms (0.8×) |
-| text 1MiB×8 | vendored | 14.87 → 3.92 ms (3.8×) | 1.20 → 1.77 ms (0.7×) |
+| mixed 64KiB×40 | libdeflate | 13.37 → 1.82 ms (7.3×) | 3.06 → 0.65 ms (4.7×) |
+| random 256KiB×16 | libdeflate | 37.17 → 5.16 ms (7.2×) | 0.96 → 1.15 ms (0.8×) |
+| text 1MiB×8 | libdeflate | 14.87 → 3.92 ms (3.8×) | 1.20 → 1.77 ms (0.7×) |
 | mixed 64KiB×40 | pure | 15.48 → 2.31 ms (6.7×) | 3.20 → 0.75 ms (4.3×) |
 | random 256KiB×16 | pure | 41.74 → 6.35 ms (6.6×) | 1.02 → 1.22 ms (0.8×) |
 | text 1MiB×8 | pure | 15.04 → 4.23 ms (3.6×) | 1.29 → 1.98 ms (0.7×) |
@@ -490,7 +491,7 @@ measured on 64 MiB; pure slicing-by-8 ~1.7 GB/s.
 
 - Write: incremental `DeflateCompressor` (32 KiB circular window) for
   the pure backend in `startEntry/writeEntry/finishEntry`; with the
-  vendored libdeflate, streamed input is buffered per entry in
+  libdeflate backend, streamed input is buffered per entry in
   `finishEntry` (libdeflate has no incremental API).
 - Read: `readEntryTo`/`extractAll` emit in chunks;
   `gzipCompressToStream`/`zlibCompressToStream` compress in chunks.
