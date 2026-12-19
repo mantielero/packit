@@ -164,22 +164,13 @@ const Crc32Tables* = makeCrc32Tables()
 const Crc32Table* = Crc32Tables[0]
 
 when defined(packitLibdeflate) or defined(packitLibdeflateSystem):
-  # Fast CRC via vendored/system libdeflate (same build selection as
-  # the deflate codec in libdeflate_deflate.nim). Declared here to
-  # avoid an io -> codecs import cycle.
-  when defined(packitLibdeflateSystem):
-    when defined(windows):
-      {.passL: "libdeflate.lib".}
-    else:
-      {.passL: "-ldeflate".}
+  # Fast CRC fallback via system libdeflate (same opt-in as the deflate
+  # codec in libdeflate_deflate.nim). Declared here to avoid an
+  # io -> codecs import cycle.
+  when defined(windows):
+    {.passL: "libdeflate.lib".}
   else:
-    const libdeflateRoot = currentSourcePath().parentDir() & "/third_party/libdeflate"
-    {.passC: "-I" & libdeflateRoot.}
-    {.compile: "third_party/libdeflate/lib/crc32.c".}
-    when defined(amd64) or defined(i386):
-      {.compile: "third_party/libdeflate/lib/x86/cpu_features.c".}
-    elif defined(arm64) or defined(arm):
-      {.compile: "third_party/libdeflate/lib/arm/cpu_features.c".}
+    {.passL: "-ldeflate".}
   proc cLibdeflateCrc32(crc: cuint; buf: ptr byte; len: csize_t): cuint
     {.cdecl, importc: "libdeflate_crc32", header: "libdeflate.h".}
 
@@ -213,8 +204,9 @@ proc crc32*(data: openArray[byte]; start: uint32 = 0'u32): uint32 =
   ##
   ## Prefers the hardware folding path (PCLMULQDQ/SSE4.1/VPCLMULQDQ,
   ## detected at runtime) for >=16 bytes; otherwise falls back to
-  ## libdeflate_crc32 when that backend is enabled (`-d:packitLibdeflate`
-  ## or `-d:packitLibdeflateSystem`), or slicing-by-8 in the default build.
+  ## libdeflate_crc32 when the system libdeflate backend is enabled
+  ## (`-d:packitLibdeflate` or `-d:packitLibdeflateSystem`), or
+  ## slicing-by-8 in the default build.
   var c = not start
   if crc32HardwareAvailable() and data.len >= 16:
     c = crc32HardwareFeed(c, data)

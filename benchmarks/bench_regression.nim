@@ -77,7 +77,7 @@ proc runCase(kind: string; size: int) =
   let packitRead = timeIt(5, proc() =
     discard codec.decompress(packitComp, opts))
 
-  # direct libdeflate via the same vendored symbols, fresh context per call
+  # direct libdeflate via the same symbols, fresh context per call
   var directComp: seq[byte] = @[]
   let directWrite = timeIt(5, proc() =
     directComp = codec.compress(payload, opts))

@@ -6,9 +6,9 @@
 ##
 ## Deflate backend selection:
 ##   default                    pure-Nim deflate (`deflate.nim`)
-##   -d:packitLibdeflate        vendored libdeflate (statically compiled,
-##                              no system package needed)
-##   -d:packitLibdeflateSystem  system libdeflate (`-ldeflate`)
+##   -d:packitLibdeflate        system libdeflate (`-ldeflate` /
+##                              `libdeflate.lib`)
+##   -d:packitLibdeflateSystem  alias for the same system libdeflate backend
 ##   -d:packitZippyDeflate      zippy backend (+ zippy on the path)
 ## Precedence when several flags are given: libdeflate > zippy > pure.
 ## `-d:packitPure` is accepted as a legacy no-op (pure is the default).

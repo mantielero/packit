@@ -1,9 +1,9 @@
 ## libdeflate backend tests.
 ##
-## `-d:packitLibdeflate` (vendored) and `-d:packitLibdeflateSystem`
-## exercise the C backend through the generic Codec interface. The
-## default build uses pure-Nim deflate; `-d:packitZippyDeflate` selects
-## zippy.
+## `-d:packitLibdeflate` (system libdeflate) and the legacy alias
+## `-d:packitLibdeflateSystem` exercise the C backend through the generic
+## Codec interface. The default build uses pure-Nim deflate;
+## `-d:packitZippyDeflate` selects zippy.
 
 import std/unittest
 import std/os

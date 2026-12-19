@@ -19,8 +19,8 @@ const
   MinTotal = 8 * 1024 * 1024
 
 proc collectSources(root: string): seq[string] =
-  ## Sorted list of text sources under root (Nim, Markdown and the
-  ## vendored C/headers), excluding generated corpus/session dirs.
+  ## Sorted list of text sources under root (Nim, Markdown and
+  ## C/headers), excluding generated corpus/session dirs.
   for f in walkDirRec(root):
     if f.splitFile.ext in [".nim", ".md", ".c", ".h"] and
        "corpus" notin f and ".commandcode" notin f and

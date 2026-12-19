@@ -1,8 +1,8 @@
 ## Differential and robustness tests for the own DEFLATE encoder
 ## (`deflate_dyn`/`deflate_mf`/`deflate_enc`/`deflate_huff`).
 ##
-## The encoder follows libdeflate's algorithms, so with the vendored
-## backend linked the compressed bytes must be identical at every level.
+## The encoder follows libdeflate's algorithms, so with the system
+## libdeflate backend enabled the compressed bytes must be identical at every level.
 ## Always: the output must roundtrip through the reference decoder and
 ## the output bound (`compressBound`) must hold. The hot paths run with
 ## runtime checks disabled, so inputs stress block boundaries, the

@@ -133,13 +133,13 @@ jobs:
       - name: Install libdeflate
         run: sudo apt-get update && sudo apt-get install -y libdeflate-dev
 
-      - name: Run tests with system libdeflate backend
+      - name: Run tests with libdeflate backend (alias flag)
         shell: bash
         run: |
           set -e
           nim c -r --mm:orc -d:packitLibdeflateSystem --path:src tests/test_libdeflate.nim
 
-      - name: Run tests with vendored libdeflate backend
+      - name: Run differential tests with libdeflate backend
         shell: bash
         run: |
           set -e
@@ -175,6 +175,9 @@ jobs:
         with:
           nim-version: '2.2.4'
           repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install libdeflate
+        run: sudo apt-get update && sudo apt-get install -y libdeflate-dev
 
       - name: Regression benchmark vs direct libdeflate (ratios gated)
         shell: bash

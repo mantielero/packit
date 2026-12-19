@@ -1,8 +1,8 @@
 ## Task B tests: size-aware dynamic/fixed/stored compressor.
 ##
 ## Verifies that `deflateDynCompress` output roundtrips through the
-## reference decoder, the fast decoder, and libdeflate (when the
-## vendored backend is linked), at levels 1/6/9, and records the
+## reference decoder, the fast decoder, and libdeflate (when the system
+## backend is enabled), at levels 1/6/9, and records the
 ## size ratios from `benchmarks/bench_codec_baseline.nim` corpus.
 import std/[unittest, random]
 import packit

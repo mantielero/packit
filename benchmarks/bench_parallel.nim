@@ -3,6 +3,7 @@
 ## Reproduces the numbers quoted in PERFORMANCE_HISTORY.md:
 ##   nim c -r -d:release --mm:orc --threads:on --path:src benchmarks/bench_parallel.nim
 ##   nim c -r -d:release --mm:orc --threads:on -d:packitLibdeflate --path:src benchmarks/bench_parallel.nim
+##   (the second command requires system libdeflate; default is pure Nim)
 ##
 ## Cases: mixed/text/random multi-entry archives, sequential vs
 ## workers=8, median of 5. Also checks linear scaling of the
