@@ -1,6 +1,6 @@
 # packit status
 
-Last updated: 2026-12-18
+Last updated: 2026-12-22
 
 This file tracks roadmap progress. See `AGENTS.md` for the phases and
 `README.md` for user-facing capabilities.
@@ -14,6 +14,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 | 2. Architecture, streaming, ZIP64 | Done |
 | 3. Compatibility (metadata, gzip/tar, encryption, zstd) | Mostly done |
 | 4. Parallelism / optional C backends | Done (opt-in libdeflate + per-entry parallelism) |
+| XZ stream format (pure Nim) | Implemented (levels 0-9, checks, filters, streaming; optimization/parallelism pending) |
 
 **Default deflate backend:** pure-Nim (`deflate.nim`). System libdeflate
 is opt-in with `-d:packitLibdeflate` (legacy alias
@@ -180,6 +181,42 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
 - [x] encryption: ZipCrypto (pure Nim, default) + WinZip AES
       (optional `-d:packitAes` + pure-Nim `nimcrypto`; method 99)
 - [x] zstd codec (own pure-Nim, levels 1-9, ZIP method 93; optional `-d:packitZstd` = system libzstd)
+- [x] XZ stream format (pure-Nim LZMA/LZMA2 encoder+decoder, Delta/BCJ
+      filters, None/CRC32/CRC64/SHA-256 checks, streaming, multi-block,
+      concatenation/padding, limits) + xz CLI interop tests
+
+## XZ stream format (Phase X)
+
+- [x] wire format: stream header/footer, block headers, index, canonical
+      varints, reserved bits/padding/CRC checks (`xz_format`, `xz_varint`)
+- [x] checksums: own CRC64 and incremental SHA-256; incremental check state
+      for None/CRC32/CRC64/SHA-256 (`crc64`, `sha256`, `xz_common`)
+- [x] standalone LZMA decoder core with range coder, dictionary and LZMA2
+      chunk-state preservation; LZMA2 raw fixtures decoded
+- [x] XZ decoder: multi-block, concatenated streams and 4-byte stream
+      padding, all checks, output/memory/ratio limits, `verifyChecks`,
+      `allowConcatenatedStreams`, structured format/checksum/limit/unsupported
+      errors (`xz_dec`, `xz_input`)
+- [x] filters: Delta (distances 1..256) and BCJ x86/PowerPC/IA64/ARM/
+      ARMThumb/SPARC/ARM64/RISC-V with start offsets and streaming tails
+      (`lzma_delta`, `lzma_bcj`, `xz_filters`); validated against xz fixtures
+      and chunk-boundary tests
+- [x] own LZMA/LZMA2 encoder and XZ writer: levels 0-9, range coder, hash
+      chain match finder, LZMA2 compressed/uncompressed fallback with model
+      rollback, configurable block size/dictionary/check/filter chain,
+      multi-block and streaming `Stream` output (`lzma_*`, `xz_enc`)
+- [x] public API: `xzCompress`, `xzCompressToStream`, `xzDecompress`,
+      `xzDecompressToSink`, `xzDecompressToStream` (memory + `Stream`)
+      exported from `packit` (`containers/xz.nim`)
+- [x] tests/fixtures: `tests/data/xz/` fixtures from xz CLI (all checks,
+      multi-block, raw LZMA2, all filters/start offsets/chains); suites
+      `test_xz_checks`, `test_xz_format`, `test_xz_filters`,
+      `test_xz_decoder`, `test_xz_encoder` including malformed/truncated/
+      mutation fuzz and optional `xz` CLI interop
+- [x] reproducible baseline benchmark: `benchmarks/bench_xz.nim`
+      (deterministic mixed data, median CSV; pure baseline)
+- [ ] performance optimization/parallel block encoding and liblzma
+      comparison; optional `.tar.xz` convenience wrapper
 
 ## Known limitations
 
@@ -242,6 +279,10 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
 - ZIP names/comments without the UTF-8 flag are decoded as CP437 per the
   specification. Archives that store UTF-8 names but leave the flag unset will
   expose mojibake names.
+- XZ is pure Nim and single-threaded with LZMA2 blocks encoded sequentially.
+  `benchmarks/bench_xz.nim` records a reproducible pure baseline; performance
+  versus liblzma and parallel block encoding remain future work. There is no
+  `.tar.xz` convenience wrapper or standalone `.lzma` container API yet.
 
 ## Test suites
 
@@ -273,6 +314,15 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
   WinZip AES round-trip and 7-Zip fixtures (with `-d:packitAes`)
 - `tests/test_zstd.nim`, `test_zstd_dec.nim`, `test_zstd_enc.nim`,
   `test_zstd_stream.nim` - own zstd codec, libzstd oracle, fixtures, streaming
+- `tests/test_xz_checks.nim` - CRC64, SHA-256, XZ varints, check state,
+  LZMA/LZMA2 properties
+- `tests/test_xz_format.nim` - stream/block header, index, footer and filter
+  property validation
+- `tests/test_xz_filters.nim` - Delta/BCJ roundtrips and chunk-boundary tails
+- `tests/test_xz_decoder.nim` - xz fixtures (checks, multi-block, filters,
+  raw LZMA2), concatenation/padding, limits, malformed/truncated/mutation fuzz
+- `tests/test_xz_encoder.nim` - levels/checks/streaming/multi-block/filter
+  roundtrips, option validation, optional `xz` CLI interop
 
 Run everything with:
 

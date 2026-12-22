@@ -83,6 +83,21 @@ notes are in `AGENTS.md`.
   - zlib (`zlibCompress`/`zlibDecompress`), Adler-32 verified
   - sink/stream helpers and incremental `Stream` overloads for
     compression/decompression
+- **XZ stream (`.xz`, pure Nim)**
+  - `xzCompress` / `xzCompressToStream` and `xzDecompress` /
+    `xzDecompressToSink` / `xzDecompressToStream` (memory and `Stream`
+    overloads)
+  - stream header/footer, multi-block encoding/decoding, index validation,
+    concatenated streams and 4-byte stream padding
+  - checks None, CRC32, CRC64 and SHA-256 (own incremental CRC64/SHA-256
+    implementations; `verifyChecks` can be disabled for inspection)
+  - own pure-Nim LZMA/LZMA2 decoder and encoder with bounded chunk and
+    dictionary memory; levels 0-9, configurable block/dictionary sizes and
+    custom filter chains
+  - Delta and BCJ filters (x86, PowerPC, IA64, ARM, ARMThumb, SPARC,
+    ARM64, RISC-V) with start-offset properties and state across chunks
+  - decompression output/memory/ratio limits, concatenation toggle and
+    structured errors; unknown checks/filters raise `PackitUnsupportedError`
 - **TAR container (read/write)**
   - uncompressed tar (`newTarWriter`, `openTarBytes`/`openTarFile`) and
     tar.gz (`newTarGzFileWriter`, `openTarGzBytes`/`openTarGzFile`)
@@ -110,12 +125,14 @@ notes are in `AGENTS.md`.
   restored)
 - decompression limits (per-entry / total / compression-ratio guards) and
   declared-size expansion checks before allocation
-- explicit Packit errors for malformed/untrusted ZIP, TAR, gzip, zlib and
-  zstd input (no compiler assertions on untrusted data); deterministic
-  mutation/truncation fuzz tests
+- explicit Packit errors for malformed/untrusted ZIP, TAR, gzip, zlib,
+  zstd and XZ input (no compiler assertions on untrusted data);
+  deterministic mutation/truncation fuzz tests
 - explicit unsupported-method/format errors for unsupported ZIP features
+  and for unknown/unsupported XZ check and filter IDs
 - imported ZIP fixture corpus from `zip-rs/zip2`, 7-Zip WinZip AES
-  fixtures, and libzstd/Python zstd fixtures for interop/regression tests
+  fixtures, libzstd/Python zstd fixtures, and xz-generated XZ fixtures for
+  interop/regression tests
 
 ### Performance status (x86_64, 2026-12-18)
 
@@ -148,7 +165,12 @@ ARM repetition is still pending before declaring thresholds met.
 - full ZIP feature coverage (remaining extra fields and metadata, such as
   Unix owner/group restoration); ZIP64 streaming above 4 GiB is covered by
   an opt-in heavy test; in-place append is not crash-safe;
-- additional containers (`7z`, ...) and codecs (`lzma`, `lz4`, etc.);
+- additional containers (`7z`, ...) and codecs (`lz4`, standalone `.lzma`
+  container, etc.);
+- XZ is pure Nim and currently single-threaded; there is no `.tar.xz`
+  convenience wrapper, no multi-threaded block encoding, and no liblzma
+  performance comparison yet (`benchmarks/bench_xz.nim` records the pure
+  baseline);
 - TAR: tar.gz is assembled in memory on close; sparse write is limited to
   the in-header GNU map (4 segments) and aligned holes;
 - WinZip AES requires `-d:packitAes` + `nimcrypto` (`nimble install
@@ -226,6 +248,21 @@ t.close()
 # tar.gz works the same way with newTarGzFileWriter / openTarGzFile
 ```
 
+XZ stream:
+
+```nim
+import packit
+
+let payload = toBytes("Hello from packit")
+let compressed = xzCompress(payload)          # default level 6, CRC64
+let restored = xzDecompress(compressed)
+doAssert restored == payload
+
+# Streaming and options:
+# var opts = defaultXzOptions(); opts.level = 1; opts.check = xcSha256
+# let n = xzCompressToStream(inputStream, outputStream, opts)
+```
+
 ## Build / test
 
 ```bash
@@ -291,6 +328,12 @@ nim c -r -d:release --mm:orc --path:src --path:tests/helpers benchmarks/bench_zs
 nim c -r -d:release --mm:orc --path:src --path:tests/helpers benchmarks/bench_zstd_dec.nim
 ```
 
+Pure-Nim XZ baseline (deterministic in-memory data, median wall time):
+
+```bash
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_xz.nim
+```
+
 ## Repository layout
 
 ```text
@@ -302,16 +345,17 @@ src/
     │   ├── codec_base.nim, registry.nim, store.nim
     │   ├── deflate*.nim, inflate*.nim, libdeflate_deflate.nim,
     │   │   zippy_deflate.nim, crc32_fast.nim
-    │   └── zstd_*.nim
+    │   ├── zstd_*.nim
+    │   └── xz_*.nim, lzma*.nim, crc64.nim, sha256.nim
     ├── containers/
     │   ├── container_base.nim
     │   ├── zip*.nim, zip_aes.nim, zip_crypto.nim, zip_parallel.nim,
     │   │   zip_ranges.nim
-    │   ├── tar.nim, gzip.nim, zlib.nim
+    │   ├── tar.nim, gzip.nim, zlib.nim, xz.nim
     │   └── ...
     └── backends/pure_nim.nim
 tests/
-├── data/                    # fixtures (zstd, zip_aes, zip2, metadata, ...)
+├── data/                    # fixtures (xz, zstd, zip_aes, zip2, metadata, ...)
 ├── helpers/
 └── test_*.nim
 benchmarks/
@@ -324,7 +368,9 @@ the `zip-rs/zip2` project (including preserved upstream README/license
 files); see `tests/data/README.md`. Zstd fixtures under
 `tests/data/zstd/` are libzstd-compressed frames with `.raw` companions
 plus a Python 3.14 `zipfile` method-93 archive. WinZip AES fixtures under
-`tests/data/zip_aes/` were created with 7-Zip.
+`tests/data/zip_aes/` were created with 7-Zip. XZ fixtures under
+`tests/data/xz/` were generated with the `xz` CLI (all check types,
+multi-block, raw LZMA2 and every Delta/BCJ filter including start offsets).
 
 ## License
 
