@@ -283,9 +283,11 @@ suite "LZMA standalone container":
       let payload = readFixture("sample.bin")
       let tmp = tempPath("interop.lzma")
       let rawPath = tempPath("interop.bin")
-      let outPath = tempPath("interop.out")
+      # xz -d writes the input name without the .lzma suffix.
+      let outPath = tempPath("interop")
+      let genOut = rawPath & ".lzma"
       defer:
-        for p in [tmp, rawPath, outPath]:
+        for p in [tmp, rawPath, outPath, genOut]:
           if fileExists(p):
             removeFile(p)
       writeFile(rawPath, asString(payload))
@@ -297,16 +299,15 @@ suite "LZMA standalone container":
           if known: uint64(payload.len) else: LzmaAloneUnknownSize
         writeFile(tmp, asString(lzmaCompress(payload, opts)))
         let res = execCmdEx(quoteShell(xzBin) &
-          " --format=lzma -dc " & quoteShell(tmp) & " > " & quoteShell(outPath))
+          " --format=lzma -d -k -f " & quoteShell(tmp))
         check res.exitCode == 0
         check bytes(readFile(outPath)) == payload
 
       # xz-generated stream with non-default properties decodes too.
       let gen = execCmdEx(quoteShell(xzBin) &
-        " --format=lzma --lzma1=lc=2,lp=2,pb=1 -c " &
-        quoteShell(rawPath) & " > " & quoteShell(tmp))
+        " --format=lzma --lzma1=lc=2,lp=2,pb=1 -k -f " & quoteShell(rawPath))
       check gen.exitCode == 0
-      let generated = bytes(readFile(tmp))
+      let generated = bytes(readFile(genOut))
       let hdr = parseLzmaAloneHeader(generated)
       check hdr.props.lc == 2'u8
       check hdr.props.lp == 2'u8

@@ -236,7 +236,8 @@ suite "tar container":
 
   test "tar.xz writer roundtrip and CLI interop":
     let tarXzPath = tempPath("roundtrip.tar.xz")
-    let outPath = tempPath("roundtrip.tar.xz.out")
+    # xz -d writes the input name without the .xz suffix.
+    let outPath = tempPath("roundtrip.tar")
     defer:
       if fileExists(tarXzPath): removeFile(tarXzPath)
       if fileExists(outPath): removeFile(outPath)
@@ -285,8 +286,8 @@ suite "tar container":
     if xzBin.len > 0:
       let res = execCmdEx(quoteShell(xzBin) & " -t " & quoteShell(tarXzPath))
       check res.exitCode == 0
-      let dec = execCmdEx(quoteShell(xzBin) & " -dc " &
-        quoteShell(tarXzPath) & " > " & quoteShell(outPath))
+      let dec = execCmdEx(quoteShell(xzBin) & " -d -k -f " &
+        quoteShell(tarXzPath))
       check dec.exitCode == 0
       var tCli = openTarBytes(readFileBytes(outPath))
       check asString(tCli.readEntryData("a.txt")) == "alpha"
