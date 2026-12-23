@@ -287,9 +287,11 @@ suite "XZ encoder":
     else:
       let payload = readFixture("filters_input.bin")
       let tmp = getTempDir() / ("packit_xz_interop_" & $getCurrentProcessId() & ".xz")
+      let outPath = getTempDir() / ("packit_xz_interop_" & $getCurrentProcessId() & ".out")
       defer:
-        if fileExists(tmp):
-          removeFile(tmp)
+        for p in [tmp, outPath]:
+          if fileExists(p):
+            removeFile(p)
 
       var opts = defaultXzOptions()
       opts.level = 1
@@ -297,13 +299,17 @@ suite "XZ encoder":
       writeFile(tmp, asString(xzCompress(payload, opts)))
       let testRes = execCmdEx(quoteShell(xzBin) & " -t " & quoteShell(tmp))
       check testRes.exitCode == 0
-      let decRes = execCmdEx(quoteShell(xzBin) & " -dc " & quoteShell(tmp))
+      # Redirect decoded binary output to a file: capturing it in memory
+      # corrupts non-text bytes through the shell/pipe on Windows.
+      let decRes = execCmdEx(quoteShell(xzBin) & " -dc " & quoteShell(tmp) &
+        " > " & quoteShell(outPath))
       check decRes.exitCode == 0
-      check bytes(decRes.output) == payload
+      check bytes(readFile(outPath)) == payload
 
       # Filter chain output must also be accepted by xz.
       opts.filters = filterChain(bcj(XzFilterX86), delta(4))
       writeFile(tmp, asString(xzCompress(payload, opts)))
-      let filterRes = execCmdEx(quoteShell(xzBin) & " -dc " & quoteShell(tmp))
+      let filterRes = execCmdEx(quoteShell(xzBin) & " -dc " & quoteShell(tmp) &
+        " > " & quoteShell(outPath))
       check filterRes.exitCode == 0
-      check bytes(filterRes.output) == payload
+      check bytes(readFile(outPath)) == payload
