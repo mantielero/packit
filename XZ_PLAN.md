@@ -27,6 +27,13 @@ format, not a ZIP codec; LZMA/LZMA2 modules remain reusable independently.
 - Public API: `xzCompress`, `xzCompressToStream`, `xzDecompress`,
   `xzDecompressToSink`, `xzDecompressToStream` (bytes and `Stream` overloads)
   exported from `packit`.
+- Standalone LZMA_Alone (`.lzma`): 13-byte header (properties, dictionary,
+  known/unknown size), end-marker streams for unknown size, bounded-chunk
+  streaming writer and stream/sink decoder; `lzmaCompress`, `lzmaCompressToStream`,
+  `lzmaDecompress`, `lzmaDecompressToSink`, `lzmaDecompressToStream`,
+  configurable lc/lp/pb/dictionary and output/memory/ratio limits.
+- `.tar.xz` wrapper helpers reusing the XZ stream API (`newTarXzFileWriter`,
+  `openTarXzBytes`, `openTarXzFile`).
 
 ## Realisation (2026-12-22)
 
@@ -38,9 +45,11 @@ format, not a ZIP codec; LZMA/LZMA2 modules remain reusable independently.
 | LZMA2 | `lzma2_dec.nim`, `lzma2_enc.nim`, `lzma_mf.nim`, `lzma_enc.nim` | Done |
 | Filters | `lzma_delta.nim`, `lzma_bcj.nim`, `xz_filters.nim` | Done |
 | Stream decoder/encoder | `xz_input.nim`, `xz_dec.nim`, `xz_enc.nim` | Done |
-| Public API | `containers/xz.nim`, exported from `packit.nim` | Done |
-| Tests | `tests/test_xz_{checks,format,filters,decoder,encoder}.nim` | Done |
-| Fixtures | `tests/data/xz/` (xz CLI generated) | Done |
+| Public API | `containers/xz.nim`, `containers/lzma.nim`, exported from `packit.nim` | Done |
+| Standalone `.lzma` | `lzma_alone.nim`, `containers/lzma.nim` | Done |
+| `.tar.xz` helpers | `containers/tar.nim` (`newTarXzFileWriter`, `openTarXz*`) | Done |
+| Tests | `tests/test_xz_{checks,format,filters,decoder,encoder}.nim`, `tests/test_lzma.nim`, `tests/test_tar.nim` | Done |
+| Fixtures | `tests/data/xz/`, `tests/data/lzma/` (xz CLI generated) | Done |
 | Benchmark | `benchmarks/bench_xz.nim` | Baseline done |
 | Optimization/parallelism | — | Future work |
 
@@ -62,6 +71,13 @@ format, not a ZIP codec; LZMA/LZMA2 modules remain reusable independently.
   chains, multi-chunk state/dictionary preservation, option validation,
   lifecycle errors, and optional `xz` CLI interoperability (skipped when
   `xz` is unavailable).
+- `test_lzma.nim`: LZMA_Alone header encode/parse, known/unknown sizes,
+  end markers, cross-chunk state with wrapping dictionary, writer chunking
+  independence, memory/`Stream`/sink overloads, limits/options, truncation/
+  trailing-data/mutation fuzz, xz-generated fixtures and bidirectional `xz`
+  CLI interop.
+- `test_tar.nim` (tar.xz section): writer/readback, XZ options/checks,
+  extract-options overloads and optional `xz` CLI verification when available.
 - `benchmarks/bench_xz.nim`: deterministic in-memory mixed data, release/ORC,
   median wall time and CSV columns for levels 0/1/3/6/9. It is a pure baseline;
   comparison against liblzma and parallel block encoding remain future work.
@@ -85,8 +101,10 @@ thread); they are not a comparison against liblzma.
 
 - Single-threaded block encoding; parallel multi-block encoding has not been
   implemented yet.
-- No `.tar.xz` convenience wrapper and no standalone `.lzma` (LZMA1) container
-  header/API yet; LZMA/LZMA2 modules are reusable internally.
+- Standalone `.lzma` is a single LZMA1 stream container (no concatenation or
+  multi-stream padding); `.tar.xz` helpers assemble the tar in memory on
+  `close`, matching the existing tar.gz wrapper.
 - Performance has not been tuned or compared against liblzma; run
   `benchmarks/bench_xz.nim` before/after any performance change.
-- `.xz` is exposed as a top-level stream API, not as a ZIP compression method.
+- `.xz` and `.lzma` are exposed as top-level stream APIs, not as ZIP
+  compression methods.

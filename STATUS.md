@@ -1,6 +1,6 @@
 # packit status
 
-Last updated: 2026-12-22
+Last updated: 2026-12-23
 
 This file tracks roadmap progress. See `AGENTS.md` for the phases and
 `README.md` for user-facing capabilities.
@@ -14,7 +14,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 | 2. Architecture, streaming, ZIP64 | Done |
 | 3. Compatibility (metadata, gzip/tar, encryption, zstd) | Mostly done |
 | 4. Parallelism / optional C backends | Done (opt-in libdeflate + per-entry parallelism) |
-| XZ stream format (pure Nim) | Implemented (levels 0-9, checks, filters, streaming; optimization/parallelism pending) |
+| XZ / LZMA_Alone (pure Nim) | Implemented (levels 0-9, checks, filters, streaming, `.lzma`, `.tar.xz`; optimization/parallelism pending) |
 
 **Default deflate backend:** pure-Nim (`deflate.nim`). System libdeflate
 is opt-in with `-d:packitLibdeflate` (legacy alias
@@ -162,9 +162,9 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
       bits never restored)
 - [x] Symlink creation on extraction (`spCreate`; absolute/escaping targets
       rejected) for ZIP and TAR, plus symlink writing helpers
-- [x] tar / tar.gz container (USTAR read/write, GNU `L` written when the
-      name cannot fit ustar, pax `path`/`linkpath`/`mtime`/`size` read+write,
-      tar.gz helpers) + Python fixtures and interop check
+- [x] tar / tar.gz / tar.xz container (USTAR read/write, GNU `L` written when
+      the name cannot fit ustar, pax `path`/`linkpath`/`mtime`/`size`
+      read+write, tar.gz/tar.xz helpers) + Python fixtures and interop check
 - [x] CP437 filename decoding for legacy archives (UTF-8 flag respected)
 - [x] ZIP extended timestamps (0x5455): UT mtime parsed on read
       (overrides DOS), written whenever `modified` is set
@@ -183,7 +183,8 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
 - [x] zstd codec (own pure-Nim, levels 1-9, ZIP method 93; optional `-d:packitZstd` = system libzstd)
 - [x] XZ stream format (pure-Nim LZMA/LZMA2 encoder+decoder, Delta/BCJ
       filters, None/CRC32/CRC64/SHA-256 checks, streaming, multi-block,
-      concatenation/padding, limits) + xz CLI interop tests
+      concatenation/padding, limits) + standalone `.lzma` (LZMA_Alone)
+      container + `.tar.xz` helpers + xz CLI interop tests
 
 ## XZ stream format (Phase X)
 
@@ -208,15 +209,24 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
 - [x] public API: `xzCompress`, `xzCompressToStream`, `xzDecompress`,
       `xzDecompressToSink`, `xzDecompressToStream` (memory + `Stream`)
       exported from `packit` (`containers/xz.nim`)
+- [x] standalone `.lzma` (LZMA_Alone) container/API: 13-byte header
+      (properties, dictionary, known/unknown size), end-marker streams,
+      streaming writer with bounded chunk state, stream/sink decoder,
+      `lzmaCompress`/`lzmaDecompress` memory + `Stream` overloads,
+      output/memory/ratio limits (`lzma_alone`, `containers/lzma`)
+- [x] `.tar.xz` helpers: `newTarXzFileWriter`,
+      `openTarXzBytes`/`openTarXzFile` with XZ options/limits
 - [x] tests/fixtures: `tests/data/xz/` fixtures from xz CLI (all checks,
       multi-block, raw LZMA2, all filters/start offsets/chains); suites
       `test_xz_checks`, `test_xz_format`, `test_xz_filters`,
       `test_xz_decoder`, `test_xz_encoder` including malformed/truncated/
-      mutation fuzz and optional `xz` CLI interop
+      mutation fuzz and optional `xz` CLI interop; `tests/data/lzma/`
+      xz-generated fixtures and `test_lzma` (known/unknown headers,
+      streaming, cross-chunk state, limits, fuzz, xz CLI interop)
 - [x] reproducible baseline benchmark: `benchmarks/bench_xz.nim`
       (deterministic mixed data, median CSV; pure baseline)
 - [ ] performance optimization/parallel block encoding and liblzma
-      comparison; optional `.tar.xz` convenience wrapper
+      comparison
 
 ## Known limitations
 
@@ -263,7 +273,8 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
 - TAR write emits USTAR, GNU longname (`L`/`K`) or a pax `x` header when the
   name/link does not fit ustar. Sparse files are read (GNU 'S', holes expanded) and
   can be written as GNU sparse (`S`) when holes/segments fit the in-header map;
-  `addEntryFromStream` streams payloads. tar.gz is assembled in memory and gzipped on `close`.
+  `addEntryFromStream` streams payloads. tar.gz/tar.xz are assembled in
+  memory and compressed on `close`.
 - Unix permissions are restored only when `preservePermissions` is enabled; only
   the 0o777 bits are applied and setuid/setgid/sticky bits are never restored.
 - Own zstd codec: real-corpus measurements vs system libzstd 1.5.7 are
@@ -281,8 +292,9 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
   expose mojibake names.
 - XZ is pure Nim and single-threaded with LZMA2 blocks encoded sequentially.
   `benchmarks/bench_xz.nim` records a reproducible pure baseline; performance
-  versus liblzma and parallel block encoding remain future work. There is no
-  `.tar.xz` convenience wrapper or standalone `.lzma` container API yet.
+  versus liblzma and parallel block encoding remain future work. Standalone
+  `.lzma` supports single LZMA1 streams (known-size or unknown-size with end
+  marker); `.tar.xz` helpers assemble the tar in memory like tar.gz.
 
 ## Test suites
 
@@ -304,8 +316,9 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
 - `tests/test_limited_lengths_property.nim` - Huffman length-limiting property tests
 - `tests/test_crc32_fast.nim` - hardware CRC kernels vs slicing-by-8 (alignments, chunking)
 - `tests/test_parallel.nim` - parallel ZIP write/read batches, error handling
-- `tests/test_tar.nim` - tar roundtrips (files/dirs/binary/long names),
-  Python USTAR/GNU/PAX/tar.gz fixtures, checksum and traversal rejection
+- `tests/test_tar.nim` - tar/tar.gz/tar.xz roundtrips
+  (files/dirs/binary/long names), Python USTAR/GNU/PAX/tar.gz fixtures,
+  checksum and traversal rejection, optional xz CLI interop
 - `tests/test_metadata.nim` - Unix permission restoration, symlink policies
   (reject/skip/create), escaping-target rejection, symlink writers
 - `tests/test_cp437.nim` - CP437 decoder vectors, legacy fixture names,
@@ -323,6 +336,9 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
   raw LZMA2), concatenation/padding, limits, malformed/truncated/mutation fuzz
 - `tests/test_xz_encoder.nim` - levels/checks/streaming/multi-block/filter
   roundtrips, option validation, optional `xz` CLI interop
+- `tests/test_lzma.nim` - standalone LZMA_Alone headers, known/unknown
+  sizes, streaming/sink APIs, cross-chunk state, limits, malformed/
+  truncation/mutation fuzz, xz-generated fixtures and CLI interop
 
 Run everything with:
 

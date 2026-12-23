@@ -5,6 +5,7 @@
 
 import ../errors
 import ./lzma_common
+import ./xz_input
 
 type
   RangeDecoder* = object
@@ -13,6 +14,8 @@ type
     buf: ptr UncheckedArray[byte]
     len*: int
     pos*: int
+    streaming*: bool
+    stream*: XzByteSource
 
   RangeEncoder* = object
     low*: uint64
@@ -33,16 +36,38 @@ proc initRangeDecoder*(data: openArray[byte]): RangeDecoder =
                 (uint32(data[3]) shl 8) or uint32(data[4])
   result.pos = 5
   result.len = data.len
+  result.streaming = false
   if data.len > 0:
     result.buf = cast[ptr UncheckedArray[byte]](unsafeAddr data[0])
+
+proc initStreamRangeDecoder*(src: XzByteSource): RangeDecoder =
+  ## Initialize a range decoder reading compressed bytes lazily from
+  ## ``src``. Truncated input raises ``PackitFormatError`` through the source.
+  if src.isNil:
+    raise packitFormat("LZMA range coder source is nil")
+  let first = src.readByte()
+  if first != 0'u8:
+    raise packitFormat("LZMA range coder must start with a zero byte")
+  result.range = 0xFFFF_FFFF'u32
+  var code = 0'u32
+  for _ in 0 ..< 4:
+    code = (code shl 8) or uint32(src.readByte())
+  result.code = code
+  result.streaming = true
+  result.stream = src
+  result.len = 0
+  result.pos = 0
 
 proc normalize*(rc: var RangeDecoder) {.inline.} =
   if rc.range < LzmaTopValue:
     rc.range = rc.range shl 8
-    if rc.pos >= rc.len:
-      raise packitCodec("Truncated LZMA range coder data")
-    rc.code = (rc.code shl 8) or uint32(rc.buf[rc.pos])
-    inc rc.pos
+    if rc.streaming:
+      rc.code = (rc.code shl 8) or uint32(rc.stream.readByte())
+    else:
+      if rc.pos >= rc.len:
+        raise packitCodec("Truncated LZMA range coder data")
+      rc.code = (rc.code shl 8) or uint32(rc.buf[rc.pos])
+      inc rc.pos
 
 proc decodeBit*(rc: var RangeDecoder; prob: var LzmaProb): uint32 =
   ## Decode one adaptive bit and update its probability.
@@ -108,6 +133,14 @@ proc finishChunk*(rc: var RangeDecoder) =
   if rc.pos != rc.len:
     raise packitCodec("LZMA range coder has unconsumed trailing bytes")
 
+proc finishStream*(rc: var RangeDecoder) =
+  ## Validate the end of a stream-backed LZMA range coder.
+  if rc.range < LzmaTopValue:
+    rc.range = rc.range shl 8
+    rc.code = (rc.code shl 8) or uint32(rc.stream.readByte())
+  if rc.code != 0'u32:
+    raise packitFormat("Corrupt LZMA range coder stream (non-zero final code)")
+
 # --- Encoder ---------------------------------------------------------------
 
 proc initRangeEncoder*(): RangeEncoder =
@@ -154,8 +187,14 @@ proc encodeDirectBits*(rc: var RangeEncoder; value: uint32; numBits: int) =
       rc.range = rc.range shl 8
       shiftLow(rc)
 
+proc drainOutput*(rc: var RangeEncoder): seq[byte] =
+  ## Remove and return bytes emitted so far while preserving coder state.
+  ## Used by streaming LZMA writers to keep memory bounded.
+  result = rc.output
+  rc.output = @[]
+
 proc finishRangeEncoder*(rc: var RangeEncoder): seq[byte] =
-  ## Flush the range coder and return the complete byte stream.
+  ## Flush the range coder and return the bytes emitted by the flush.
   for _ in 0 .. 4:
     shiftLow(rc)
   result = rc.output

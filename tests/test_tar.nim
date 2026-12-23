@@ -5,6 +5,7 @@ import std/os
 import std/strutils
 import std/streams
 import std/times
+import std/osproc
 import packit
 
 const DataDir = currentSourcePath().parentDir() / "data/tar"
@@ -232,6 +233,65 @@ suite "tar container":
     check asString(t.readEntryData("a.txt")) == "alpha"
     check t.readEntryData("nested/b.bin") == binary
     t.close()
+
+  test "tar.xz writer roundtrip and CLI interop":
+    let tarXzPath = tempPath("roundtrip.tar.xz")
+    let outPath = tempPath("roundtrip.tar.xz.out")
+    defer:
+      if fileExists(tarXzPath): removeFile(tarXzPath)
+      if fileExists(outPath): removeFile(outPath)
+    let binary = fillBinary(4096)
+
+    var w = newTarXzFileWriter(tarXzPath, 1)
+    w.addEntry("a.txt", bytes("alpha"))
+    w.addDir("nested/")
+    w.addEntry("nested/b.bin", binary)
+    w.close()
+
+    let raw = readFile(tarXzPath)
+    check raw.len > 6
+    check raw[0] == '\xfd' and raw[1] == '\x37' and raw[2] == '\x7a'
+
+    var t = openTarXzFile(tarXzPath)
+    check t.entryCount() == 3
+    check asString(t.readEntryData("a.txt")) == "alpha"
+    check t.readEntryData("nested/b.bin") == binary
+    t.close()
+
+    var tBytes = openTarXzBytes(bytes(raw))
+    check tBytes.entryCount() == 3
+    check asString(tBytes.readEntryData("a.txt")) == "alpha"
+    tBytes.close()
+
+    # Full options overload (SHA-256 check) and extract options overload.
+    let tarXzPath2 = tempPath("roundtrip_opts.tar.xz")
+    defer:
+      if fileExists(tarXzPath2): removeFile(tarXzPath2)
+    var opts = defaultXzOptions()
+    opts.level = 1
+    opts.check = xcSha256
+    var w2 = newTarXzFileWriter(tarXzPath2, opts)
+    w2.addEntry("only.txt", bytes("options"))
+    w2.close()
+    var t2 = openTarXzFile(tarXzPath2)
+    check asString(t2.readEntryData("only.txt")) == "options"
+    t2.close()
+    var t3 = openTarXzBytes(readFileBytes(tarXzPath2), defaultExtractOptions())
+    check asString(t3.readEntryData("only.txt")) == "options"
+    t3.close()
+
+    # Optional xz CLI interop.
+    let xzBin = findExe("xz")
+    if xzBin.len > 0:
+      let res = execCmdEx(quoteShell(xzBin) & " -t " & quoteShell(tarXzPath))
+      check res.exitCode == 0
+      let dec = execCmdEx(quoteShell(xzBin) & " -dc " &
+        quoteShell(tarXzPath) & " > " & quoteShell(outPath))
+      check dec.exitCode == 0
+      var tCli = openTarBytes(readFileBytes(outPath))
+      check asString(tCli.readEntryData("a.txt")) == "alpha"
+      check tCli.readEntryData("nested/b.bin") == binary
+      tCli.close()
 
   test "detects corrupt header checksum":
     var data = readFixture("python_ustar.tar")

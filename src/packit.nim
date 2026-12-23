@@ -29,6 +29,7 @@ import ./packit/containers/container_base
 import ./packit/containers/gzip
 import ./packit/containers/zlib
 import ./packit/containers/xz
+import ./packit/containers/lzma
 import ./packit/containers/tar
 import ./packit/containers/zip
 
@@ -46,6 +47,7 @@ export container_base
 export gzip
 export zlib
 export xz
+export lzma
 export tar
 export zip
 

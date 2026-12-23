@@ -31,6 +31,7 @@ type
     level*: int
     dictSize*: uint32
     propsByte*: byte
+    lastByte*: byte
 
   LzmaChunkResult* = object
     compressed*: bool
@@ -52,14 +53,22 @@ proc cloneModel(src: LzmaDecoder): LzmaDecoder =
   result.probs.litProbs = src.probs.litProbs
 
 proc initLzmaEncoder*(dictSize: uint32; level: int;
-                      maxMemoryUsage: uint64): LzmaEncoder =
+                      maxMemoryUsage: uint64;
+                      lc: int = LzmaDefaultLc;
+                      lp: int = LzmaDefaultLp;
+                      pb: int = LzmaDefaultPb): LzmaEncoder =
   if level < 0 or level > 9:
-    raise packitFormat("XZ compression level must be in 0..9")
+    raise packitFormat("LZMA compression level must be in 0..9")
+  if dictSize == 0'u32:
+    raise packitFormat("LZMA dictionary size cannot be zero")
+  if lc < 0 or lc > 8 or lp < 0 or lp > 4 or pb < 0 or pb > 4 or
+      lc + lp > LzmaLclpMax:
+    raise packitFormat("Invalid LZMA lc/lp/pb properties")
   result.level = level
   result.dictSize = dictSize
   result.totalPos = 0'i64
-  result.propsByte = LzmaDefaultPropsByte
-  result.model.setLzmaProps(LzmaDefaultLc, LzmaDefaultLp, LzmaDefaultPb)
+  result.propsByte = encodeLzmaPropsByte(uint8(lc), uint8(lp), uint8(pb))
+  result.model.setLzmaProps(lc, lp, pb)
   if level > 0:
     result.mf = initLzmaMatchFinder(dictSize, level, maxMemoryUsage)
 
@@ -131,6 +140,8 @@ proc encodeLiteral(enc: var LzmaEncoder; rc: var RangeEncoder;
   let pos = enc.totalPos + int64(li)
   let prevByte =
     if pos == 0'i64: 0'u8
+    elif enc.level <= 0:
+      if li > 0: input[li - 1] else: enc.lastByte
     else: enc.mf.byteAtGlobal(input, pos - 1'i64)
   var litState = uint32((pos and int64((1 shl lp) - 1)) shl lc)
   if lc > 0:
@@ -167,6 +178,8 @@ proc encodeLiteral(enc: var LzmaEncoder; rc: var RangeEncoder;
       rc.encodeBit(model.probs.litProbs[base + int(symbol)], bit)
       symbol = (symbol shl 1) or bit
   model.state = lzmaStateAfterLiteral(stateBefore)
+  if enc.level <= 0:
+    enc.lastByte = value
 
 proc repDistanceValid(enc: LzmaEncoder; li: int; distance: uint64): bool =
   let pos = uint64(enc.totalPos + int64(li))
@@ -297,3 +310,65 @@ proc tryEncodeChunk*(enc: var LzmaEncoder; input: openArray[byte]):
   enc.totalPos += int64(input.len)
   result.compressed = false
   result.data = @[]
+
+proc encodeStreamChunk*(enc: var LzmaEncoder; rc: var RangeEncoder;
+                        input: openArray[byte]) =
+  ## Encode ``input`` into an existing continuous LZMA stream/range coder.
+  ## Unlike ``tryEncodeChunk`` (LZMA2 chunks), the model, range coder and
+  ## dictionary state all persist and there is no 64 KiB compressed limit.
+  if input.len == 0:
+    return
+  if enc.level <= 0:
+    var li = 0
+    while li < input.len:
+      enc.encodeLiteral(rc, input, li, input[li])
+      inc li
+    enc.totalPos += int64(input.len)
+    return
+
+  enc.mf.beginChunk(enc.totalPos)
+  var li = 0
+  while li < input.len:
+    let pos = enc.totalPos + int64(li)
+    let posState = int(pos and int64((1 shl enc.model.probs.pb) - 1))
+    let maxLen = min(273, input.len - li)
+    var repLen = 0
+    var repIndex = -1
+    for r in 0 .. 3:
+      let rep = case r
+        of 0: enc.model.rep0
+        of 1: enc.model.rep1
+        of 2: enc.model.rep2
+        else: enc.model.rep3
+      let distance = uint64(rep) + 1'u64
+      if enc.repDistanceValid(li, distance):
+        let l = enc.historyMatchLen(input, li, distance)
+        if l > repLen:
+          repLen = l
+          repIndex = r
+          if repLen == maxLen:
+            break
+    let best = enc.mf.findAndInsert(input, li)
+    if repLen >= 2 and repLen >= best.length:
+      enc.encodeRepMatch(rc, posState, repIndex, repLen)
+      li += repLen
+    elif best.length >= 2:
+      enc.encodeNewMatch(rc, posState, best.length, best.distance)
+      li += best.length
+    else:
+      enc.encodeLiteral(rc, input, li, input[li])
+      inc li
+  enc.mf.finishChunk(input)
+  enc.totalPos += int64(input.len)
+
+proc encodeEndMarker*(enc: var LzmaEncoder; rc: var RangeEncoder) =
+  ## Emit the LZMA end-of-stream marker used by unknown-size .lzma streams.
+  let state = enc.model.state
+  let posState = int(enc.totalPos and
+                     int64((1 shl enc.model.probs.pb) - 1))
+  let isMatchIdx = int(state) * LzmaNumPosStatesMax + posState
+  rc.encodeBit(enc.model.probs.isMatch[isMatchIdx], 1'u32)
+  rc.encodeBit(enc.model.probs.isRep[int(state)], 0'u32)
+  enc.model.state = lzmaStateAfterMatch(state)
+  encodeLen(rc, enc.model.probs.lenEnc, posState, 0'u32)
+  encodeDistance(rc, enc.model, 0'u32, high(uint32))

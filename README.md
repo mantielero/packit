@@ -81,6 +81,9 @@ notes are in `AGENTS.md`.
   - gzip (`gzipCompress`/`gzipDecompress`), CRC32 + ISIZE verified,
     concatenated members supported
   - zlib (`zlibCompress`/`zlibDecompress`), Adler-32 verified
+  - lzma (`lzmaCompress`/`lzmaDecompress`) standalone `.lzma`
+    (LZMA_Alone) container with 13-byte headers, known-size and
+    unknown-size/end-marker streams, memory/`Stream`/sink overloads
   - sink/stream helpers and incremental `Stream` overloads for
     compression/decompression
 - **XZ stream (`.xz`, pure Nim)**
@@ -91,6 +94,8 @@ notes are in `AGENTS.md`.
     concatenated streams and 4-byte stream padding
   - checks None, CRC32, CRC64 and SHA-256 (own incremental CRC64/SHA-256
     implementations; `verifyChecks` can be disabled for inspection)
+  - standalone LZMA_Alone `.lzma` streams share the same LZMA1 core, with
+    configurable lc/lp/pb properties, known/unknown sizes and end markers
   - own pure-Nim LZMA/LZMA2 decoder and encoder with bounded chunk and
     dictionary memory; levels 0-9, configurable block/dictionary sizes and
     custom filter chains
@@ -99,8 +104,9 @@ notes are in `AGENTS.md`.
   - decompression output/memory/ratio limits, concatenation toggle and
     structured errors; unknown checks/filters raise `PackitUnsupportedError`
 - **TAR container (read/write)**
-  - uncompressed tar (`newTarWriter`, `openTarBytes`/`openTarFile`) and
-    tar.gz (`newTarGzFileWriter`, `openTarGzBytes`/`openTarGzFile`)
+  - uncompressed tar (`newTarWriter`, `openTarBytes`/`openTarFile`),
+    tar.gz (`newTarGzFileWriter`, `openTarGzBytes`/`openTarGzFile`) and
+    tar.xz (`newTarXzFileWriter`, `openTarXzBytes`/`openTarXzFile`)
   - USTAR names plus GNU `L`/`K` long names and pax
     `path`/`linkpath`/`mtime`/`size` records
   - add files, directories and entries from memory, disk or streams;
@@ -165,14 +171,12 @@ ARM repetition is still pending before declaring thresholds met.
 - full ZIP feature coverage (remaining extra fields and metadata, such as
   Unix owner/group restoration); ZIP64 streaming above 4 GiB is covered by
   an opt-in heavy test; in-place append is not crash-safe;
-- additional containers (`7z`, ...) and codecs (`lz4`, standalone `.lzma`
-  container, etc.);
-- XZ is pure Nim and currently single-threaded; there is no `.tar.xz`
-  convenience wrapper, no multi-threaded block encoding, and no liblzma
-  performance comparison yet (`benchmarks/bench_xz.nim` records the pure
-  baseline);
-- TAR: tar.gz is assembled in memory on close; sparse write is limited to
-  the in-header GNU map (4 segments) and aligned holes;
+- additional containers (`7z`, ...) and codecs (`lz4`, etc.);
+- XZ is pure Nim and currently single-threaded; there is no multi-threaded
+  block encoding and no liblzma performance comparison yet
+  (`benchmarks/bench_xz.nim` records the pure baseline);
+- TAR: tar.gz and tar.xz are assembled in memory on close; sparse write is
+  limited to the in-header GNU map (4 segments) and aligned holes;
 - WinZip AES requires `-d:packitAes` + `nimcrypto` (`nimble install
   nimcrypto`); ZipCrypto is pure Nim but weak (interop only); encrypted
   paths buffer payloads where noted;
@@ -245,7 +249,8 @@ echo cast[string](t.readEntryData("hello.txt"))
 t.extractAll("out_dir")
 t.close()
 
-# tar.gz works the same way with newTarGzFileWriter / openTarGzFile
+# tar.gz / tar.xz work the same way with newTarGzFileWriter /
+# newTarXzFileWriter and openTarGzFile / openTarXzFile
 ```
 
 XZ stream:
@@ -261,6 +266,23 @@ doAssert restored == payload
 # Streaming and options:
 # var opts = defaultXzOptions(); opts.level = 1; opts.check = xcSha256
 # let n = xzCompressToStream(inputStream, outputStream, opts)
+```
+
+Standalone `.lzma` (LZMA_Alone):
+
+```nim
+import packit
+
+let payload = toBytes("Hello from packit")
+var opts = defaultLzmaOptions()
+opts.level = 6                 # defaults to an unknown-size/end-marker header
+let compressed = lzmaCompress(payload, opts)
+doAssert lzmaDecompress(compressed) == payload
+
+# Known-size headers omit the end marker:
+# opts.uncompressedSize = uint64(payload.len)
+# Streaming: lzmaCompressToStream(inStream, outStream, opts)
+#             lzmaDecompressToSink / lzmaDecompressToStream
 ```
 
 ## Build / test
@@ -371,6 +393,8 @@ plus a Python 3.14 `zipfile` method-93 archive. WinZip AES fixtures under
 `tests/data/zip_aes/` were created with 7-Zip. XZ fixtures under
 `tests/data/xz/` were generated with the `xz` CLI (all check types,
 multi-block, raw LZMA2 and every Delta/BCJ filter including start offsets).
+LZMA_Alone fixtures under `tests/data/lzma/` were generated with
+`xz --format=lzma` (default, custom lc/lp/pb and 64 KiB dictionary).
 
 ## License
 

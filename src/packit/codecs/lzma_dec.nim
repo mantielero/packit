@@ -6,9 +6,11 @@
 ## chunks and be reset independently.
 
 import ../errors
+import ./codec_base
 import ./lzma_common
 import ./lzma_range
 import ./lzma_dict
+import ./xz_input
 
 type
   LzmaDecProbs* = object
@@ -239,3 +241,132 @@ proc lzmaDecodeChunk*(input: openArray[byte]; uncompressedSize: uint32;
   if output.len - outStart != int(uncompressedSize):
     raise packitCodec("LZMA decoder produced unexpected output size")
   rc.finishChunk()
+
+type
+  LzmaDecodeStreamResult* = object
+    bytesWritten*: uint64
+    endMarker*: bool
+
+const LzmaStreamFlushSize = 64 * 1024
+
+proc lzmaDecodeStream*(src: XzByteSource; dec: var LzmaDecoder;
+                       dict: var LzmaDictionary;
+                       uncompressedSize: uint64; sizeKnown: bool;
+                       maxOutput: uint64; emit: DataSink):
+                       LzmaDecodeStreamResult =
+  ## Decode one standalone LZMA stream from ``src`` symbol by symbol.
+  ##
+  ## ``sizeKnown`` selects known-size or unknown-size/end-marker mode.
+  ## Output is emitted in bounded batches through ``emit`` while dictionary
+  ## history stays bounded by the declared dictionary size. Truncated or
+  ## malformed input raises ``PackitFormatError``; output beyond
+  ## ``maxOutput`` (when nonzero) raises ``PackitLimitError``.
+  if not dec.propsSet:
+    raise packitCodec("LZMA decoder used before properties were set")
+  if src.isNil:
+    raise packitFormat("LZMA range coder source is nil")
+  if emit.isNil:
+    raise packitIO("LZMA output sink is nil")
+  if sizeKnown and maxOutput > 0'u64 and uncompressedSize > maxOutput:
+    raise packitLimit("LZMA decompressed size exceeds limit")
+
+  var rc = initStreamRangeDecoder(src)
+  var output: seq[byte] = @[]
+  var produced = 0'u64
+  let posStateMask = uint32((1 shl dec.probs.pb) - 1)
+
+  proc flushOutput() =
+    if output.len > 0:
+      emit(output)
+      output.setLen(0)
+
+  proc ensureCapacity(additional: uint64) =
+    if maxOutput > 0'u64:
+      if produced >= maxOutput or additional > maxOutput - produced:
+        raise packitLimit("LZMA decompressed size exceeds limit")
+
+  if sizeKnown and uncompressedSize == 0'u64:
+    rc.finishStream()
+    if not src.atEnd:
+      raise packitFormat("Trailing data after LZMA stream")
+    return
+
+  while true:
+    if sizeKnown and produced == uncompressedSize:
+      break
+    let posState = int(uint32(dict.totalProduced) and posStateMask)
+    let isMatchIdx = int(dec.state) * LzmaNumPosStatesMax + posState
+    if rc.decodeBit(dec.probs.isMatch[isMatchIdx]) == 0'u32:
+      ensureCapacity(1'u64)
+      decodeLiteral(rc, dec, dict, output)
+      inc produced
+    elif rc.decodeBit(dec.probs.isRep[int(dec.state)]) == 0'u32:
+      dec.state = lzmaStateAfterMatch(dec.state)
+      let lenSymbol = decodeLenSymbol(rc, dec.probs.lenEnc, posState)
+      let length = lenSymbol + LzmaMatchMinLen
+      if sizeKnown and uint64(length) > uncompressedSize - produced:
+        raise packitFormat("LZMA match exceeds declared uncompressed size")
+      let dist = decodeDistance(rc, dec.probs, lenSymbol)
+      if dist == high(uint32):
+        if sizeKnown:
+          raise packitFormat("Unexpected LZMA end marker in size-known stream")
+        if lenSymbol != 0'u32:
+          raise packitFormat("Invalid LZMA end marker length")
+        result.endMarker = true
+        break
+      ensureCapacity(uint64(length))
+      dec.rep3 = dec.rep2
+      dec.rep2 = dec.rep1
+      dec.rep1 = dec.rep0
+      dec.rep0 = dist
+      dict.copyMatch(dist + 1'u32, length, output)
+      produced += uint64(length)
+    else:
+      if rc.decodeBit(dec.probs.isRepG0[int(dec.state)]) == 0'u32:
+        let idx = int(dec.state) * LzmaNumPosStatesMax + posState
+        if rc.decodeBit(dec.probs.isRep0Long[idx]) == 0'u32:
+          dec.state = lzmaStateAfterShortRep(dec.state)
+          if sizeKnown and produced >= uncompressedSize:
+            raise packitFormat("LZMA match exceeds declared uncompressed size")
+          ensureCapacity(1'u64)
+          if dec.rep0 == high(uint32):
+            raise packitFormat("Invalid LZMA repeat distance")
+          dict.copyMatch(dec.rep0 + 1'u32, 1'u32, output)
+          inc produced
+          if output.len >= LzmaStreamFlushSize:
+            flushOutput()
+          continue
+      else:
+        var dist: uint32
+        if rc.decodeBit(dec.probs.isRepG1[int(dec.state)]) == 0'u32:
+          dist = dec.rep1
+        else:
+          if rc.decodeBit(dec.probs.isRepG2[int(dec.state)]) == 0'u32:
+            dist = dec.rep2
+          else:
+            dist = dec.rep3
+            dec.rep3 = dec.rep2
+          dec.rep2 = dec.rep1
+        dec.rep1 = dec.rep0
+        dec.rep0 = dist
+      dec.state = lzmaStateAfterRep(dec.state)
+      let lenSymbol = decodeLenSymbol(rc, dec.probs.repLenEnc, posState)
+      let length = lenSymbol + LzmaMatchMinLen
+      if sizeKnown and uint64(length) > uncompressedSize - produced:
+        raise packitFormat("LZMA rep match exceeds declared uncompressed size")
+      ensureCapacity(uint64(length))
+      if dec.rep0 == high(uint32):
+        raise packitFormat("Invalid LZMA repeat distance")
+      dict.copyMatch(dec.rep0 + 1'u32, length, output)
+      produced += uint64(length)
+
+    if output.len >= LzmaStreamFlushSize:
+      flushOutput()
+
+  flushOutput()
+  if not sizeKnown and not result.endMarker:
+    raise packitFormat("Truncated LZMA stream (missing end marker)")
+  rc.finishStream()
+  if not src.atEnd:
+    raise packitFormat("Trailing data after LZMA stream")
+  result.bytesWritten = produced

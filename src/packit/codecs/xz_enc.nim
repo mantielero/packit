@@ -10,19 +10,13 @@ import ../errors
 import ../io
 import ./xz_common
 import ./xz_format
+import ./lzma_common
 import ./lzma2_enc
 import ./xz_filters
 
 proc xzDeriveDictionarySize*(level: int): uint32 =
   ## Default LZMA2 dictionary size for compression levels 0..9.
-  case level
-  of 0: 4096'u32
-  of 1: 1024'u32 * 1024'u32
-  of 2: 2'u32 * 1024'u32 * 1024'u32
-  of 3, 4: 4'u32 * 1024'u32 * 1024'u32
-  of 5, 6: 8'u32 * 1024'u32 * 1024'u32
-  of 7, 8: 16'u32 * 1024'u32 * 1024'u32
-  else: 32'u32 * 1024'u32 * 1024'u32
+  lzmaDefaultDictionarySize(level)
 
 proc buildXzEncoderFilters(opts: XzOptions):
     tuple[filters: seq[XzFilter], dictSize: uint32] =

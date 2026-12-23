@@ -19,21 +19,25 @@ type
     bufPos: int
     bufLen: int
     eofFlag: bool
-    # Common counters
+    # Common counters / diagnostics
     consumed*: uint64
+    label*: string
 
-proc initMemSource*(data: openArray[byte]): XzByteSource =
+proc initMemSource*(data: openArray[byte];
+                    label: string = "XZ"): XzByteSource =
   new(result)
+  result.label = label
   result.memLen = data.len
   result.memPos = 0
   result.consumed = 0'u64
   if data.len > 0:
     result.memPtr = cast[ptr UncheckedArray[byte]](unsafeAddr data[0])
 
-proc initStreamSource*(s: Stream): XzByteSource =
+proc initStreamSource*(s: Stream; label: string = "XZ"): XzByteSource =
   if s.isNil:
     raise packitIO("Input stream is nil")
   new(result)
+  result.label = label
   result.stream = s
   result.consumed = 0'u64
 
@@ -65,27 +69,27 @@ proc atEnd*(s: XzByteSource): bool =
 proc readByte*(s: XzByteSource): byte =
   if s.stream.isNil:
     if s.memPos >= s.memLen:
-      raise packitFormat("Unexpected end of XZ data")
+      raise packitFormat("Unexpected end of " & s.label & " data")
     result = s.memPtr[s.memPos]
     inc s.memPos
     inc s.consumed
     return
   if s.bufPos >= s.bufLen:
     if not s.fill():
-      raise packitFormat("Unexpected end of XZ stream")
+      raise packitFormat("Unexpected end of " & s.label & " stream")
   result = s.buf[s.bufPos]
   inc s.bufPos
   inc s.consumed
 
 proc readExact*(s: XzByteSource; n: int): seq[byte] =
   if n < 0:
-    raise packitFormat("Negative XZ read size")
+    raise packitFormat("Negative " & s.label & " read size")
   if n == 0:
     return @[]
   result = newSeq[byte](n)
   if s.stream.isNil:
     if n > s.memLen - s.memPos:
-      raise packitFormat("Unexpected end of XZ data")
+      raise packitFormat("Unexpected end of " & s.label & " data")
     copyMem(addr result[0], addr s.memPtr[s.memPos], n)
     inc s.memPos, n
     s.consumed += uint64(n)
@@ -94,7 +98,7 @@ proc readExact*(s: XzByteSource; n: int): seq[byte] =
   while done < n:
     if s.bufPos >= s.bufLen:
       if not s.fill():
-        raise packitFormat("Unexpected end of XZ stream")
+        raise packitFormat("Unexpected end of " & s.label & " stream")
     let take = min(n - done, s.bufLen - s.bufPos)
     copyMem(addr result[done], addr s.buf[s.bufPos], take)
     inc s.bufPos, take

@@ -12,6 +12,7 @@ import ../io
 import ../names
 import ../fsutil
 import ./gzip
+import ./xz
 
 const
   TarBlockSize* = 512
@@ -50,6 +51,8 @@ type
     closed*: bool
     gzipPath*: string   # set for tar.gz writers
     gzipLevel*: int
+    xzPath*: string     # set for tar.xz writers
+    xzOpts*: XzOptions
 
 # -----------------------------
 # Header parsing
@@ -607,7 +610,8 @@ proc newTarWriter*(stream: Stream; ownsStream: bool = false;
   if stream.isNil:
     raise packitIO("Tar writer stream is nil")
   TarWriter(stream: stream, ownsStream: ownsStream, path: path, closed: false,
-            gzipPath: "", gzipLevel: 6)
+            gzipPath: "", gzipLevel: 6, xzPath: "",
+            xzOpts: defaultXzOptions())
 
 proc newTarFileWriter*(path: string): TarWriter =
   ## Create a tar writer that writes to `path`.
@@ -834,6 +838,22 @@ proc newTarGzFileWriter*(path: string; level: int = 6): TarWriter =
   result.gzipPath = path
   result.gzipLevel = level
 
+proc newTarXzFileWriter*(path: string; opts: XzOptions): TarWriter =
+  ## Create a writer that stores an XZ-compressed tar archive at `path`.
+  ##
+  ## The tar stream is built in memory and compressed with the supplied XZ
+  ## options when `close` is called.
+  result = newTarWriter(newStringStream(), ownsStream = true, path = path)
+  result.xzPath = path
+  result.xzOpts = opts
+
+proc newTarXzFileWriter*(path: string; level: int = 6): TarWriter =
+  ## Create a writer that stores an XZ-compressed tar archive at `path`
+  ## using the default XZ options with the given compression `level`.
+  var opts = defaultXzOptions()
+  opts.level = level
+  newTarXzFileWriter(path, opts)
+
 proc close*(w: TarWriter) =
   ## Finalize the tar archive (two zero blocks) and close owned resources.
   ensureOpen(w)
@@ -848,6 +868,14 @@ proc close*(w: TarWriter) =
       if raw.len == 0: gzipCompress([])
       else: gzipCompress(raw.toOpenArrayByte(0, raw.len - 1), CompressionLevel(w.gzipLevel))
     writeFile(w.gzipPath, toString(compressed))
+  elif w.xzPath.len > 0:
+    # tar.xz writer: compress the buffered raw tar bytes on close.
+    w.stream.setPosition(0)
+    let raw = w.stream.readAll()
+    let compressed =
+      if raw.len == 0: xzCompress([], w.xzOpts)
+      else: xzCompress(raw.toOpenArrayByte(0, raw.len - 1), w.xzOpts)
+    writeFile(w.xzPath, toString(compressed))
   if w.ownsStream:
     w.stream.close()
   w.closed = true
@@ -863,3 +891,21 @@ proc openTarGzFile*(path: string;
   ## Decompress a gzip-wrapped tar archive from disk.
   let raw = gzipDecompress(readFileBytes(path))
   openTarBytes(raw, opts)
+
+proc openTarXzBytes*(data: openArray[byte];
+                     opts: XzDecodeOptions = defaultXzDecodeOptions()): TarArchive =
+  ## Decompress an XZ-wrapped tar archive from memory.
+  openTarBytes(xzDecompress(data, opts))
+
+proc openTarXzBytes*(data: openArray[byte]; opts: ExtractOptions): TarArchive =
+  ## Decompress an XZ-wrapped tar archive from memory (default XZ options).
+  openTarBytes(xzDecompress(data), opts)
+
+proc openTarXzFile*(path: string;
+                    opts: XzDecodeOptions = defaultXzDecodeOptions()): TarArchive =
+  ## Decompress an XZ-wrapped tar archive from disk.
+  openTarBytes(xzDecompress(readFileBytes(path), opts))
+
+proc openTarXzFile*(path: string; opts: ExtractOptions): TarArchive =
+  ## Decompress an XZ-wrapped tar archive from disk (default XZ options).
+  openTarBytes(xzDecompress(readFileBytes(path)), opts)
