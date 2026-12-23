@@ -179,7 +179,7 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
       splices at the central-directory offset without rewriting existing
       local entries; refuses non-clean layouts (junk before the CD)
 - [x] encryption: ZipCrypto (pure Nim, default) + WinZip AES
-      (optional `-d:packitAes` + pure-Nim `nimcrypto`; method 99)
+      (pure-Nim `nimcrypto` dependency in the default build; method 99)
 - [x] zstd codec (own pure-Nim, levels 1-9, ZIP method 93; optional `-d:packitZstd` = system libzstd)
 - [x] XZ stream format (pure-Nim LZMA/LZMA2 encoder+decoder, Delta/BCJ
       filters, None/CRC32/CRC64/SHA-256 checks, streaming, multi-block,
@@ -282,9 +282,9 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
   thresholds are not met (`PERFORMANCE.md`). Stream methods still buffer
   whole inputs (Z4), `.tar.zst` is not implemented, and ARM figures are
   pending.
-- zstd is pure Nim by default (`-d:packitZstd` uses system libzstd); WinZip AES requires
-  `-d:packitAes` + `nimcrypto` (`nimble install nimcrypto`). Without those flags the features
-  raise unsupported. ZipCrypto is pure Nim but weak (interop only).
+- zstd is pure Nim by default (`-d:packitZstd` uses system libzstd).
+  WinZip AES is available in the default build via the declared pure-Nim
+  `nimcrypto` dependency. ZipCrypto is pure Nim but weak (interop only).
   ZipCrypto streaming write is incremental; WinZip AES and encrypted
   raw-copy paths buffer the payload.
 - ZIP names/comments without the UTF-8 flag are decoded as CP437 per the
@@ -324,7 +324,7 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
 - `tests/test_cp437.nim` - CP437 decoder vectors, legacy fixture names,
   UTF-8 passthrough, patched CP437 archive extraction
 - `tests/test_encryption.nim` - ZipCrypto round-trip/wrong-password,
-  WinZip AES round-trip and 7-Zip fixtures (with `-d:packitAes`)
+  WinZip AES round-trip and 7-Zip fixtures
 - `tests/test_zstd.nim`, `test_zstd_dec.nim`, `test_zstd_enc.nim`,
   `test_zstd_stream.nim` - own zstd codec, libzstd oracle, fixtures, streaming
 - `tests/test_xz_checks.nim` - CRC64, SHA-256, XZ varints, check state,

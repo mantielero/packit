@@ -9,6 +9,7 @@ srcDir        = "src"
 # Dependencies
 
 requires "nim >= 2.0.0"
+requires "nimcrypto >= 0.7.3"
 
 # Tasks
 
@@ -56,8 +57,4 @@ task benchCodec, "Run reproducible codec baseline benchmark (release, median CSV
 task bench, "Run reproducible ZIP baseline benchmark (release, median CSV)":
   withDir thisDir():
     exec "nim c -r -d:release --mm:orc --path:src benchmarks/bench_baseline.nim"
-
-feature "aes":
-  # Opt-in: enables `-d:packitAes` (WinZip AES via pure-Nim nimcrypto).
-  requires "nimcrypto >= 0.7.3"
 

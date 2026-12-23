@@ -62,8 +62,8 @@ notes are in `AGENTS.md`.
     modification-time restoration, opt-in Unix permissions and symlinks
     on extraction, symlink writers
   - encryption: ZipCrypto (pure Nim, weak/interop-only) and WinZip AES
-    (opt-in `-d:packitAes` with the pure-Nim `nimcrypto` package, method
-    99, no C library)
+    (method 99, pure-Nim `nimcrypto` dependency declared in
+    `packit.nimble`, available in the default build, no C library)
 - **Compression methods**
   - `store` (no compression)
   - `deflate` — own pure-Nim encoder/decoder by default; opt in to
@@ -177,9 +177,9 @@ ARM repetition is still pending before declaring thresholds met.
   (`benchmarks/bench_xz.nim` records the pure baseline);
 - TAR: tar.gz and tar.xz are assembled in memory on close; sparse write is
   limited to the in-header GNU map (4 segments) and aligned holes;
-- WinZip AES requires `-d:packitAes` + `nimcrypto` (`nimble install
-  nimcrypto`); ZipCrypto is pure Nim but weak (interop only); encrypted
-  paths buffer payloads where noted;
+- WinZip AES is available in the default build through the declared
+  pure-Nim `nimcrypto` dependency; ZipCrypto is pure Nim but weak
+  (interop only); encrypted paths buffer payloads where noted;
 - ZIP names/comments without the UTF-8 flag are decoded as CP437 per the
   specification; UTF-8 names stored without the flag will expose mojibake
   names.
@@ -287,8 +287,12 @@ doAssert lzmaDecompress(compressed) == payload
 
 ## Build / test
 
+Dependencies (including `nimcrypto` for WinZip AES) are declared in
+`packit.nimble`.
+
 ```bash
-nimble test            # runs the full suite (ORC)
+nimble install -y --depsOnly   # install declared dependencies (nimcrypto)
+nimble test                    # runs the full suite (ORC)
 # or a single suite, e.g.:
 nim c -r tests/test_tar.nim
 nim c -r tests/test_single_stream.nim
@@ -297,10 +301,6 @@ nim c -r tests/test_single_stream.nim
 Optional extras:
 
 ```bash
-# WinZip AES (pure-Nim nimcrypto dependency)
-nimble install nimcrypto
-nim c -r --mm:orc -d:packitAes --path:src tests/test_encryption.nim
-
 # System libdeflate backend (headers + libdeflate library required)
 nim c -r --mm:orc -d:packitLibdeflate --path:src tests/test_libdeflate.nim
 

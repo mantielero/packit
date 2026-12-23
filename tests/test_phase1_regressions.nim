@@ -26,7 +26,7 @@ proc addBytes(s: var seq[byte]; b: openArray[byte]) =
 
 proc makeZipWithUnsupportedSecondEntry(): seq[byte] =
   ## Entry 1: store "ok.txt" -> "hello"
-  ## Entry 2: method 99 (unsupported) "bad.bin" with fake compressed payload
+  ## Entry 2: method 12 (bzip2, unsupported) "bad.bin" with fake compressed payload
   let name1 = "ok.txt"
   let data1 = bytes("hello")
   let crc1 = crc32(data1)
@@ -53,11 +53,11 @@ proc makeZipWithUnsupportedSecondEntry(): seq[byte] =
   outp.addBytes(comp1)
 
   let off2 = outp.len.uint32
-  # local header 2 (unsupported method 99)
+  # local header 2 (unsupported method 12)
   outp.addBytes(le32(0x04034b50'u32))
   outp.addBytes(le16(20'u16))
   outp.addBytes(le16(0'u16))
-  outp.addBytes(le16(99'u16))
+  outp.addBytes(le16(12'u16))
   outp.addBytes(le16(0'u16)); outp.addBytes(le16(0'u16))
   outp.addBytes(le32(crc2))
   outp.addBytes(le32(uint32(comp2.len)))
@@ -82,7 +82,7 @@ proc makeZipWithUnsupportedSecondEntry(): seq[byte] =
   # central dir 2
   outp.addBytes(le32(0x02014b50'u32))
   outp.addBytes(le16(20'u16)); outp.addBytes(le16(20'u16))
-  outp.addBytes(le16(0'u16)); outp.addBytes(le16(99'u16))
+  outp.addBytes(le16(0'u16)); outp.addBytes(le16(12'u16))
   outp.addBytes(le16(0'u16)); outp.addBytes(le16(0'u16))
   outp.addBytes(le32(crc2))
   outp.addBytes(le32(uint32(comp2.len))); outp.addBytes(le32(uncomp2Len))

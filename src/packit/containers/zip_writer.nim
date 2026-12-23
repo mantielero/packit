@@ -11,8 +11,7 @@ import ../fsutil
 import ../codecs/codec_base
 import ./zip_format
 import ./zip_crypto
-when defined(packitAes):
-  import ./zip_aes
+import ./zip_aes
 export zip_format
 
 proc newZipWriter*(stream: Stream; opts: ZipWriteOptions = defaultZipWriteOptions();
@@ -109,14 +108,11 @@ proc addEntry*(w: ZipWriter; name: string; data: openArray[byte];
     flags = flags or FlagEncrypted
   var aesExtra: seq[byte] = @[]
   if not isDir and w.opts.encryption == encAes:
-    when defined(packitAes):
-      let aes = encryptAesWinZip(w.opts.password, methodId, compressed)
-      compressed = aes.payload
-      aesExtra = aes.extra
-      methodId = ZipMethodAes
-      flags = flags or FlagEncrypted
-    else:
-      raise packitUnsupported("WinZip AES encryption requires -d:packitAes")
+    let aes = encryptAesWinZip(w.opts.password, methodId, compressed)
+    compressed = aes.payload
+    aesExtra = aes.extra
+    methodId = ZipMethodAes
+    flags = flags or FlagEncrypted
 
   let compSize = uint64(compressed.len)
   let localOffset = uint64(w.stream.getPosition())

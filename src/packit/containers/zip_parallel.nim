@@ -33,8 +33,7 @@ import ./zip_format
 import ./zip_writer
 import ./zip_ranges
 import ./zip_crypto
-when defined(packitAes):
-  import ./zip_aes
+import ./zip_aes
 import ./zip_reader
 
 export zip_format
@@ -238,14 +237,11 @@ proc addEntriesParallel*(w: ZipWriter; entries: openArray[ZipEntryData]) =
         w.opts.password.toOpenArrayByte(0, w.opts.password.len - 1), header, compressed)
       flags = flags or FlagEncrypted
     elif w.opts.encryption == encAes:
-      when defined(packitAes):
-        let aes = encryptAesWinZip(w.opts.password, methodId, compressed)
-        compressed = aes.payload
-        aesExtra = aes.extra
-        methodId = ZipMethodAes
-        flags = flags or FlagEncrypted
-      else:
-        raise packitUnsupported("WinZip AES encryption requires -d:packitAes")
+      let aes = encryptAesWinZip(w.opts.password, methodId, compressed)
+      compressed = aes.payload
+      aesExtra = aes.extra
+      methodId = ZipMethodAes
+      flags = flags or FlagEncrypted
     let compSize = uint64(compressed.len)
     let localOffset = uint64(w.stream.getPosition())
     var localExtra: seq[byte] = @[]

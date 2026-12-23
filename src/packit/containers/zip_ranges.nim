@@ -15,8 +15,7 @@ import ../cp437
 import ./zip_format
 import ./zip_central
 import ./zip_crypto
-when defined(packitAes):
-  import ./zip_aes
+import ./zip_aes
 export zip_central
 
 proc entryCount*(z: ZipArchive): int =
@@ -268,10 +267,7 @@ proc decryptEntryPayload*(z: ZipArchive; rec: ZipEntryRecord;
     copyMem(addr result[0], unsafeAddr payload[0], payload.len)
     return
   if rec.methodId == ZipMethodAes:
-    when defined(packitAes):
-      return decryptAesWinZip(z.opts.password, rec, payload)
-    else:
-      raise packitUnsupported("WinZip AES entries require -d:packitAes: " & rec.info.name)
+    return decryptAesWinZip(z.opts.password, rec, payload)
   if z.opts.password.len == 0:
     raise packitUnsupported("Encrypted ZIP entries require a password: " & rec.info.name)
   try:
@@ -287,11 +283,8 @@ proc effectiveCodec*(rec: ZipEntryRecord): CodecKind =
   ## 0x9901 extra field. All other entries use the central-directory
   ## codec (which for AES written by packit is already the real one).
   if rec.methodId == ZipMethodAes:
-    when defined(packitAes):
-      let (_, realMethod) = parseAesExtra(rec.extra)
-      return codecKindFromMethod(realMethod)
-    else:
-      return ccUnknown
+    let (_, realMethod) = parseAesExtra(rec.extra)
+    return codecKindFromMethod(realMethod)
   rec.info.codec
 
 proc decompressEntryPayload*(z: ZipArchive; rec: ZipEntryRecord; payload: openArray[byte]): seq[byte] =

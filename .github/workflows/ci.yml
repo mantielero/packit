@@ -62,6 +62,9 @@ jobs:
           nim-version: '2.2.4'
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Install Nim dependencies
+        run: nimble install -y --depsOnly
+
       - name: Fetch zippy
         run: nimble install -y zippy
 
@@ -87,6 +90,9 @@ jobs:
           nim-version: '2.2.4'
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Install Nim dependencies
+        run: nimble install -y --depsOnly
+
       - name: Install libzstd
         run: sudo apt-get update && sudo apt-get install -y libzstd-dev
 
@@ -95,29 +101,6 @@ jobs:
         run: |
           set -e
           nim c -r --mm:orc -d:packitZstd --path:src tests/test_zstd.nim
-
-  test-aes:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Nim
-        uses: jiro4989/setup-nim-action@v2
-        with:
-          nim-version: '2.2.4'
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Install nimcrypto
-        run: nimble install -y nimcrypto@0.7.3
-
-      - name: Run tests with AES backend
-        shell: bash
-        run: |
-          set -e
-          NIMCRYPTO=$(nimble path nimcrypto | head -n1)
-          echo "nimcrypto: $NIMCRYPTO"
-          nim c -r --mm:orc -d:packitAes --path:src --path:"$NIMCRYPTO" tests/test_encryption.nim
-          nim c -r --mm:arc -d:packitAes --path:src --path:"$NIMCRYPTO" tests/test_encryption.nim
 
   test-libdeflate:
     runs-on: ubuntu-latest
@@ -129,6 +112,9 @@ jobs:
         with:
           nim-version: '2.2.4'
           repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Nim dependencies
+        run: nimble install -y --depsOnly
 
       - name: Install libdeflate
         run: sudo apt-get update && sudo apt-get install -y libdeflate-dev
@@ -159,6 +145,9 @@ jobs:
           nim-version: '2.2.4'
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Install Nim dependencies
+        run: nimble install -y --depsOnly
+
       - name: Run parallel tests with threads enabled
         shell: bash
         run: |
@@ -175,6 +164,9 @@ jobs:
         with:
           nim-version: '2.2.4'
           repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Nim dependencies
+        run: nimble install -y --depsOnly
 
       - name: Install libdeflate
         run: sudo apt-get update && sudo apt-get install -y libdeflate-dev

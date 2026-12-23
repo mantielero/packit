@@ -21,8 +21,7 @@ import ../codecs/deflate as deflate_codec
 import ./zip_format
 import ./zip_writer
 import ./zip_crypto
-when defined(packitAes):
-  import ./zip_aes
+import ./zip_aes
 
 type
   ZipEntryWriter* = ref object
@@ -48,8 +47,7 @@ type
     cryptoKeys: ZipCryptoKeys
     aesActive: bool
     finished: bool
-    when defined(packitAes):
-      aesWriter: AesStreamWriter
+    aesWriter: AesStreamWriter
 
 proc streamingDeflateActive(e: ZipEntryWriter): bool {.inline.} =
   ## True when this entry streams through the incremental compressor.
@@ -93,9 +91,6 @@ proc startEntry*(w: ZipWriter; name: string;
   if useZipCrypto and w.opts.password.len == 0:
     raise packitUnsupported("ZipCrypto encryption requires a non-empty password")
   let useAes = w.opts.encryption == encAes
-  if useAes:
-    when not defined(packitAes):
-      raise packitUnsupported("WinZip AES encryption requires -d:packitAes")
   var flags = FlagUtf8 or FlagDataDescriptor
   if useZipCrypto or useAes:
     flags = flags or FlagEncrypted
@@ -103,16 +98,14 @@ proc startEntry*(w: ZipWriter; name: string;
 
   var aesLocalExtra: seq[byte] = @[]
   var aesHeaderSent: seq[byte] = @[]
-  when defined(packitAes):
-    var aesState: AesStreamWriter
+  var aesState: AesStreamWriter
   var aesMethodId = methodId
-  when defined(packitAes):
-    if useAes:
-      let started = initAesStreamWriter(w.opts.password, methodId)
-      aesState = started.writer
-      aesHeaderSent = started.header
-      aesLocalExtra = aesState.extra
-      aesMethodId = ZipMethodAes
+  if useAes:
+    let started = initAesStreamWriter(w.opts.password, methodId)
+    aesState = started.writer
+    aesHeaderSent = started.header
+    aesLocalExtra = aesState.extra
+    aesMethodId = ZipMethodAes
   writeLocalHeader(w.stream, normalized, flags, aesMethodId, dosTime, dosDate,
                    0'u32, 0'u64, 0'u64, versionNeeded, aesLocalExtra)
 
@@ -163,10 +156,8 @@ proc startEntry*(w: ZipWriter; name: string;
     let encHeader = result.cryptoKeys.encrypt(header)
     w.stream.writeAllBytes(encHeader)
     result.compressedSize = uint64(encHeader.len)
-  when defined(packitAes):
-    if useAes:
-      result.aesWriter = aesState
   if useAes:
+    result.aesWriter = aesState
     w.stream.writeAllBytes(aesHeaderSent)
     result.compressedSize = uint64(aesHeaderSent.len)
 
@@ -182,12 +173,9 @@ proc writeEntry*(e: ZipEntryWriter; data: openArray[byte]) =
   inc e.uncompressedSize, uint64(data.len)
   if e.methodId == ZipMethodStore:
     if e.aesActive:
-      when defined(packitAes):
-        let enc = e.aesWriter.writeAesStream(data)
-        e.w.stream.writeAllBytes(enc)
-        inc e.compressedSize, uint64(enc.len)
-      else:
-        discard
+      let enc = e.aesWriter.writeAesStream(data)
+      e.w.stream.writeAllBytes(enc)
+      inc e.compressedSize, uint64(enc.len)
     elif e.zipCrypto:
       let enc = e.cryptoKeys.encrypt(data)
       e.w.stream.writeAllBytes(enc)
@@ -198,8 +186,7 @@ proc writeEntry*(e: ZipEntryWriter; data: openArray[byte]) =
   elif e.streamingDeflateActive():
     var compressed = e.deflater.compress(data)
     if e.aesActive and compressed.len > 0:
-      when defined(packitAes):
-        compressed = e.aesWriter.writeAesStream(compressed)
+      compressed = e.aesWriter.writeAesStream(compressed)
     elif e.zipCrypto and compressed.len > 0:
       compressed = e.cryptoKeys.encrypt(compressed)
     if compressed.len > 0:
@@ -228,8 +215,7 @@ proc finishEntry*(e: ZipEntryWriter): uint64 =
     if e.streamingDeflateActive():
       var tail = e.deflater.finish()
       if e.aesActive and tail.len > 0:
-        when defined(packitAes):
-          tail = e.aesWriter.writeAesStream(tail)
+        tail = e.aesWriter.writeAesStream(tail)
       elif e.zipCrypto and tail.len > 0:
         tail = e.cryptoKeys.encrypt(tail)
       if tail.len > 0:
@@ -238,8 +224,7 @@ proc finishEntry*(e: ZipEntryWriter): uint64 =
     else:
       var compressed = e.codec.compress(e.buffer, e.cOpts)
       if e.aesActive and compressed.len > 0:
-        when defined(packitAes):
-          compressed = e.aesWriter.writeAesStream(compressed)
+        compressed = e.aesWriter.writeAesStream(compressed)
       elif e.zipCrypto and compressed.len > 0:
         compressed = e.cryptoKeys.encrypt(compressed)
       if compressed.len > 0:
@@ -247,18 +232,16 @@ proc finishEntry*(e: ZipEntryWriter): uint64 =
       inc e.compressedSize, uint64(compressed.len)
 
   if e.aesActive:
-    when defined(packitAes):
-      let mac = e.aesWriter.finishAesStream()
-      e.w.stream.writeAllBytes(mac.toOpenArray(0, mac.len - 1))
-      inc e.compressedSize, uint64(mac.len)
+    let mac = e.aesWriter.finishAesStream()
+    e.w.stream.writeAllBytes(mac.toOpenArray(0, mac.len - 1))
+    inc e.compressedSize, uint64(mac.len)
 
   writeDataDescriptor(e.w.stream, crc, e.compressedSize, e.uncompressedSize)
 
   var versionNeeded = e.versionNeeded
   var centralExtra: seq[byte] = @[]
   if e.aesActive:
-    when defined(packitAes):
-      centralExtra.add(e.aesWriter.extra)
+    centralExtra.add(e.aesWriter.extra)
   if needsZip64(e.uncompressedSize, e.compressedSize, e.localOffset):
     versionNeeded = ZipVersionZip64
     centralExtra = buildZip64Extra(e.uncompressedSize, e.compressedSize,
@@ -272,11 +255,8 @@ proc finishEntry*(e: ZipEntryWriter): uint64 =
       compressedSize: e.compressedSize,
       crc32: crc,
       modified: if e.modified.hasValue: e.modified else: noneTime(),
-      codec: (when defined(packitAes):
-                (if e.aesActive: codecKindFromMethod(e.aesWriter.realMethod())
-                 else: codecKindFromMethod(e.methodId))
-              else:
-                codecKindFromMethod(e.methodId)),
+      codec: (if e.aesActive: codecKindFromMethod(e.aesWriter.realMethod())
+               else: codecKindFromMethod(e.methodId)),
       comment: e.comment,
       unixMode: e.unixMode
     ),

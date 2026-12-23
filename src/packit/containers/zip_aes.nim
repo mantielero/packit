@@ -1,11 +1,9 @@
 ## WinZip AES encryption (method 99, extra field 0x9901).
 ##
-## Optional feature: compiled only with `-d:packitAes`. The primitives
-## come from the pure-Nim `nimcrypto` package (declared in
-## `packit.nimble`): constant-time bitsliced AES, SHA-1, HMAC and
-## PBKDF2. No C library is linked. Without the flag the default build
-## does not import this module and AES entries raise
-## `PackitUnsupportedError`.
+## The primitives come from the pure-Nim `nimcrypto` dependency
+## (declared in `packit.nimble`): constant-time bitsliced AES, SHA-1,
+## HMAC and PBKDF2. No C library is linked and no compile-time flag is
+## needed; WinZip AES is available in the default build.
 ##
 ## Format per entry (WinZip specification):
 ##   salt (8/12/16 bytes for AES-128/192/256)
