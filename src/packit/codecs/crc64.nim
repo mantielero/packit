@@ -38,29 +38,39 @@ proc crc64Finish*(c: uint64): uint64 {.inline.} =
 
 proc crc64Feed*(state: uint64; data: openArray[byte]): uint64 =
   ## Feed bytes into a raw (unfinalized) CRC64 state.
+  ##
+  ## The hot loop reads only fully in-bounds 8-byte words (``i + 8 <= n``)
+  ## and indexes the 8x256 lookup table with masked bytes, so the unchecked
+  ## pointer accesses below cannot leave the input or table storage.
   result = state
-  var i = 0
   let n = data.len
+  if n == 0:
+    return
+  let p = cast[ptr UncheckedArray[byte]](unsafeAddr data[0])
+  let tab = cast[ptr UncheckedArray[uint64]](unsafeAddr Crc64Tables[0][0])
+  var i = 0
   while i + 8 <= n:
-    let lo = result xor (uint64(data[i]) or (uint64(data[i + 1]) shl 8) or
-                         (uint64(data[i + 2]) shl 16) or
-                         (uint64(data[i + 3]) shl 24) or
-                         (uint64(data[i + 4]) shl 32) or
-                         (uint64(data[i + 5]) shl 40) or
-                         (uint64(data[i + 6]) shl 48) or
-                         (uint64(data[i + 7]) shl 56))
-    result = Crc64Tables[7][int(lo and 0xff'u64)] xor
-             Crc64Tables[6][int((lo shr 8) and 0xff'u64)] xor
-             Crc64Tables[5][int((lo shr 16) and 0xff'u64)] xor
-             Crc64Tables[4][int((lo shr 24) and 0xff'u64)] xor
-             Crc64Tables[3][int((lo shr 32) and 0xff'u64)] xor
-             Crc64Tables[2][int((lo shr 40) and 0xff'u64)] xor
-             Crc64Tables[1][int((lo shr 48) and 0xff'u64)] xor
-             Crc64Tables[0][int((lo shr 56) and 0xff'u64)]
-    inc(i, 8)
+    var lo: uint64
+    when cpuEndian == littleEndian:
+      copyMem(addr lo, addr p[i], 8)
+    else:
+      lo = uint64(p[i]) or (uint64(p[i + 1]) shl 8) or
+           (uint64(p[i + 2]) shl 16) or (uint64(p[i + 3]) shl 24) or
+           (uint64(p[i + 4]) shl 32) or (uint64(p[i + 5]) shl 40) or
+           (uint64(p[i + 6]) shl 48) or (uint64(p[i + 7]) shl 56)
+    lo = lo xor result
+    result = tab[7 * 256 + int(lo and 0xff'u64)] xor
+             tab[6 * 256 + int((lo shr 8) and 0xff'u64)] xor
+             tab[5 * 256 + int((lo shr 16) and 0xff'u64)] xor
+             tab[4 * 256 + int((lo shr 24) and 0xff'u64)] xor
+             tab[3 * 256 + int((lo shr 32) and 0xff'u64)] xor
+             tab[2 * 256 + int((lo shr 40) and 0xff'u64)] xor
+             tab[1 * 256 + int((lo shr 48) and 0xff'u64)] xor
+             tab[0 * 256 + int((lo shr 56) and 0xff'u64)]
+    inc i, 8
   while i < n:
-    let idx = int((result xor uint64(data[i])) and 0xff'u64)
-    result = Crc64Tables[0][idx] xor (result shr 8)
+    let idx = int((result xor uint64(p[i])) and 0xff'u64)
+    result = tab[idx] xor (result shr 8)
     inc i
 
 proc crc64*(data: openArray[byte]; start: uint64 = 0'u64): uint64 =

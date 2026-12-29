@@ -80,12 +80,7 @@ proc xzDecompress*(data: openArray[byte];
                    opts: XzDecodeOptions = defaultXzDecodeOptions()):
                    seq[byte] =
   ## Decompress an XZ stream from memory.
-  var outBuf: seq[byte] = @[]
-  let sink: DataSink = proc(chunk: openArray[byte]) =
-    if chunk.len > 0:
-      outBuf.add(chunk)
-  discard xzDecompressToSink(data, sink, opts)
-  outBuf
+  xzDecodeMemory(data, opts)
 
 proc xzDecompress*(input: Stream;
                    opts: XzDecodeOptions = defaultXzDecodeOptions()):

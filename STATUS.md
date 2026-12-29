@@ -1,6 +1,6 @@
 # packit status
 
-Last updated: 2026-12-23
+Last updated: 2026-12-29
 
 This file tracks roadmap progress. See `AGENTS.md` for the phases and
 `README.md` for user-facing capabilities.
@@ -14,7 +14,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 | 2. Architecture, streaming, ZIP64 | Done |
 | 3. Compatibility (metadata, gzip/tar, encryption, zstd) | Mostly done |
 | 4. Parallelism / optional C backends | Done (opt-in libdeflate + per-entry parallelism) |
-| XZ / LZMA_Alone (pure Nim) | Implemented (levels 0-9, checks, filters, streaming, `.lzma`, `.tar.xz`); X0 liblzma comparison done, X1-X7 performance/robustness work pending |
+| XZ / LZMA_Alone (pure Nim) | Implemented (levels 0-9, checks, filters, streaming, `.lzma`, `.tar.xz`); X0 liblzma comparison and X1 fast decoder done, X2-X7 performance/robustness work pending |
 
 **Default deflate backend:** pure-Nim (`deflate.nim`). System libdeflate
 is opt-in with `-d:packitLibdeflate` (legacy alias
@@ -232,9 +232,18 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
       1.085x/1.148x/1.141x, compress time 0.95x/0.38x/0.40x, decompress
       time 3.35x/3.70x/3.30x (L1/L6/L9). See `XZ_PLAN.md` and
       `PERFORMANCE.md`.
-- [ ] X1 fast decoder (reserved output/pointer writes, memory-to-memory
+- [x] X1 fast decoder (reserved output/pointer writes, memory-to-memory
       dictionary, 8-byte match copies, local range-coder state, chunked
-      CRC64, differential fuzzing; target <=1.5x liblzma, stretch <=1.25x)
+      CRC64, differential fuzzing; target <=1.5x liblzma, stretch <=1.25x).
+      2026-12-29 release/ORC real corpus: decompress time geo mean
+      1.43x/1.34x/1.18x at L1/L6/L9 (from 3.35x/3.70x/3.30x), decoder
+      memory delta 0.25x/0.24x/0.32x of liblzma; L6 text 216 KB vs
+      12,544 KB. Shared `lzma_dec_core.nim` memory/ring core, direct
+      output-as-dictionary path, bounded footer/index preallocation and
+      pointer/slicing-by-8 `crc64Feed`; unchecked core indices have a
+      written safety proof. <=1.5x met on geo mean; <=1.25x stretch not
+      met at L1/L6. Key suites green ORC release + ARC debug; differential
+      fuzz vs `xz` CLI (62 streams + 500 mutations/truncations).
 - [ ] X2 encoder ratio (parameter parity, lazy, BT4, optimal parse;
       target size <=1.02x L6/L9 and <=1.05x L1 with time <=1.5x)
 - [ ] X3 parallel block encoding/decoding (>=3x on 4 cores)

@@ -10,6 +10,7 @@ import ../io
 import ./codec_base
 import ./xz_common
 import ./xz_format
+import ./xz_varint
 import ./xz_input
 import ./lzma2_dec
 import ./xz_filters
@@ -145,10 +146,62 @@ proc decodeOneBlock(src: XzByteSource; hdr: XzBlockHeader;
   result.uncompressed = st.produced
   result.unpaddedSize = unpaddedSize
 
-proc xzDecodeSource*(src: XzByteSource; opts: XzDecodeOptions;
-                     sink: DataSink): XzDecodeResult =
-  ## Decode all XZ streams from ``src``, emitting each block's uncompressed
-  ## bytes through ``sink``.
+proc appendMemOutput(outBuf: var Lzma2MemOutput; chunk: openArray[byte]) =
+  if chunk.len == 0:
+    return
+  reserveMemOutput(outBuf, chunk.len)
+  if outBuf.data.len > 0:
+    copyMem(addr outBuf.data[outBuf.pos], unsafeAddr chunk[0], chunk.len)
+  outBuf.pos += chunk.len
+
+proc decodeOneBlockMem(src: XzByteSource; hdr: XzBlockHeader;
+                       checkId: XzCheckId; opts: XzDecodeOptions;
+                       remainingLimit: uint64;
+                       outBuf: var Lzma2MemOutput):
+                       tuple[uncompressed: uint64, unpaddedSize: uint64] =
+  ## Fast path for a block whose only filter is LZMA2: decode the output
+  ## directly into the contiguous memory output (which doubles as the
+  ## dictionary history), avoiding a separate dictionary and chunk copies.
+  let lzma2 = hdr.filters[0]
+  let dictSize = xzLzma2DictSize(lzma2.properties[0])
+  var lz = initLzma2Decoder(dictSize, opts.maxMemoryUsage)
+  let blockStart = outBuf.pos
+  let maxInput = if hdr.hasCompressedSize: hdr.compressedSize else: 0'u64
+  let startConsumed = src.consumed
+  let decRes = lz.decodeLzma2IntoMem(src, outBuf, remainingLimit, maxInput)
+  let compressedSize = src.consumed - startConsumed
+  if outBuf.pos < blockStart:
+    raise packitCodec("XZ memory output position moved backwards")
+  let produced = uint64(outBuf.pos - blockStart)
+  if hdr.hasCompressedSize and compressedSize != hdr.compressedSize:
+    raise packitFormat("XZ block compressed size mismatch (declared " &
+      $hdr.compressedSize & ", actual " & $compressedSize & ")")
+  if hdr.hasUncompressedSize and produced != hdr.uncompressedSize:
+    raise packitFormat("XZ block uncompressed size mismatch (declared " &
+      $hdr.uncompressedSize & ", actual " & $produced & ")")
+  # Block Padding: zero bytes to a multiple of four after compressed data.
+  let pad = (4'u64 - (compressedSize and 3'u64)) and 3'u64
+  for _ in 0'u64 ..< pad:
+    if src.readByte() != 0'u8:
+      raise packitFormat("Non-zero XZ block padding")
+  let checkBytes = src.readExact(xzCheckSize(checkId))
+  if opts.verifyChecks:
+    var check = initXzCheck(checkId)
+    if produced > 0'u64:
+      let endPos = blockStart + int(produced)
+      check.updateXzCheck(outBuf.data.toOpenArray(blockStart, endPos - 1))
+    let computed = check.finishXzCheck()
+    for i in 0 ..< checkBytes.len:
+      if checkBytes[i] != computed[i]:
+        raise packitChecksum("XZ block " & $checkId & " checksum mismatch")
+  result.uncompressed = produced
+  result.unpaddedSize = uint64(hdr.headerSize) + compressedSize +
+                        uint64(xzCheckSize(checkId))
+  discard decRes
+
+proc xzDecodeSourceImpl(src: XzByteSource; opts: XzDecodeOptions;
+                        sink: DataSink; memOut: ptr Lzma2MemOutput):
+                        XzDecodeResult =
   if src.atEnd:
     raise packitFormat("Empty XZ stream")
   var totalOut = 0'u64
@@ -190,8 +243,20 @@ proc xzDecodeSource*(src: XzByteSource; opts: XzDecodeOptions;
           hdr.uncompressedSize > remainingLimit:
         raise packitLimit("XZ declared block size exceeds decompressed limit")
 
-      let blk = decodeOneBlock(src, hdr, flags.check, opts, remainingLimit,
-                               sink)
+      var blk: tuple[uncompressed: uint64, unpaddedSize: uint64]
+      if memOut != nil:
+        if hdr.filters.len == 1 and
+            uint64(hdr.filters[0].id) == uint64(XzFilterLZMA2):
+          blk = decodeOneBlockMem(src, hdr, flags.check, opts, remainingLimit,
+                                  memOut[])
+        else:
+          let memSink: DataSink = proc(chunk: openArray[byte]) =
+            appendMemOutput(memOut[], chunk)
+          blk = decodeOneBlock(src, hdr, flags.check, opts, remainingLimit,
+                               memSink)
+      else:
+        blk = decodeOneBlock(src, hdr, flags.check, opts, remainingLimit,
+                             sink)
       totalOut += blk.uncompressed
       records.add(XzIndexRecord(
         unpaddedSize: blk.unpaddedSize,
@@ -252,3 +317,120 @@ proc xzDecodeSource*(src: XzByteSource; opts: XzDecodeOptions;
 
   result.bytesWritten = totalOut
   result.streams = streamCount
+
+proc xzDecodeSource*(src: XzByteSource; opts: XzDecodeOptions;
+                     sink: DataSink): XzDecodeResult =
+  ## Decode all XZ streams from ``src``, emitting each block's uncompressed
+  ## bytes through ``sink``.
+  xzDecodeSourceImpl(src, opts, sink, nil)
+
+proc estimateXzOutputSize(data: openArray[byte]): uint64 =
+  ## Best-effort non-validating scan of the trailing stream indexes to learn
+  ## the total uncompressed size for preallocation. Returns 0 when the tail
+  ## cannot be parsed; decoding still validates the complete stream.
+  var endPos = data.len
+  var total = 0'u64
+  var streams = 0
+  while endPos > 0:
+    while endPos >= 4 and data[endPos - 4] == 0'u8 and
+        data[endPos - 3] == 0'u8 and data[endPos - 2] == 0'u8 and
+        data[endPos - 1] == 0'u8:
+      endPos -= 4
+    if endPos == 0:
+      break
+    if endPos < XzStreamFooterSize:
+      return 0'u64
+    let footerStart = endPos - XzStreamFooterSize
+    if data[endPos - 2] != XzFooterMagicBytes[0] or
+        data[endPos - 1] != XzFooterMagicBytes[1]:
+      return 0'u64
+    let storedCrc = readU32LEAt(data, footerStart)
+    if storedCrc != crc32(data.toOpenArray(footerStart + 4, footerStart + 9)):
+      return 0'u64
+    let indexSize =
+      (uint64(readU32LEAt(data, footerStart + 4)) + 1'u64) * 4'u64
+    if indexSize < 8'u64 or indexSize > uint64(footerStart):
+      return 0'u64
+    let indexStart = footerStart - int(indexSize)
+    if data[indexStart] != 0'u8:
+      return 0'u64
+    let bodyLen = int(indexSize) - 4
+    if (bodyLen and 3) != 0:
+      return 0'u64
+    if readU32LEAt(data, indexStart + bodyLen) !=
+        crc32(data.toOpenArray(indexStart, indexStart + bodyLen - 1)):
+      return 0'u64
+    var pos = 1
+    var count = 0'u64
+    if not tryDecodeXzVarint(data.toOpenArray(indexStart, footerStart - 1),
+                             pos, count) or count > uint64(bodyLen):
+      return 0'u64
+    var streamOut = 0'u64
+    var blocksBytes = 0'u64
+    for _ in 0'u64 ..< count:
+      var unpadded = 0'u64
+      var uncompressed = 0'u64
+      if not tryDecodeXzVarint(data.toOpenArray(indexStart, footerStart - 1),
+                               pos, unpadded) or
+          not tryDecodeXzVarint(data.toOpenArray(indexStart, footerStart - 1),
+                                pos, uncompressed):
+        return 0'u64
+      if unpadded < 5'u64 or unpadded > high(uint64) - 3'u64:
+        return 0'u64
+      let rounded = (unpadded + 3'u64) and not 3'u64
+      if rounded > high(uint64) - blocksBytes:
+        return 0'u64
+      blocksBytes += rounded
+      if uncompressed > high(uint64) - streamOut:
+        return 0'u64
+      streamOut += uncompressed
+    if pos > bodyLen:
+      return 0'u64
+    for i in pos ..< bodyLen:
+      if data[indexStart + i] != 0'u8:
+        return 0'u64
+    if streamOut > high(uint64) - total:
+      return 0'u64
+    total += streamOut
+    inc streams
+    let overhead = blocksBytes + uint64(XzStreamHeaderSize)
+    if overhead > uint64(indexStart):
+      return 0'u64
+    endPos = indexStart - int(overhead)
+  if streams == 0:
+    return 0'u64
+  result = total
+
+proc xzDecodeMemory*(data: openArray[byte];
+                     opts: XzDecodeOptions): seq[byte] =
+  ## Decode an XZ stream from memory directly into a contiguous output
+  ## buffer. Pure-LZMA2 blocks use the output itself as dictionary history;
+  ## filtered blocks fall back to the streaming filter chain and append to
+  ## the same output buffer.
+  var outBuf = Lzma2MemOutput()
+  let estimate = estimateXzOutputSize(data)
+  if estimate > 0'u64:
+    # The estimate is a non-validating hint: bound the preallocation so a
+    # malformed tail index cannot force an arbitrarily large allocation.
+    const MaxPrealloc = 64'u64 * 1024'u64 * 1024'u64
+    var cap = min(estimate, MaxPrealloc)
+    let ratioCap =
+      if data.len > 0:
+        let n = uint64(data.len)
+        if n > (high(uint64) shr 10): high(uint64) else: n shl 10
+      else:
+        1'u64
+    if cap > ratioCap:
+      cap = ratioCap
+    if opts.maxDecompressedSize > 0'u64 and cap > opts.maxDecompressedSize:
+      cap = opts.maxDecompressedSize
+    if opts.maxCompressionRatio > 0.0:
+      let ratioLimit = float64(data.len) * opts.maxCompressionRatio
+      if ratioLimit < float64(cap):
+        cap = if ratioLimit <= 0.0: 0'u64 else: uint64(ratioLimit)
+    if cap > 0'u64 and cap <= uint64(high(int)):
+      outBuf.data.setLenUninit(int(cap))
+  var src = initMemSource(data)
+  discard xzDecodeSourceImpl(src, opts, nil, addr outBuf)
+  outBuf.data.setLen(outBuf.pos)
+  result = move(outBuf.data)

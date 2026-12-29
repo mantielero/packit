@@ -161,3 +161,138 @@ proc decodeLzma2Stream*(dec: var Lzma2Decoder; src: XzByteSource; emit: DataSink
 
   result.consumed = consumed
   result.produced = produced
+
+type
+  Lzma2MemOutput* = object
+    ## Contiguous output buffer for memory-to-memory XZ decoding.
+    ## ``data.len`` is the reserved capacity and ``pos`` is the produced size;
+    ## callers shrink ``data`` to ``pos`` once decoding succeeds.
+    data*: seq[byte]
+    pos*: int
+
+proc reserveMemOutput*(outBuf: var Lzma2MemOutput; additional: int) =
+  if additional < 0:
+    raise packitLimit("Negative LZMA2 output reservation")
+  let need = outBuf.pos + additional
+  if need <= outBuf.data.len:
+    return
+  var newCap = max(outBuf.data.len, 64 * 1024)
+  while newCap < need:
+    newCap =
+      if newCap > high(int) div 2: need
+      else: newCap * 2
+  outBuf.data.setLenUninit(newCap)
+
+proc decodeLzma2IntoMem*(dec: var Lzma2Decoder; src: XzByteSource;
+                         outBuf: var Lzma2MemOutput;
+                         maxOutput: uint64 = 0'u64;
+                         maxInput: uint64 = 0'u64): Lzma2DecodeResult =
+  ## Decode one LZMA2 stream into a contiguous output buffer that also acts
+  ## as the dictionary history, avoiding a separate dictionary allocation and
+  ## per-byte copies. Appends to ``outBuf`` at ``outBuf.pos``.
+  if dec.done:
+    return
+  var consumed = 0'u64
+  var produced = 0'u64
+  let dictSize = dec.dict.maxCapacity
+  var histTotal = dec.dict.totalProduced
+  let blockStart = outBuf.pos
+
+  while true:
+    let control = readBounded(src, consumed, maxInput)
+    if control == 0'u8:
+      dec.done = true
+      break
+
+    let isCompressed = control >= 0x80'u8
+    if not isCompressed and control > 2'u8:
+      raise packitFormat("Invalid LZMA2 control byte: " & $control)
+
+    let resetDict = control >= 0xE0'u8 or control == 1'u8
+    if resetDict:
+      dec.needProps = true
+      dec.needDictReset = true
+    elif dec.needDictReset:
+      raise packitFormat("LZMA2 stream must start with a dictionary reset chunk")
+
+    var needReadProps = false
+    var needStateReset = false
+    if isCompressed:
+      if control >= 0xC0'u8:
+        dec.needProps = false
+        needReadProps = true
+      elif dec.needProps:
+        raise packitFormat("LZMA2 LZMA chunk before properties were set")
+      elif control >= 0xA0'u8:
+        needStateReset = true
+
+    if dec.needDictReset:
+      dec.dict.reset()
+      histTotal = 0'u64
+      dec.needDictReset = false
+
+    var uncompressedSize: uint32
+    var compressedSize: uint32
+    if isCompressed:
+      let b0 = readBounded(src, consumed, maxInput)
+      let b1 = readBounded(src, consumed, maxInput)
+      uncompressedSize = ((uint32(control and 0x1F'u8) shl 16) or
+                          (uint32(b0) shl 8) or uint32(b1)) + 1'u32
+      let c0 = readBounded(src, consumed, maxInput)
+      let c1 = readBounded(src, consumed, maxInput)
+      compressedSize = ((uint32(c0) shl 8) or uint32(c1)) + 1'u32
+      if needReadProps:
+        let p = readBounded(src, consumed, maxInput)
+        let (lc, lp, pb) = parseLzmaPropsByte(p)
+        dec.lzma.setLzmaProps(int(lc), int(lp), int(pb))
+      elif needStateReset:
+        dec.lzma.resetLzmaState()
+      elif not dec.lzma.propsSet:
+        raise packitFormat("LZMA2 LZMA chunk before properties were set")
+    else:
+      let b0 = readBounded(src, consumed, maxInput)
+      let b1 = readBounded(src, consumed, maxInput)
+      uncompressedSize = ((uint32(b0) shl 8) or uint32(b1)) + 1'u32
+      compressedSize = uncompressedSize
+
+    if maxOutput > 0'u64:
+      if produced >= maxOutput or
+          uint64(uncompressedSize) > maxOutput - produced:
+        raise packitLimit("XZ decompressed size exceeds limit")
+
+    if isCompressed:
+      let payload = readExactBounded(src, consumed, maxInput,
+                                     int(compressedSize))
+      reserveMemOutput(outBuf, int(uncompressedSize))
+      let basePtr =
+        if outBuf.data.len > 0:
+          cast[ptr UncheckedArray[byte]](addr outBuf.data[0])
+        else:
+          nil
+      lzmaDecodeChunkMem(payload, uncompressedSize, dec.lzma, histTotal,
+                         basePtr, outBuf.data.len, outBuf.pos, dictSize)
+      outBuf.pos += int(uncompressedSize)
+      produced += uint64(uncompressedSize)
+    else:
+      var remaining = int(uncompressedSize)
+      while remaining > 0:
+        let n = min(remaining, 64 * 1024)
+        let payload = readExactBounded(src, consumed, maxInput, n)
+        reserveMemOutput(outBuf, n)
+        if n > 0:
+          copyMem(addr outBuf.data[outBuf.pos], unsafeAddr payload[0], n)
+        outBuf.pos += n
+        histTotal += uint64(n)
+        produced += uint64(n)
+        remaining -= n
+
+  # Keep the decoder's dictionary counter consistent for callers that reuse
+  # or inspect the decoder after decoding.
+  dec.dict.totalProduced = histTotal
+  dec.dict.pos =
+    if dictSize == 0'u32: 0'u32
+    else: uint32(histTotal mod uint64(dictSize))
+  if outBuf.pos < blockStart:
+    raise packitCodec("LZMA2 memory output position moved backwards")
+  result.consumed = consumed
+  result.produced = produced

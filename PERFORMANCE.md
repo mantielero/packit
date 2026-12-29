@@ -297,7 +297,7 @@ whole inputs.
   `STATUS.md`; their detailed history and experiments are in
   `PERFORMANCE_HISTORY.md`.
 
-## XZ — real corpus (packit pure-Nim vs liblzma 5.8.5)
+## XZ — real corpus (packit pure-Nim vs liblzma 5.8.5, X1)
 
 `benchmarks/bench_xz_compare.nim` + `benchmarks/bench_xz_liblzma.py`,
 measured 2026-12-29 on Linux x86_64 AMD Ryzen 7 5800H, Nim 2.2.14
@@ -310,24 +310,25 @@ Ratios are packit / liblzma (lower is better), geometric mean over files:
 
 | Level | Compress time | Compress size | Decompress time | Compress mem delta | Decompress mem delta |
 |---|---:|---:|---:|---:|---:|
-| 1 | 0.95x | 1.085x | 3.35x | 1.73x | 3.77x |
-| 6 | 0.38x | 1.148x | 3.70x | 1.73x | 3.47x |
-| 9 | 0.40x | 1.141x | 3.30x | 2.28x | 4.72x |
+| 1 | 1.12x | 1.085x | **1.43x** | 1.86x | 0.25x |
+| 6 | 0.44x | 1.148x | **1.34x** | 1.75x | 0.24x |
+| 9 | 0.41x | 1.141x | **1.18x** | 2.28x | 0.32x |
 
-Per-file L6: compression size is 1.123x-1.190x, decompression time
-3.06x-4.15x (text 4.15x), compression time 0.23x-0.53x. Reported sizes
-match the XZ plan's baseline table within <0.2%; compression time is in
-the same range (L6 is ~23% higher on this host), while decompression is
-3.30-3.70x here versus 2.36-2.67x in the plan table. Values are recorded
-as measured; X1 is the decoder optimization step targeting <=1.5x
-(stretch <=1.25x).
+X1 fast decoder replaces the X0 decoder/CRC path; the X0 decompression
+ratios were 3.35x/3.70x/3.30x (L1/L6/L9). Per-file X1 decompression ratios
+were 1.29-1.52x at L1, 0.80-1.70x at L6 and 0.74-1.54x at L9 under host
+timing noise; the geometric mean meets the <=1.5x target at all levels but
+the <=1.25x stretch is not met at L1/L6. Compression time/size are
+essentially unchanged from X0 and remain governed by X2 (size 1.085x/
+1.148x/1.141x vs limits 1.05x/1.02x/1.02x).
 
 Peak memory is `VmHWM` from `/proc/self/status` inside each child process,
 minus a data-only baseline process (compression baseline loads the input
 only; decompression baseline loads original + compressed input and
 preallocates the decoded output, no codec state). At L6 `text.nim.md`
-the packit decoder delta is 36,760 KB with an 8 MiB dictionary, above the
-dictionary + 4 MiB target; liblzma's delta is 12,560 KB.
+the packit decoder delta is now 216 KB with an 8 MiB dictionary (X0:
+36,760 KB), below the dictionary + 4 MiB target; liblzma's delta is
+12,544 KB. All five files are 0.02-1.13x of liblzma's decoder delta.
 
 ```bash
 nim c -r benchmarks/make_corpus.nim

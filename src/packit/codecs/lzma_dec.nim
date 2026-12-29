@@ -1,101 +1,59 @@
-## Reference-oriented LZMA decoder core.
-##
-## Decodes a known-size LZMA chunk (as used inside LZMA2) from a byte slice
-## into an LZMA sliding dictionary. State, probability models and the
-## dictionary are owned by the caller so they can persist across LZMA2
-## chunks and be reset independently.
+## LZMA decoder API: fast chunk decoding into memory or a ring dictionary,
+## plus the standalone stream/end-marker decoder.
 
 import ../errors
 import ./codec_base
 import ./lzma_common
 import ./lzma_range
 import ./lzma_dict
+import ./lzma_dec_core
 import ./xz_input
 
-type
-  LzmaDecProbs* = object
-    lc*, lp*, pb*: int
-    isMatch*: seq[LzmaProb]
-    isRep*: seq[LzmaProb]
-    isRepG0*: seq[LzmaProb]
-    isRepG1*: seq[LzmaProb]
-    isRepG2*: seq[LzmaProb]
-    isRep0Long*: seq[LzmaProb]
-    posSlot*: seq[LzmaProb]
-    posDecoders*: seq[LzmaProb]
-    posAlign*: seq[LzmaProb]
-    lenEnc*: seq[LzmaProb]
-    repLenEnc*: seq[LzmaProb]
-    litProbs*: seq[LzmaProb]
+export lzma_dec_core
 
-  LzmaDecoder* = object
-    probs*: LzmaDecProbs
-    state*: uint32
-    rep0*, rep1*, rep2*, rep3*: uint32
-    propsSet*: bool
-
-proc fillProb(s: var seq[LzmaProb]; n: int) =
-  s = newSeq[LzmaProb](n)
-  for i in 0 ..< n:
-    s[i] = LzmaProbInit
-
-proc resetProbs(p: var LzmaDecProbs) =
-  for s in [addr p.isMatch, addr p.isRep, addr p.isRepG0, addr p.isRepG1,
-            addr p.isRepG2, addr p.isRep0Long, addr p.posSlot,
-            addr p.posDecoders, addr p.posAlign, addr p.lenEnc,
-            addr p.repLenEnc, addr p.litProbs]:
-    for i in 0 ..< s[].len:
-      s[][i] = LzmaProbInit
-
-proc initProbs(p: var LzmaDecProbs; lc, lp, pb: int) =
-  p.lc = lc
-  p.lp = lp
-  p.pb = pb
-  fillProb(p.isMatch, LzmaNumStates * LzmaNumPosStatesMax)
-  fillProb(p.isRep, LzmaNumStates)
-  fillProb(p.isRepG0, LzmaNumStates)
-  fillProb(p.isRepG1, LzmaNumStates)
-  fillProb(p.isRepG2, LzmaNumStates)
-  fillProb(p.isRep0Long, LzmaNumStates * LzmaNumPosStatesMax)
-  fillProb(p.posSlot, LzmaNumPosSlots)
-  fillProb(p.posDecoders, LzmaNumPosDecoders)
-  fillProb(p.posAlign, 16)
-  fillProb(p.lenEnc, LzmaLenProbsSize)
-  fillProb(p.repLenEnc, LzmaLenProbsSize)
-  fillProb(p.litProbs, 0x300 shl (lc + lp))
-
-proc setLzmaProps*(dec: var LzmaDecoder; lc, lp, pb: int) =
-  ## Set new lc/lp/pb properties and reset state (LZMA2 property reset).
-  if lc < 0 or lc > 8 or lp < 0 or lp > 4 or pb < 0 or pb > 4 or
-      lc + lp > LzmaLclpMax:
-    raise packitFormat("Invalid LZMA lc/lp/pb properties")
-  dec.probs.initProbs(lc, lp, pb)
-  dec.state = 0'u32
-  dec.rep0 = 0'u32
-  dec.rep1 = 0'u32
-  dec.rep2 = 0'u32
-  dec.rep3 = 0'u32
-  dec.propsSet = true
-
-proc resetLzmaState*(dec: var LzmaDecoder) =
-  ## Reset probability models and state while keeping lc/lp/pb properties.
+proc lzmaDecodeChunk*(input: openArray[byte]; uncompressedSize: uint32;
+                      dec: var LzmaDecoder; dict: var LzmaDictionary;
+                      output: var seq[byte]) =
+  ## Decode exactly ``uncompressedSize`` bytes of one LZMA chunk into
+  ## ``output`` while updating the sliding dictionary history in place.
   if not dec.propsSet:
-    raise packitCodec("LZMA state reset requested before properties were set")
-  dec.probs.resetProbs()
-  dec.state = 0'u32
-  dec.rep0 = 0'u32
-  dec.rep1 = 0'u32
-  dec.rep2 = 0'u32
-  dec.rep3 = 0'u32
+    raise packitCodec("LZMA decoder used before properties were set")
+  output.setLen(0)
+  if uncompressedSize == 0'u32:
+    var dummy = LzmaMemChunkWriter()
+    decodeChunkCore(input, uncompressedSize, dec, dummy)
+    return
+  if uint64(uncompressedSize) > uint64(high(int)):
+    raise packitLimit("LZMA chunk is too large for this platform")
+  let size = int(uncompressedSize)
+  output.setLenUninit(size)
+  var writer = initRingChunkWriter(dict, output, size)
+  decodeChunkCore(input, uncompressedSize, dec, writer)
+  dict.writeRaw(output)
 
-proc resetLzmaDecoder*(dec: var LzmaDecoder) =
-  dec.propsSet = false
-  dec.probs = LzmaDecProbs()
-  dec.state = 0'u32
-  dec.rep0 = 0'u32
-  dec.rep1 = 0'u32
-  dec.rep2 = 0'u32
-  dec.rep3 = 0'u32
+proc lzmaDecodeChunkMem*(input: openArray[byte]; uncompressedSize: uint32;
+                         dec: var LzmaDecoder; histTotal: var uint64;
+                         dst: ptr UncheckedArray[byte]; dstLen, dstPos: int;
+                         dictSize: uint32) =
+  ## Decode one LZMA chunk directly into a contiguous output buffer that is
+  ## also used as the dictionary history. ``histTotal`` counts bytes since
+  ## the last dictionary reset. All match accesses are validated against
+  ## ``min(histTotal + produced, dictSize)`` so history can never cross a
+  ## reset or leave the current output block.
+  if not dec.propsSet:
+    raise packitCodec("LZMA decoder used before properties were set")
+  if uncompressedSize == 0'u32:
+    var dummy = LzmaMemChunkWriter()
+    decodeChunkCore(input, uncompressedSize, dec, dummy)
+    return
+  if dstPos < 0 or dstLen < dstPos or
+      uint64(uncompressedSize) > uint64(dstLen - dstPos):
+    raise packitLimit("LZMA output buffer is too small")
+  var writer = LzmaMemChunkWriter(
+    data: dst, chunkStart: dstPos, chunkPos: 0,
+    histBefore: histTotal, dictSize: dictSize)
+  decodeChunkCore(input, uncompressedSize, dec, writer)
+  histTotal += uint64(uncompressedSize)
 
 proc repDistance(rep: uint32): uint32 =
   if rep == high(uint32):
@@ -165,83 +123,6 @@ proc decodeLiteral(rc: var RangeDecoder; dec: var LzmaDecoder;
         rc.decodeBit(dec.probs.litProbs[base + int(symbol)])
   dict.putByte(byte(symbol and 0xFF'u32), output)
   dec.state = lzmaStateAfterLiteral(dec.state)
-
-proc lzmaDecodeChunk*(input: openArray[byte]; uncompressedSize: uint32;
-                      dec: var LzmaDecoder; dict: var LzmaDictionary;
-                      output: var seq[byte]) =
-  ## Decode exactly ``uncompressedSize`` bytes of one LZMA stream/chunk.
-  ## ``output`` is replaced with the produced bytes; dictionary history is
-  ## updated in place.
-  if not dec.propsSet:
-    raise packitCodec("LZMA decoder used before properties were set")
-  output.setLen(0)
-  if uncompressedSize == 0'u32:
-    if input.len != 5:
-      raise packitCodec("Invalid empty LZMA chunk")
-    var rc = initRangeDecoder(input)
-    rc.finishChunk()
-    return
-  let outStart = output.len
-  if output.capacity < int(uncompressedSize):
-    output.setLen(int(uncompressedSize))
-    output.setLen(outStart)
-  var rc = initRangeDecoder(input)
-  let posStateMask = uint32((1 shl dec.probs.pb) - 1)
-  var produced = 0'u32
-  while produced < uncompressedSize:
-    let posState = int(uint32(dict.totalProduced) and posStateMask)
-    let isMatchIdx = int(dec.state) * LzmaNumPosStatesMax + posState
-    if rc.decodeBit(dec.probs.isMatch[isMatchIdx]) == 0'u32:
-      decodeLiteral(rc, dec, dict, output)
-      inc produced
-    elif rc.decodeBit(dec.probs.isRep[int(dec.state)]) == 0'u32:
-      # New match.
-      dec.state = lzmaStateAfterMatch(dec.state)
-      let lenSymbol = decodeLenSymbol(rc, dec.probs.lenEnc, posState)
-      let length = lenSymbol + LzmaMatchMinLen
-      if length > uncompressedSize - produced:
-        raise packitCodec("LZMA match exceeds declared chunk size")
-      let dist = decodeDistance(rc, dec.probs, lenSymbol)
-      dec.rep3 = dec.rep2
-      dec.rep2 = dec.rep1
-      dec.rep1 = dec.rep0
-      dec.rep0 = dist
-      let distance = repDistance(dist)
-      dict.copyMatch(distance, length, output)
-      produced += length
-    else:
-      # Rep match.
-      if rc.decodeBit(dec.probs.isRepG0[int(dec.state)]) == 0'u32:
-        let idx = int(dec.state) * LzmaNumPosStatesMax + posState
-        if rc.decodeBit(dec.probs.isRep0Long[idx]) == 0'u32:
-          dec.state = lzmaStateAfterShortRep(dec.state)
-          dict.copyMatch(repDistance(dec.rep0), 1'u32, output)
-          inc produced
-          continue
-      else:
-        var dist: uint32
-        if rc.decodeBit(dec.probs.isRepG1[int(dec.state)]) == 0'u32:
-          dist = dec.rep1
-        else:
-          if rc.decodeBit(dec.probs.isRepG2[int(dec.state)]) == 0'u32:
-            dist = dec.rep2
-          else:
-            dist = dec.rep3
-            dec.rep3 = dec.rep2
-          dec.rep2 = dec.rep1
-        dec.rep1 = dec.rep0
-        dec.rep0 = dist
-      dec.state = lzmaStateAfterRep(dec.state)
-      let lenSymbol = decodeLenSymbol(rc, dec.probs.repLenEnc, posState)
-      let length = lenSymbol + LzmaMatchMinLen
-      if length > uncompressedSize - produced:
-        raise packitCodec("LZMA rep match exceeds declared chunk size")
-      dict.copyMatch(repDistance(dec.rep0), length, output)
-      produced += length
-  if output.len - outStart != int(uncompressedSize):
-    raise packitCodec("LZMA decoder produced unexpected output size")
-  rc.finishChunk()
-
 type
   LzmaDecodeStreamResult* = object
     bytesWritten*: uint64

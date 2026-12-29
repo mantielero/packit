@@ -104,8 +104,11 @@ thread); they are not a comparison against liblzma.
 - Standalone `.lzma` is a single LZMA1 stream container (no concatenation or
   multi-stream padding); `.tar.xz` helpers assemble the tar in memory on
   `close`, matching the existing tar.gz wrapper.
-- Performance has not been tuned or compared against liblzma; run
-  `benchmarks/bench_xz.nim` before/after any performance change.
+- Decoder performance is tracked against liblzma by
+  `benchmarks/bench_xz_compare.nim` (X0 baseline, X1 fast decoder); encoder
+  ratio (X2), block parallelism (X3), CRC64/SHA-256 acceleration (X4) and
+  ARM validation (X7) remain open. Run the comparison benchmark before/after
+  any performance change.
 - `.xz` and `.lzma` are exposed as top-level stream APIs, not as ZIP
   compression methods.
 
@@ -118,7 +121,7 @@ commit `cbaee71`.
 | Step | State | Evidence |
 |---|---|---|
 | X0 measurements | Done | `benchmarks/bench_xz_compare.nim` + `benchmarks/bench_xz_liblzma.py` (same CSV schema, real corpus, levels 1/6/9, isolated processes for `VmHWM` minus data-only baseline, per-file + geometric-mean ratios, joint time/size gate). |
-| X1 fast decoder | Pending | Profile: `getByteAtDistance` 25%, `copyMatch` 20%, `seq` growth 27%, `crc64Feed` 9%, `decodeBit` 6.5% (plan section 2). |
+| X1 fast decoder | Done on x86_64 (ARM pending) | `lzma_dec_core.nim` shared chunk core with memory/ring writers, local range-coder state, branchless bit decode, overlap-safe match copies and direct-to-output dictionary; footer/index output-size preallocation; pointer/slicing-by-8 `crc64Feed`. 2026-12-29 release/ORC real corpus: decompress time geo mean **1.43x/1.34x/1.18x** (L1/L6/L9) vs X0 3.35x/3.70x/3.30x; dec mem delta **0.25x/0.24x/0.32x** of liblzma; L6 `text.nim.md` 216 KB vs liblzma 12,544 KB. Stretch 1.25x not met at L1/L6; compression-size gate remains X2. Key suites green ORC release + ARC debug; differential fuzz vs `xz` CLI (62 valid streams with all checks/filters, concatenation/padding, 500 mutations/truncations). |
 | X2 encoder ratio | Pending | Current size ratios L1/L6/L9 = 1.085x/1.148x/1.141x vs liblzma. |
 | X3 block parallelism | Pending | Blocks are currently encoded/decoded sequentially. |
 | X4 CRC64/SHA-256 acceleration | Pending | Own CRC64 is scalar slicing-by-8; SHA-256 is own portable incremental implementation. |
@@ -166,3 +169,44 @@ nim c -r benchmarks/make_corpus.nim
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_xz_compare.nim
 # optional: --gate --csv:xz_compare.csv --packit-csv:packit.csv --lib-csv:lib.csv
 ```
+
+### X1 measured decoder (2026-12-29)
+
+Same corpus, host, release/ORC and isolated-process median methodology as X0
+(3 compression / 5 decompression runs, byte-for-byte roundtrip checks).
+Compression output/time are unchanged from X0 (X2 owns size); the decoder
+and default CRC64 check improved as follows:
+
+| Level | Decompress time (X0 -> X1) | Decompress mem delta (X1) | Size gate (X2 pending) |
+|---|---:|---:|---:|
+| 1 | 3.35x -> **1.43x** | 0.25x | 1.085x (limit 1.05x) |
+| 6 | 3.70x -> **1.34x** | 0.24x | 1.148x (limit 1.02x) |
+| 9 | 3.30x -> **1.18x** | 0.32x | 1.141x (limit 1.02x) |
+
+Per-file decompression ratios were 1.29-1.52x at L1, 0.80-1.70x at L6 and
+0.74-1.54x at L9 under host timing noise; the geometric mean passes the
+<=1.5x X1 time target at all levels, while the <=1.25x stretch is not met at
+L1/L6. Memory: the L6 `text.nim.md` decoder delta is 216 KB (liblzma 12,544
+KB, dictionary 8 MiB), satisfying the dictionary + 4 MiB target; all five
+corpus files are 0.02-1.13x of liblzma's decoder delta.
+
+Implementation notes:
+
+- `codecs/lzma_dec_core.nim` is the shared hot chunk core for memory and ring
+  writers: range-coder state and repeat distances stay in locals, probability
+  tables are accessed through structurally bounded raw pointers (safety proof
+  documented next to `{.push checks: off.}`), bit decoding is branchless,
+  matches copy in bulk/overlap-safe form and validate length/distance before
+  touching output. `lzma_dec.nim` keeps the streaming/end-marker decoder.
+- `lzma2_dec.nim` decodes memory-mode blocks directly into the contiguous
+  output buffer, which doubles as the dictionary history (bounded by the
+  validated dictionary size and dictionary resets). `xz_dec.nim` estimates
+  the output size from a non-validating footer/index scan bounded by 64 MiB,
+  a 1024x input cap and the configured output/ratio limits; malformed tails
+  fall back to growable storage and decoding still validates the whole stream.
+- `crc64.nim` uses an unchecked in-bounds 8-byte pointer load and masked
+  table indices for the slicing-by-8 loop (explicitly bounded; endian-safe).
+- Correctness: key XZ/LZMA suites pass ORC release and ARC debug; the fast
+  decoder was differentially checked against the `xz` CLI on 62 generated
+  streams (all checks, presets, Delta/BCJ filters, concatenation/padding) and
+  500 truncation/mutation/trailing-byte cases.
