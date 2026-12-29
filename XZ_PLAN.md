@@ -108,3 +108,61 @@ thread); they are not a comparison against liblzma.
   `benchmarks/bench_xz.nim` before/after any performance change.
 - `.xz` and `.lzma` are exposed as top-level stream APIs, not as ZIP
   compression methods.
+
+## Performance work plan status (X0-X7)
+
+The implementation/format/audit/streaming work above is complete. The
+following tracks the self-contained XZ performance plan starting after
+commit `cbaee71`.
+
+| Step | State | Evidence |
+|---|---|---|
+| X0 measurements | Done | `benchmarks/bench_xz_compare.nim` + `benchmarks/bench_xz_liblzma.py` (same CSV schema, real corpus, levels 1/6/9, isolated processes for `VmHWM` minus data-only baseline, per-file + geometric-mean ratios, joint time/size gate). |
+| X1 fast decoder | Pending | Profile: `getByteAtDistance` 25%, `copyMatch` 20%, `seq` growth 27%, `crc64Feed` 9%, `decodeBit` 6.5% (plan section 2). |
+| X2 encoder ratio | Pending | Current size ratios L1/L6/L9 = 1.085x/1.148x/1.141x vs liblzma. |
+| X3 block parallelism | Pending | Blocks are currently encoded/decoded sequentially. |
+| X4 CRC64/SHA-256 acceleration | Pending | Own CRC64 is scalar slicing-by-8; SHA-256 is own portable incremental implementation. |
+| X5 integrations | Pending | `.tar.xz` buffers in memory on close; ZIP XZ/LZMA methods and block index API not added. |
+| X6 robustness | Pending | Existing truncation/mutation fuzz is present; differential fuzzing/docs/high-xz-version RISC-V fixtures still to extend. |
+| X7 ARM | Pending | x86_64 only so far. |
+
+### X0 measured baseline (2026-12-29)
+
+Environment: Linux x86_64 AMD Ryzen 7 5800H (16 logical CPUs), Nim 2.2.14,
+`-d:release --mm:orc`, Python 3.14 with liblzma 5.8.5 (`CHECK_CRC64`,
+preset levels 1/6/9), corpus files `binary.bin`, `data.csv`, `data.json`,
+`sources.tar`, `text.nim.md`. Warm-up followed by median of 3 compression
+runs and 5 decompression runs in fresh processes; every output was
+round-tripped and compared byte-for-byte before use.
+
+Ratios are packit / liblzma (lower is better), geometric mean over the 5
+files:
+
+| Level | Compress time | Compress size | Decompress time | Compress mem delta | Decompress mem delta |
+|---|---:|---:|---:|---:|---:|
+| 1 | 0.95x | 1.085x | 3.35x | 1.73x | 3.77x |
+| 6 | 0.38x | 1.148x | 3.70x | 1.73x | 3.47x |
+| 9 | 0.40x | 1.141x | 3.30x | 2.28x | 4.72x |
+
+Compression-size ratios reproduce section 2 within <0.2% and compression
+time is in the same range (L1 0.95x vs 1.09x, L9 0.40x vs 0.47x; L6 0.38x
+vs 0.31x, ~23% higher on this host). Decompression ratios are 3.30-3.70x
+here rather than the 2.36-2.67x quoted in section 2 even though the size
+ratios match; this host/compiler/liblzma combination is slower relative to
+liblzma on the current byte-wise decoder. Values are reported as measured;
+the X1 target remains <=1.5x (stretch <=1.25x).
+
+Peak-memory baseline: for compression the baseline process only loads the
+uncompressed file; for decompression it loads the original + compressed
+bytes and preallocates the decoded output, with no codec state. Peak RSS
+is read from `/proc/self/status` `VmHWM` inside each fresh child process
+(never `wait4`). At L6 `text.nim.md` the decoder delta is 36,760 KB with an
+8 MiB dictionary (above dictionary + 4 MiB), confirming the X1 memory work.
+
+Reproduce:
+
+```bash
+nim c -r benchmarks/make_corpus.nim
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_xz_compare.nim
+# optional: --gate --csv:xz_compare.csv --packit-csv:packit.csv --lib-csv:lib.csv
+```

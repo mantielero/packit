@@ -296,3 +296,41 @@ whole inputs.
 - Compression, CRC32 and the remaining roadmap items are tracked in
   `STATUS.md`; their detailed history and experiments are in
   `PERFORMANCE_HISTORY.md`.
+
+## XZ — real corpus (packit pure-Nim vs liblzma 5.8.5)
+
+`benchmarks/bench_xz_compare.nim` + `benchmarks/bench_xz_liblzma.py`,
+measured 2026-12-29 on Linux x86_64 AMD Ryzen 7 5800H, Nim 2.2.14
+`-d:release --mm:orc`, Python 3.14 / liblzma 5.8.5 (`CHECK_CRC64`),
+levels 1/6/9. Corpus: the five files `binary.bin`, `data.csv`,
+`data.json`, `sources.tar`, `text.nim.md`. Each operation runs in a fresh
+child process; median of 3 compression / 5 decompression runs after one
+warm-up; outputs are round-tripped and compared byte-for-byte before use.
+Ratios are packit / liblzma (lower is better), geometric mean over files:
+
+| Level | Compress time | Compress size | Decompress time | Compress mem delta | Decompress mem delta |
+|---|---:|---:|---:|---:|---:|
+| 1 | 0.95x | 1.085x | 3.35x | 1.73x | 3.77x |
+| 6 | 0.38x | 1.148x | 3.70x | 1.73x | 3.47x |
+| 9 | 0.40x | 1.141x | 3.30x | 2.28x | 4.72x |
+
+Per-file L6: compression size is 1.123x-1.190x, decompression time
+3.06x-4.15x (text 4.15x), compression time 0.23x-0.53x. Reported sizes
+match the XZ plan's baseline table within <0.2%; compression time is in
+the same range (L6 is ~23% higher on this host), while decompression is
+3.30-3.70x here versus 2.36-2.67x in the plan table. Values are recorded
+as measured; X1 is the decoder optimization step targeting <=1.5x
+(stretch <=1.25x).
+
+Peak memory is `VmHWM` from `/proc/self/status` inside each child process,
+minus a data-only baseline process (compression baseline loads the input
+only; decompression baseline loads original + compressed input and
+preallocates the decoded output, no codec state). At L6 `text.nim.md`
+the packit decoder delta is 36,760 KB with an 8 MiB dictionary, above the
+dictionary + 4 MiB target; liblzma's delta is 12,560 KB.
+
+```bash
+nim c -r benchmarks/make_corpus.nim
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_xz_compare.nim
+# optional: --gate --csv:xz_compare.csv --packit-csv:packit.csv --lib-csv:lib.csv
+```

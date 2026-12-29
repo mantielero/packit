@@ -14,7 +14,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 | 2. Architecture, streaming, ZIP64 | Done |
 | 3. Compatibility (metadata, gzip/tar, encryption, zstd) | Mostly done |
 | 4. Parallelism / optional C backends | Done (opt-in libdeflate + per-entry parallelism) |
-| XZ / LZMA_Alone (pure Nim) | Implemented (levels 0-9, checks, filters, streaming, `.lzma`, `.tar.xz`; optimization/parallelism pending) |
+| XZ / LZMA_Alone (pure Nim) | Implemented (levels 0-9, checks, filters, streaming, `.lzma`, `.tar.xz`); X0 liblzma comparison done, X1-X7 performance/robustness work pending |
 
 **Default deflate backend:** pure-Nim (`deflate.nim`). System libdeflate
 is opt-in with `-d:packitLibdeflate` (legacy alias
@@ -225,8 +225,24 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
       streaming, cross-chunk state, limits, fuzz, xz CLI interop)
 - [x] reproducible baseline benchmark: `benchmarks/bench_xz.nim`
       (deterministic mixed data, median CSV; pure baseline)
-- [ ] performance optimization/parallel block encoding and liblzma
-      comparison
+- [x] X0 liblzma comparison baseline: `benchmarks/bench_xz_compare.nim`
+      + `benchmarks/bench_xz_liblzma.py` (real corpus, L1/L6/L9, isolated
+      child processes, `VmHWM` minus data-only baseline, per-file +
+      geometric-mean ratios, joint time/size gate). 2026-12-29: size
+      1.085x/1.148x/1.141x, compress time 0.95x/0.38x/0.40x, decompress
+      time 3.35x/3.70x/3.30x (L1/L6/L9). See `XZ_PLAN.md` and
+      `PERFORMANCE.md`.
+- [ ] X1 fast decoder (reserved output/pointer writes, memory-to-memory
+      dictionary, 8-byte match copies, local range-coder state, chunked
+      CRC64, differential fuzzing; target <=1.5x liblzma, stretch <=1.25x)
+- [ ] X2 encoder ratio (parameter parity, lazy, BT4, optimal parse;
+      target size <=1.02x L6/L9 and <=1.05x L1 with time <=1.5x)
+- [ ] X3 parallel block encoding/decoding (>=3x on 4 cores)
+- [ ] X4 CRC64/SHA-256 acceleration (CRC64 <=1.3x liblzma)
+- [ ] X5 `.tar.xz` streaming, ZIP method decision, XZ block index API
+- [ ] X6 differential fuzz extensions, limit docs/regressions, recent-xz
+      RISC-V fixtures
+- [ ] X7 ARM64 benchmark/test run
 
 ## Known limitations
 

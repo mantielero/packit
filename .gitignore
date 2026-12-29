@@ -15,6 +15,7 @@ tests/test_*
 benchmarks/bench_*
 !benchmarks/bench_*.nim
 !benchmarks/bench_*.nims
+!benchmarks/bench_xz_liblzma.py
 
 # Editor/OS
 .DS_Store
