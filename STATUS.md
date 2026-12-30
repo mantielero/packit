@@ -14,7 +14,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 | 2. Architecture, streaming, ZIP64 | Done |
 | 3. Compatibility (metadata, gzip/tar, encryption, zstd) | Mostly done |
 | 4. Parallelism / optional C backends | Done (opt-in libdeflate + per-entry parallelism) |
-| XZ / LZMA_Alone (pure Nim) | Implemented (levels 0-9, checks, filters, streaming, `.lzma`, `.tar.xz`); X0 liblzma comparison and X1 fast decoder done, X2-X7 performance/robustness work pending |
+| XZ / LZMA_Alone (pure Nim) | Implemented (levels 0-9, checks, filters, streaming, `.lzma`, `.tar.xz`); X0 liblzma comparison, X1 fast decoder and X2 encoder ratio done; X3-X7 performance/robustness work pending |
 
 **Default deflate backend:** pure-Nim (`deflate.nim`). System libdeflate
 is opt-in with `-d:packitLibdeflate` (legacy alias
@@ -185,6 +185,13 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
       filters, None/CRC32/CRC64/SHA-256 checks, streaming, multi-block,
       concatenation/padding, limits) + standalone `.lzma` (LZMA_Alone)
       container + `.tar.xz` helpers + xz CLI interop tests
+- [x] XZ X0-X2 performance work: real-corpus liblzma comparison baseline
+      (X0), fast memory decoder core + preallocation (X1, dec time geo mean
+      1.43x/1.34x/1.18x, dec mem 0.24-0.32x), and BT4 optimal encoder with
+      level-1 lazy parser (X2, comp time 1.37x/1.43x/1.09x and size
+      1.019x/1.017x/1.017x at L1/L6/L9, all gates OK on x86_64; ARM pending).
+      X3 (block parallelism), X4 (CRC64/SHA-256 acceleration), X5
+      (integrations), X6 (robustness/fixtures) and X7 (ARM) remain.
 
 ## XZ stream format (Phase X)
 

@@ -335,3 +335,31 @@ nim c -r benchmarks/make_corpus.nim
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_xz_compare.nim
 # optional: --gate --csv:xz_compare.csv --packit-csv:packit.csv --lib-csv:lib.csv
 ```
+
+## XZ / LZMA2 — real corpus vs liblzma
+
+Measured 2026-12-30 on the same Linux x86_64 host with release/ORC and
+isolated-process medians (3 compression / 5 decompression runs), comparing
+`packit`'s own pure-Nim XZ codec with liblzma 5.8.5 (Python `lzma` preset
+levels 1/6/9, CRC64 check) on the 5-file real corpus. Ratios are
+packit / liblzma (lower is better), geometric mean over files; every
+compressed output was round-tripped byte-for-byte and decompressed output
+verified. Run with `benchmarks/bench_xz_compare.nim --gate`.
+
+| Level | Compress time | Compress size | Decompress time | Decompress mem delta |
+|---|---:|---:|---:|---:|
+| 1 | 1.37x | 1.019x | 1.31x | 0.30x |
+| 6 | 1.43x | 1.017x | 1.40x | 0.20x |
+| 9 | 1.09x | 1.017x | 1.27x | 0.30x |
+
+The joint compression gate (time <=1.5x and size <=1.05x at L1 / <=1.02x at
+L6/L9) and decompression time gate (<=1.5x) pass on this host (X0-X2). The
+decoder memory target (<=dictionary + 4 MiB) is met; the encoder uses more
+process memory than liblzma because of its BT4 tree links. X3 block
+parallelism, X4 CRC64/SHA-256 acceleration, X5 integrations, X6 robustness
+and X7 ARM validation remain pending; see `XZ_PLAN.md`.
+
+```bash
+nim c -r benchmarks/make_corpus.nim
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_xz_compare.nim --gate
+```

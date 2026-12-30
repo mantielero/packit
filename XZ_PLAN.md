@@ -122,7 +122,7 @@ commit `cbaee71`.
 |---|---|---|
 | X0 measurements | Done | `benchmarks/bench_xz_compare.nim` + `benchmarks/bench_xz_liblzma.py` (same CSV schema, real corpus, levels 1/6/9, isolated processes for `VmHWM` minus data-only baseline, per-file + geometric-mean ratios, joint time/size gate). |
 | X1 fast decoder | Done on x86_64 (ARM pending) | `lzma_dec_core.nim` shared chunk core with memory/ring writers, local range-coder state, branchless bit decode, overlap-safe match copies and direct-to-output dictionary; footer/index output-size preallocation; pointer/slicing-by-8 `crc64Feed`. 2026-12-29 release/ORC real corpus: decompress time geo mean **1.43x/1.34x/1.18x** (L1/L6/L9) vs X0 3.35x/3.70x/3.30x; dec mem delta **0.25x/0.24x/0.32x** of liblzma; L6 `text.nim.md` 216 KB vs liblzma 12,544 KB. Stretch 1.25x not met at L1/L6; compression-size gate remains X2. Key suites green ORC release + ARC debug; differential fuzz vs `xz` CLI (62 valid streams with all checks/filters, concatenation/padding, 500 mutations/truncations). |
-| X2 encoder ratio | Pending | Current size ratios L1/L6/L9 = 1.085x/1.148x/1.141x vs liblzma. |
+| X2 encoder ratio | Done on x86_64 (ARM pending) | BT4 binary-tree + hash2/hash3 Pareto match finder (`lzma_mf.nim`), forward-DP optimal parser with epoch stamps/rate-limited prices (`lzma_enc_opt.nim`), shared model/symbol emitters (`lzma_enc_base.nim`), price tables (`lzma_price.nim`), and a lazy fast parser for level 1. 2026-12-30 release/ORC official gate: comp time geo mean **1.37x/1.43x/1.09x**, comp size geo mean **1.019x/1.017x/1.017x** (L1/L6/L9), all joint time/size gates OK. Key suites green ORC release + ARC debug; full `nimble test` ORC green. |
 | X3 block parallelism | Pending | Blocks are currently encoded/decoded sequentially. |
 | X4 CRC64/SHA-256 acceleration | Pending | Own CRC64 is scalar slicing-by-8; SHA-256 is own portable incremental implementation. |
 | X5 integrations | Pending | `.tar.xz` buffers in memory on close; ZIP XZ/LZMA methods and block index API not added. |
@@ -210,3 +210,43 @@ Implementation notes:
   decoder was differentially checked against the `xz` CLI on 62 generated
   streams (all checks, presets, Delta/BCJ filters, concatenation/padding) and
   500 truncation/mutation/trailing-byte cases.
+
+### X2 measured encoder (2026-12-30)
+
+Same corpus, host, release/ORC isolated-process methodology as X0/X1
+(``benchmarks/bench_xz_compare.nim --gate``, 3 compression / 5 decompression
+runs, byte-for-byte roundtrip checks before recording VmHWM):
+
+| Level | Compress time (X0 -> X2) | Compress size (X0 -> X2) | Gate (time <=1.5x, size alias) |
+|---|---:|---:|---|
+| 1 | 0.95x -> **1.37x** | 1.085x -> **1.019x** | OK (<=1.5x, <=1.05x) |
+| 6 | 0.38x -> **1.43x** | 1.148x -> **1.017x** | OK (<=1.5x, <=1.02x) |
+| 9 | 0.40x -> **1.09x** | 1.141x -> **1.017x** | OK (<=1.5x, <=1.02x) |
+
+Per-file compression time at L6 was 1.40-1.45x and L9 0.85-1.56x under host
+timing noise; the geometric means pass with margin on this host. The L1
+fast/lazy parser trades a small size margin for speed (sizes 0.984-1.049x).
+Decoder numbers are unchanged from X1 (recorded in the same run: dec time
+geo mean 1.31x/1.40x/1.27x, dec memory delta 0.30x/0.20x/0.30x). The L6
+compression memory delta is 3.64x liblzma because the BT4 tree uses two
+4-byte links per dictionary slot plus hash tables; decoder memory remains
+below dictionary + 4 MiB. ARM repetition is pending.
+
+Implementation notes:
+
+- `codecs/lzma_mf.nim`: BT4-style binary tree with distance-valued child
+  links (links expire with the bounded dictionary window), exact 16-bit
+  `hash2` and hashed `hash3` latest-position tables for short matches, and
+  the Pareto frontier (`distForLen[len]` = minimum 1-based distance) consumed
+  by the parser. The level <=1 path uses a hash-chain insertion/search mode.
+- `codecs/lzma_enc_opt.nim`: forward dynamic programming over 4096-position
+  blocks with generation-stamped entries (no per-block clearing), price
+  tables refreshed at most every 8192 input bytes, literal/short-rep/rep/new
+  match relaxations, and a greedy long-match shortcut at ``niceLen`` (64).
+  Level 1 uses a one-byte lazy fast parser with rep/new-match selection,
+  short rep0 and literals.
+- `codecs/lzma_enc_base.nim` holds the shared model, state transitions and
+  range-coded symbol emitters; `codecs/lzma_price.nim` holds price tables and
+  unchecked price helpers. Unchecked blocks carry explicit safety proofs for
+  bounded indices, pointers and candidate positions; no global danger flag
+  is used.

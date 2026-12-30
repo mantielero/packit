@@ -75,6 +75,38 @@ type
     rep2*: uint32
     rep3*: uint32
 
+when defined(gcc) or defined(clang):
+  proc lzmaBuiltinClz32(x: uint32): cint
+    {.importc: "__builtin_clz", nodecl, raises: [].}
+  proc lzmaBuiltinCtz64(x: uint64): cint
+    {.importc: "__builtin_ctzll", nodecl, raises: [].}
+
+proc lzmaCtz64*(x: uint64): int {.inline, raises: [].} =
+  ## Trailing zero count for a non-zero 64-bit value (compiler intrinsic on
+  ## GCC/Clang, portable bit loop elsewhere). Safety: callers prove x != 0;
+  ## the fallback returns 64 only for x == 0 so it never loops forever.
+  when defined(gcc) or defined(clang):
+    int(lzmaBuiltinCtz64(x))
+  else:
+    var v = x
+    var n = 0
+    while (v and 1'u64) == 0'u64 and n < 64:
+      v = v shr 1
+      inc n
+    n
+
+proc lzmaIlog2*(x: uint32): int {.inline, raises: [].} =
+  ## Floor of log2 for a positive 32-bit value.
+  when defined(gcc) or defined(clang):
+    int(31'u32 - uint32(lzmaBuiltinClz32(x)))
+  else:
+    var v = x
+    var n = 0'u32
+    while v > 1'u32:
+      v = v shr 1
+      inc n
+    int(n)
+
 proc parseLzmaPropsByte*(b: byte): tuple[lc, lp, pb: uint8] =
   ## Decode the one-byte lc/lp/pb property (also used by LZMA2 chunks).
   if int(b) >= 9 * 5 * 5:
