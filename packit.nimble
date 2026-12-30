@@ -26,6 +26,7 @@ task test, "Run test suite (ORC)":
       "tests/test_xz_filters.nim",
       "tests/test_xz_decoder.nim",
       "tests/test_xz_encoder.nim",
+      "tests/test_xz_parallel.nim",
       "tests/test_lzma.nim",
       "tests/test_tar.nim",
       "tests/test_metadata.nim",

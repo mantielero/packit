@@ -14,6 +14,7 @@ import ../codecs/xz_common
 import ../codecs/xz_input
 import ../codecs/xz_dec
 import ../codecs/xz_enc
+import ../codecs/xz_parallel
 
 export xz_common
 
@@ -22,6 +23,8 @@ const XzStreamChunkSize = 64 * 1024
 proc xzCompress*(data: openArray[byte];
                  opts: XzOptions = defaultXzOptions()): seq[byte] =
   ## Compress `data` into an XZ stream.
+  if opts.workers > 1:
+    return xzCompressMemoryParallel(data, opts)
   var ss = newStringStream()
   var w = initXzStreamWriter(ss, opts)
   w.write(data)
@@ -50,6 +53,8 @@ proc xzCompressToStream*(input, output: Stream;
     raise packitIO("Input stream is nil")
   if output.isNil:
     raise packitIO("Output stream is nil")
+  if opts.workers > 1:
+    return xzCompressToStreamParallel(input, output, opts)
   var w = initXzStreamWriter(output, opts)
   var buf {.noinit.}: array[XzStreamChunkSize, byte]
   var total = 0'u64
@@ -66,6 +71,11 @@ proc xzDecompressToSink*(data: openArray[byte]; sink: DataSink;
                          opts: XzDecodeOptions = defaultXzDecodeOptions()):
                          uint64 =
   ## Decompress an XZ stream from memory and emit output chunks to `sink`.
+  if opts.workers > 1:
+    let decoded = xzDecodeMemoryParallel(data, opts)
+    if decoded.len > 0:
+      sink(decoded)
+    return uint64(decoded.len)
   xzDecodeSource(initMemSource(data), opts, sink).bytesWritten
 
 proc xzDecompressToSink*(input: Stream; sink: DataSink;
@@ -80,7 +90,10 @@ proc xzDecompress*(data: openArray[byte];
                    opts: XzDecodeOptions = defaultXzDecodeOptions()):
                    seq[byte] =
   ## Decompress an XZ stream from memory.
-  xzDecodeMemory(data, opts)
+  if opts.workers > 1:
+    xzDecodeMemoryParallel(data, opts)
+  else:
+    xzDecodeMemory(data, opts)
 
 proc xzDecompress*(input: Stream;
                    opts: XzDecodeOptions = defaultXzDecodeOptions()):

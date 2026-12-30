@@ -52,6 +52,11 @@ type
     dictionarySize*: uint32
     filters*: seq[XzFilter]
     maxMemoryUsage*: uint64
+    ## Parallel block compression workers for ``xzCompress`` and
+    ## ``xzCompressToStream``. 0/1 (default) = sequential. Values > 1
+    ## require ``--threads:on`` and are clamped to the number of blocks
+    ## and online CPUs; output bytes are identical to sequential encoding.
+    workers*: int
 
   XzDecodeOptions* = object
     ## Options for XZ decompression.
@@ -60,6 +65,11 @@ type
     maxCompressionRatio*: float64
     allowConcatenatedStreams*: bool
     verifyChecks*: bool
+    ## Parallel block decompression workers for memory-buffer decoding
+    ## (``xzDecompress``, ``xzDecompressToSink`` with bytes). 0/1
+    ## (default) = sequential. Values > 1 require ``--threads:on`` and
+    ## are clamped to the number of blocks and online CPUs.
+    workers*: int
 
 const
   XzStreamMagicBytes*: array[6, byte] = [0xFD'u8, 0x37, 0x7A, 0x58, 0x5A, 0x00]
@@ -92,7 +102,8 @@ proc defaultXzOptions*(): XzOptions =
     blockSize: XzDefaultBlockSize,
     dictionarySize: 0'u32, # 0 = derive from level
     filters: @[],
-    maxMemoryUsage: XzDefaultMaxMemoryUsage)
+    maxMemoryUsage: XzDefaultMaxMemoryUsage,
+    workers: 0)
 
 proc defaultXzDecodeOptions*(): XzDecodeOptions =
   XzDecodeOptions(
@@ -100,7 +111,8 @@ proc defaultXzDecodeOptions*(): XzDecodeOptions =
     maxMemoryUsage: XzDefaultMaxMemoryUsage,
     maxCompressionRatio: 0.0,
     allowConcatenatedStreams: true,
-    verifyChecks: true)
+    verifyChecks: true,
+    workers: 0)
 
 proc `==`*(a, b: XzFilterId): bool {.borrow.}
 

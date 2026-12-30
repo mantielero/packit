@@ -199,6 +199,54 @@ proc decodeOneBlockMem(src: XzByteSource; hdr: XzBlockHeader;
                         uint64(xzCheckSize(checkId))
   discard decRes
 
+type
+  DecodedXzBlock* = object
+    data*: seq[byte]
+    uncompressed*: uint64
+    unpaddedSize*: uint64
+
+proc decodeXzBlockToMem*(data: openArray[byte]; opts: XzDecodeOptions;
+                         checkId: XzCheckId; blockLimit: uint64;
+                         expectedSize: uint64 = 0'u64):
+                         DecodedXzBlock =
+  ## Decode exactly one complete XZ block (header + payload + padding + check)
+  ## from ``data`` into a fresh contiguous output buffer. Used by the parallel
+  ## memory decoder for each independent block; validates the header, stream
+  ## terminator, block padding, declared sizes and checksum.
+  ##
+  ## ``expectedSize`` is an optional non-validating capacity hint from an
+  ## already-bounded caller (the parallel decoder would otherwise grow the
+  ## buffer from 64 KiB repeatedly). The preallocation is itself capped at
+  ## 64 MiB; a wrong hint just falls back to normal growth.
+  let src = initMemSource(data)
+  let first = src.readByte()
+  if first == 0'u8:
+    raise packitFormat("Index indicator found where a block header was expected")
+  let headerSize = (int(first) + 1) * 4
+  var headerBuf = newSeq[byte](headerSize)
+  headerBuf[0] = first
+  if headerSize > 1:
+    let rest = src.readExact(headerSize - 1)
+    copyMem(addr headerBuf[1], addr rest[0], rest.len)
+  let hdr = xzParseBlockHeader(headerBuf)
+  var outBuf = Lzma2MemOutput()
+  if expectedSize > 0'u64 and expectedSize <= 64'u64 * 1024'u64 * 1024'u64:
+    outBuf.data.setLenUninit(int(expectedSize))
+  var blk: tuple[uncompressed: uint64, unpaddedSize: uint64]
+  if hdr.filters.len == 1 and
+      uint64(hdr.filters[0].id) == uint64(XzFilterLZMA2):
+    blk = decodeOneBlockMem(src, hdr, checkId, opts, blockLimit, outBuf)
+  else:
+    let memSink: DataSink = proc(chunk: openArray[byte]) =
+      appendMemOutput(outBuf, chunk)
+    blk = decodeOneBlock(src, hdr, checkId, opts, blockLimit, memSink)
+  if src.consumed != uint64(data.len):
+    raise packitFormat("XZ block length does not match index record")
+  outBuf.data.setLen(outBuf.pos)
+  result.data = move(outBuf.data)
+  result.uncompressed = blk.uncompressed
+  result.unpaddedSize = blk.unpaddedSize
+
 proc xzDecodeSourceImpl(src: XzByteSource; opts: XzDecodeOptions;
                         sink: DataSink; memOut: ptr Lzma2MemOutput):
                         XzDecodeResult =

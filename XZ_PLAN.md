@@ -48,10 +48,10 @@ format, not a ZIP codec; LZMA/LZMA2 modules remain reusable independently.
 | Public API | `containers/xz.nim`, `containers/lzma.nim`, exported from `packit.nim` | Done |
 | Standalone `.lzma` | `lzma_alone.nim`, `containers/lzma.nim` | Done |
 | `.tar.xz` helpers | `containers/tar.nim` (`newTarXzFileWriter`, `openTarXz*`) | Done |
-| Tests | `tests/test_xz_{checks,format,filters,decoder,encoder}.nim`, `tests/test_lzma.nim`, `tests/test_tar.nim` | Done |
+| Tests | `tests/test_xz_{checks,format,filters,decoder,encoder,parallel}.nim`, `tests/test_lzma.nim`, `tests/test_tar.nim` | Done |
 | Fixtures | `tests/data/xz/`, `tests/data/lzma/` (xz CLI generated) | Done |
 | Benchmark | `benchmarks/bench_xz.nim` | Baseline done |
-| Optimization/parallelism | — | Future work |
+| Optimization/parallelism | `lzma_dec_core.nim`, `lzma_mf.nim`, `lzma_enc_opt.nim`, `xz_parallel*.nim` | X0-X3 done on x86_64; X4-X7 pending |
 
 ## Tests and safety evidence
 
@@ -80,7 +80,15 @@ format, not a ZIP codec; LZMA/LZMA2 modules remain reusable independently.
   extract-options overloads and optional `xz` CLI verification when available.
 - `benchmarks/bench_xz.nim`: deterministic in-memory mixed data, release/ORC,
   median wall time and CSV columns for levels 0/1/3/6/9. It is a pure baseline;
-  comparison against liblzma and parallel block encoding remain future work.
+  `bench_xz_compare.nim` holds the real-corpus liblzma comparison and
+  `bench_xz_parallel.nim` the sequential-vs-parallel block benchmark.
+- `test_xz_parallel.nim`: sequential/parallel byte identity across levels,
+  checks, block sizes (tiny/exact/oversized/overflowing), filters and streams,
+  streaming overloads, concatenation/padding, checksum/index corruption,
+  limits/options, truncation at every byte and deterministic mutation fuzz
+  compared against sequential outcomes. It runs both with and without
+  `--threads:on` (CI covers both; `workers > 1` falls back to sequential
+  without threads).
 
 ### Baseline (2026-12-22, x86_64 AMD Ryzen 7 5800H, release/ORC)
 
@@ -99,16 +107,22 @@ thread); they are not a comparison against liblzma.
 
 ## Known limitations / follow-ups
 
-- Single-threaded block encoding; parallel multi-block encoding has not been
-  implemented yet.
+- Block parallelism is opt-in via `XzOptions.workers` / `XzDecodeOptions.workers`
+  (default 0 = sequential) and requires `--threads:on`; values > 1 are clamped
+  to the block count and online CPUs, and without threads the same API falls
+  back sequentially with identical bytes. Parallel memory decoding is limited
+  to the memory-buffer APIs (`xzDecompress`, `xzDecompressToSink` on bytes);
+  the `Stream` decoder stays sequential. Parallel streaming compression works
+  in bounded waves of `workers * blockSize` bytes. Parallelism in this plan is
+  tracked in X3 below.
 - Standalone `.lzma` is a single LZMA1 stream container (no concatenation or
   multi-stream padding); `.tar.xz` helpers assemble the tar in memory on
   `close`, matching the existing tar.gz wrapper.
-- Decoder performance is tracked against liblzma by
-  `benchmarks/bench_xz_compare.nim` (X0 baseline, X1 fast decoder); encoder
-  ratio (X2), block parallelism (X3), CRC64/SHA-256 acceleration (X4) and
-  ARM validation (X7) remain open. Run the comparison benchmark before/after
-  any performance change.
+- Performance is tracked against liblzma by `benchmarks/bench_xz_compare.nim`
+  (X0 baseline, X1 fast decoder, X2 encoder ratio) and by
+  `benchmarks/bench_xz_parallel.nim` (X3 block parallelism); CRC64/SHA-256
+  acceleration (X4) and ARM validation (X7) remain open. Run the relevant
+  benchmark before/after any performance change.
 - `.xz` and `.lzma` are exposed as top-level stream APIs, not as ZIP
   compression methods.
 
@@ -123,7 +137,7 @@ commit `cbaee71`.
 | X0 measurements | Done | `benchmarks/bench_xz_compare.nim` + `benchmarks/bench_xz_liblzma.py` (same CSV schema, real corpus, levels 1/6/9, isolated processes for `VmHWM` minus data-only baseline, per-file + geometric-mean ratios, joint time/size gate). |
 | X1 fast decoder | Done on x86_64 (ARM pending) | `lzma_dec_core.nim` shared chunk core with memory/ring writers, local range-coder state, branchless bit decode, overlap-safe match copies and direct-to-output dictionary; footer/index output-size preallocation; pointer/slicing-by-8 `crc64Feed`. 2026-12-29 release/ORC real corpus: decompress time geo mean **1.43x/1.34x/1.18x** (L1/L6/L9) vs X0 3.35x/3.70x/3.30x; dec mem delta **0.25x/0.24x/0.32x** of liblzma; L6 `text.nim.md` 216 KB vs liblzma 12,544 KB. Stretch 1.25x not met at L1/L6; compression-size gate remains X2. Key suites green ORC release + ARC debug; differential fuzz vs `xz` CLI (62 valid streams with all checks/filters, concatenation/padding, 500 mutations/truncations). |
 | X2 encoder ratio | Done on x86_64 (ARM pending) | BT4 binary-tree + hash2/hash3 Pareto match finder (`lzma_mf.nim`), forward-DP optimal parser with epoch stamps/rate-limited prices (`lzma_enc_opt.nim`), shared model/symbol emitters (`lzma_enc_base.nim`), price tables (`lzma_price.nim`), and a lazy fast parser for level 1. 2026-12-30 release/ORC official gate: comp time geo mean **1.37x/1.43x/1.09x**, comp size geo mean **1.019x/1.017x/1.017x** (L1/L6/L9), all joint time/size gates OK. Key suites green ORC release + ARC debug; full `nimble test` ORC green. |
-| X3 block parallelism | Pending | Blocks are currently encoded/decoded sequentially. |
+| X3 block parallelism | Done on x86_64 (ARM pending) | Opt-in `XzOptions.workers` / `XzDecodeOptions.workers` (`xz_parallel*.nim`): whole-buffer and bounded-wave streaming block encoding, non-destructive footer/index scan plus concurrent per-block memory decoding into disjoint preallocated output slices, sequential fallback for unsupported structure/limits/no threads, structured worker error propagation. 2026-12-30 release/ORC `--threads:on`, 32 MiB payload, 8 MiB blocks, 4 workers pinned to 4 physical cores, median 7 runs: L1/L6/L9 encode **2.98x/3.32x/3.08x**, decode **3.69x/3.70x/3.62x**; compressed bytes byte-identical to sequential. L1 encode is marginally below 3x because the host scales clocks down when 4 cores run concurrently (single 8 MiB block 387 ms alone vs ~500 ms on 4 busy cores); repeated runs ranged 2.93-3.36x. `tests/test_xz_parallel.nim` green ORC + ARC, threads on/off; full `nimble test` ORC green. |
 | X4 CRC64/SHA-256 acceleration | Pending | Own CRC64 is scalar slicing-by-8; SHA-256 is own portable incremental implementation. |
 | X5 integrations | Pending | `.tar.xz` buffers in memory on close; ZIP XZ/LZMA methods and block index API not added. |
 | X6 robustness | Pending | Existing truncation/mutation fuzz is present; differential fuzzing/docs/high-xz-version RISC-V fixtures still to extend. |
@@ -250,3 +264,54 @@ Implementation notes:
   unchecked price helpers. Unchecked blocks carry explicit safety proofs for
   bounded indices, pointers and candidate positions; no global danger flag
   is used.
+
+
+### X3 measured block parallelism (2026-12-30)
+
+Environment: same Linux x86_64 AMD Ryzen 7 5800H host, Nim 2.2.14
+`-d:release --mm:orc --threads:on`, 32 MiB deterministic mixed payload, 8 MiB
+blocks (4 blocks), 4 workers pinned to four physical cores
+(`taskset -c 8,10,12,14` by default, i.e. one thread per physical core),
+interleaved warm-up and timing, median of 7 runs. Every parallel output was
+verified byte-identical to sequential compression and round-tripped
+byte-for-byte before timing. Reproduce:
+
+```bash
+nim c -d:release --mm:orc --threads:on --path:src \
+  -o:/tmp/opencode/bench_xz_parallel benchmarks/bench_xz_parallel.nim
+taskset -c 8,10,12,14 /tmp/opencode/bench_xz_parallel \
+  --size:32MiB --blocks:8MiB --level:1,6,9 --workers:1,4 --runs:7
+```
+
+| Level | Compress ms (1 -> 4 workers) | Encode speedup | Decompress ms (1 -> 4 workers) | Decode speedup |
+|---|---:|---:|---:|---:|
+| 1 | 1672.9 -> 562.3 | 2.98x | 227.0 -> 61.5 | 3.69x |
+| 6 | 4058.3 -> 1222.6 | 3.32x | 205.8 -> 55.7 | 3.70x |
+| 9 | 4176.3 -> 1355.9 | 3.08x | 204.7 -> 56.6 | 3.62x |
+
+Compressed sizes were identical (5,743,896 / 5,262,000 / 5,262,000 bytes) for
+1 and 4 workers at L1/L6/L9. Decode and L6/L9 encode exceed 3x on 4 cores;
+L1 encode is 2.93-3.36x across runs on this shared host. Running four
+independent 8 MiB L1 encodes simultaneously on the four cores takes about
+500 ms each versus 387 ms alone, confirming multi-core clock scaling and host
+load account for the gap from the ideal 4x, not per-block overhead. ARM
+repetition is pending.
+
+Implementation notes:
+
+- `codecs/xz_parallel_common.nim` holds worker resolution and structured
+  error transfer; `xz_parallel_enc.nim` splits input at block boundaries and
+  encodes complete independent XZ blocks concurrently (streaming uses bounded
+  waves and copies each encoded block into owned shared memory before merging
+  in order); `xz_parallel_dec.nim` scans validated footer/index metadata
+  non-destructively, allocates the final output once within the same 64 MiB /
+  1024x / configured limits as the sequential path, decodes blocks into
+  disjoint output slices, verifies per-block declared sizes and checksums,
+  and falls back to the sequential decoder for unsupported structure,
+  malformed metadata or oversized preallocation.
+- Thread safety follows the existing `zip_parallel.nim` pattern: workers
+  receive raw pointers and scalar offsets, allocate all codec state
+  (filters/options/seqs) locally, never share GC-managed values, and use
+  `{.cast(gcsafe).}` only around thread-local codec calls. `xz_enc.nim`
+  exports `buildXzEncoderFilters`/`encodeXzBlock` and `xz_dec.nim` exports
+  `decodeXzBlockToMem` for block reuse; sequential paths are unchanged.

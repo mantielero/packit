@@ -103,6 +103,10 @@ notes are in `AGENTS.md`.
     ARM64, RISC-V) with start-offset properties and state across chunks
   - decompression output/memory/ratio limits, concatenation toggle and
     structured errors; unknown checks/filters raise `PackitUnsupportedError`
+  - opt-in block parallelism via `XzOptions.workers` /
+    `XzDecodeOptions.workers` (default 0 = sequential; requires
+    `--threads:on`): whole-buffer and bounded-wave streaming compression plus
+    memory-buffer decoding, byte-identical to sequential output
 - **TAR container (read/write)**
   - uncompressed tar (`newTarWriter`, `openTarBytes`/`openTarFile`),
     tar.gz (`newTarGzFileWriter`, `openTarGzBytes`/`openTarGzFile`) and
@@ -172,9 +176,11 @@ ARM repetition is still pending before declaring thresholds met.
   Unix owner/group restoration); ZIP64 streaming above 4 GiB is covered by
   an opt-in heavy test; in-place append is not crash-safe;
 - additional containers (`7z`, ...) and codecs (`lz4`, etc.);
-- XZ is pure Nim and currently single-threaded; there is no multi-threaded
-  block encoding and no liblzma performance comparison yet
-  (`benchmarks/bench_xz.nim` records the pure baseline);
+- XZ is pure Nim; block parallelism is opt-in through `workers > 1` and
+  requires `--threads:on` (the `Stream` decoder remains sequential). The
+  real-corpus liblzma comparison and parallel benchmark live in
+  `benchmarks/bench_xz_compare.nim` and `benchmarks/bench_xz_parallel.nim`
+  (see `PERFORMANCE.md` and `XZ_PLAN.md`);
 - TAR: tar.gz and tar.xz are assembled in memory on close; sparse write is
   limited to the in-header GNU map (4 segments) and aligned holes;
 - WinZip AES is available in the default build through the declared
@@ -266,6 +272,9 @@ doAssert restored == payload
 # Streaming and options:
 # var opts = defaultXzOptions(); opts.level = 1; opts.check = xcSha256
 # let n = xzCompressToStream(inputStream, outputStream, opts)
+# Parallel blocks (requires --threads:on; default workers = 0 is sequential):
+# opts.workers = 4
+# var decOpts = defaultXzDecodeOptions(); decOpts.workers = 4
 ```
 
 Standalone `.lzma` (LZMA_Alone):

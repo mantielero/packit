@@ -355,11 +355,39 @@ verified. Run with `benchmarks/bench_xz_compare.nim --gate`.
 The joint compression gate (time <=1.5x and size <=1.05x at L1 / <=1.02x at
 L6/L9) and decompression time gate (<=1.5x) pass on this host (X0-X2). The
 decoder memory target (<=dictionary + 4 MiB) is met; the encoder uses more
-process memory than liblzma because of its BT4 tree links. X3 block
-parallelism, X4 CRC64/SHA-256 acceleration, X5 integrations, X6 robustness
-and X7 ARM validation remain pending; see `XZ_PLAN.md`.
+process memory than liblzma because of its BT4 tree links. X3 opt-in block
+parallelism is implemented (figures below); X4 CRC64/SHA-256 acceleration,
+X5 integrations, X6 robustness and X7 ARM validation remain pending; see
+`XZ_PLAN.md`.
 
 ```bash
 nim c -r benchmarks/make_corpus.nim
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_xz_compare.nim --gate
+```
+
+### XZ block parallelism (X3)
+
+Measured 2026-12-30 on the same x86_64 host, release/ORC, `--threads:on`,
+32 MiB deterministic mixed payload, 8 MiB blocks, 4 workers pinned to four
+physical cores (`taskset -c 8,10,12,14`), interleaved warm-up and median of 7
+runs. Parallel output was verified byte-identical to sequential compression
+and round-tripped byte-for-byte before timing.
+
+| Level | Compress ms (1 -> 4 workers) | Encode speedup | Decompress ms (1 -> 4 workers) | Decode speedup |
+|---|---:|---:|---:|---:|
+| 1 | 1672.9 -> 562.3 | 2.98x | 227.0 -> 61.5 | 3.69x |
+| 6 | 4058.3 -> 1222.6 | 3.32x | 205.8 -> 55.7 | 3.70x |
+| 9 | 4176.3 -> 1355.9 | 3.08x | 204.7 -> 56.6 | 3.62x |
+
+Decode and L6/L9 encode exceed the 3x target on 4 cores; L1 encode is
+2.93-3.36x across repeated runs because this shared host scales clocks down
+when 4 cores run concurrently (single 8 MiB L1 block 387 ms alone vs ~500 ms
+on 4 busy cores). `workers` defaults to 0 (sequential); values > 1 require
+`--threads:on` and otherwise fall back sequentially with identical output.
+
+```bash
+nim c -d:release --mm:orc --threads:on --path:src \
+  -o:/tmp/opencode/bench_xz_parallel benchmarks/bench_xz_parallel.nim
+taskset -c 8,10,12,14 /tmp/opencode/bench_xz_parallel \
+  --size:32MiB --blocks:8MiB --level:1,6,9 --workers:1,4 --runs:7
 ```

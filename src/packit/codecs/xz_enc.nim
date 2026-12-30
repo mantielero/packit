@@ -18,7 +18,7 @@ proc xzDeriveDictionarySize*(level: int): uint32 =
   ## Default LZMA2 dictionary size for compression levels 0..9.
   lzmaDefaultDictionarySize(level)
 
-proc buildXzEncoderFilters(opts: XzOptions):
+proc buildXzEncoderFilters*(opts: XzOptions):
     tuple[filters: seq[XzFilter], dictSize: uint32] =
   if opts.level < 0 or opts.level > 9:
     raise packitFormat("XZ compression level must be in 0..9")
@@ -67,6 +67,64 @@ type
     blockCompressed: uint64
     blockHeaderSize: int
     records: seq[XzIndexRecord]
+
+type
+  EncodedXzBlock* = object
+    ## One fully encoded XZ block (header + LZMA2 payload + padding + check)
+    ## and its index record. Independent of any other block, so blocks can be
+    ## encoded in parallel and emitted in order with identical bytes to the
+    ## streaming writer.
+    bytes*: seq[byte]
+    record*: XzIndexRecord
+
+proc encodeXzBlock*(input: openArray[byte]; filters: openArray[XzFilter];
+                    dictSize: uint32; checkId: XzCheckId; level: int;
+                    memLimit: uint64): EncodedXzBlock =
+  ## Encode one complete block using the same chunking/filter/LZMA2 pipeline
+  ## as ``XzStreamWriter``. ``input`` should be non-empty; the caller enforces
+  ## block boundaries and block size.
+  let header = xzBuildBlockHeader(filters, false, 0'u64, false, 0'u64)
+  var body: seq[byte] = @[]
+  var chain = initXzFilterChain(filters, isEncoder = true)
+  var lzma2 = initLzma2Encoder(dictSize, level, memLimit)
+  var check = initXzCheck(checkId)
+  var uncompressed = 0'u64
+  var off = 0
+  while off < input.len:
+    let take = min(input.len - off, XzEncodeChunkSize)
+    check.updateXzCheck(input.toOpenArray(off, off + take - 1))
+    uncompressed += uint64(take)
+    let filtered = chain.process(input.toOpenArray(off, off + take - 1))
+    if filtered.len > 0:
+      let compressed = lzma2.compressChunk(filtered)
+      if compressed.len > 0:
+        body.add(compressed)
+    off += take
+  let tail = chain.finish()
+  if tail.len > 0:
+    let compressedTail = lzma2.compressChunk(tail)
+    if compressedTail.len > 0:
+      body.add(compressedTail)
+  let endMarker = lzma2.finish()
+  if endMarker.len > 0:
+    body.add(endMarker)
+
+  let compressedBytes = uint64(body.len)
+  let pad = (4'u64 - (compressedBytes and 3'u64)) and 3'u64
+  let checkSize = xzCheckSize(checkId)
+  result.bytes = newSeqOfCap[byte](header.len + body.len + int(pad) + checkSize)
+  result.bytes.add(header)
+  if body.len > 0:
+    result.bytes.add(body)
+  if pad > 0'u64:
+    result.bytes.add(newSeq[byte](int(pad)))
+  if checkSize > 0:
+    let checkValue = check.finishXzCheck()
+    for i in 0 ..< checkSize:
+      result.bytes.add(checkValue[i])
+  result.record = XzIndexRecord(
+    unpaddedSize: uint64(header.len) + compressedBytes + uint64(checkSize),
+    uncompressedSize: uncompressed)
 
 proc initXzStreamWriter*(output: Stream; opts: XzOptions): XzStreamWriter =
   if output.isNil:

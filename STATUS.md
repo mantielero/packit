@@ -1,6 +1,6 @@
 # packit status
 
-Last updated: 2026-12-29
+Last updated: 2026-12-30
 
 This file tracks roadmap progress. See `AGENTS.md` for the phases and
 `README.md` for user-facing capabilities.
@@ -14,7 +14,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 | 2. Architecture, streaming, ZIP64 | Done |
 | 3. Compatibility (metadata, gzip/tar, encryption, zstd) | Mostly done |
 | 4. Parallelism / optional C backends | Done (opt-in libdeflate + per-entry parallelism) |
-| XZ / LZMA_Alone (pure Nim) | Implemented (levels 0-9, checks, filters, streaming, `.lzma`, `.tar.xz`); X0 liblzma comparison, X1 fast decoder and X2 encoder ratio done; X3-X7 performance/robustness work pending |
+| XZ / LZMA_Alone (pure Nim) | Implemented (levels 0-9, checks, filters, streaming, `.lzma`, `.tar.xz`); X0 liblzma comparison, X1 fast decoder, X2 encoder ratio and X3 block parallelism done; X4-X7 performance/robustness work pending |
 
 **Default deflate backend:** pure-Nim (`deflate.nim`). System libdeflate
 is opt-in with `-d:packitLibdeflate` (legacy alias
@@ -185,12 +185,14 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
       filters, None/CRC32/CRC64/SHA-256 checks, streaming, multi-block,
       concatenation/padding, limits) + standalone `.lzma` (LZMA_Alone)
       container + `.tar.xz` helpers + xz CLI interop tests
-- [x] XZ X0-X2 performance work: real-corpus liblzma comparison baseline
+- [x] XZ X0-X3 performance work: real-corpus liblzma comparison baseline
       (X0), fast memory decoder core + preallocation (X1, dec time geo mean
-      1.43x/1.34x/1.18x, dec mem 0.24-0.32x), and BT4 optimal encoder with
+      1.43x/1.34x/1.18x, dec mem 0.24-0.32x), BT4 optimal encoder with
       level-1 lazy parser (X2, comp time 1.37x/1.43x/1.09x and size
-      1.019x/1.017x/1.017x at L1/L6/L9, all gates OK on x86_64; ARM pending).
-      X3 (block parallelism), X4 (CRC64/SHA-256 acceleration), X5
+      1.019x/1.017x/1.017x at L1/L6/L9, all gates OK), and opt-in parallel
+      block encoding/decoding (X3, 4-worker encode 2.98x/3.32x/3.08x and
+      decode 3.69x/3.70x/3.62x at L1/L6/L9 on 4 physical cores; bytes
+      identical to sequential). X4 (CRC64/SHA-256 acceleration), X5
       (integrations), X6 (robustness/fixtures) and X7 (ARM) remain.
 
 ## XZ stream format (Phase X)
@@ -251,9 +253,20 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
       written safety proof. <=1.5x met on geo mean; <=1.25x stretch not
       met at L1/L6. Key suites green ORC release + ARC debug; differential
       fuzz vs `xz` CLI (62 streams + 500 mutations/truncations).
-- [ ] X2 encoder ratio (parameter parity, lazy, BT4, optimal parse;
-      target size <=1.02x L6/L9 and <=1.05x L1 with time <=1.5x)
-- [ ] X3 parallel block encoding/decoding (>=3x on 4 cores)
+- [x] X2 encoder ratio (parameter parity, lazy, BT4, optimal parse;
+      target size <=1.02x L6/L9 and <=1.05x L1 with time <=1.5x). 2026-12-30
+      release/ORC real corpus: comp time 1.37x/1.43x/1.09x, size
+      1.019x/1.017x/1.017x at L1/L6/L9; all joint gates OK on x86_64.
+- [x] X3 parallel block encoding/decoding (`XzOptions.workers` /
+      `XzDecodeOptions.workers`, default 0 = sequential; requires
+      `--threads:on`, sequential fallback otherwise). 2026-12-30 pinned to 4
+      physical cores, 32 MiB / 8 MiB blocks, release/ORC median 7 runs:
+      encode 2.98x/3.32x/3.08x and decode 3.69x/3.70x/3.62x at L1/L6/L9,
+      compressed bytes byte-identical (`xz_parallel*.nim`,
+      `bench_xz_parallel.nim`, `test_xz_parallel.nim`). L1 encode is
+      marginally below 3x due to multi-core clock scaling on this host
+      (2.93-3.36x across runs); decode and L6/L9 encode pass >=3x. ARM
+      pending.
 - [ ] X4 CRC64/SHA-256 acceleration (CRC64 <=1.3x liblzma)
 - [ ] X5 `.tar.xz` streaming, ZIP method decision, XZ block index API
 - [ ] X6 differential fuzz extensions, limit docs/regressions, recent-xz
@@ -322,11 +335,16 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
 - ZIP names/comments without the UTF-8 flag are decoded as CP437 per the
   specification. Archives that store UTF-8 names but leave the flag unset will
   expose mojibake names.
-- XZ is pure Nim and single-threaded with LZMA2 blocks encoded sequentially.
-  `benchmarks/bench_xz.nim` records a reproducible pure baseline; performance
-  versus liblzma and parallel block encoding remain future work. Standalone
-  `.lzma` supports single LZMA1 streams (known-size or unknown-size with end
-  marker); `.tar.xz` helpers assemble the tar in memory like tar.gz.
+- XZ is pure Nim. Block parallelism is opt-in (`workers > 1`, requires
+  `--threads:on`; without threads it falls back sequentially with identical
+  bytes): memory-buffer compression/decoding and bounded-wave streaming
+  compression are parallel; the `Stream` decoder stays sequential. For very
+  large streams the parallel memory decoder falls back to the sequential
+  decoder when preallocation would exceed its 64 MiB / 1024x input caps.
+  Performance versus liblzma is tracked in `XZ_PLAN.md` and `PERFORMANCE.md`;
+  X4 CRC64/SHA-256 acceleration and X7 ARM validation remain pending.
+  Standalone `.lzma` supports single LZMA1 streams (known-size or unknown-size
+  with end marker); `.tar.xz` helpers assemble the tar in memory like tar.gz.
 
 ## Test suites
 
@@ -368,6 +386,10 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
   raw LZMA2), concatenation/padding, limits, malformed/truncated/mutation fuzz
 - `tests/test_xz_encoder.nim` - levels/checks/streaming/multi-block/filter
   roundtrips, option validation, optional `xz` CLI interop
+- `tests/test_xz_parallel.nim` - sequential/parallel byte identity (levels,
+  checks, block sizes, filters, streams), streaming overloads, corruption and
+  limit errors, truncation/mutation differential; runs with and without
+  `--threads:on`
 - `tests/test_lzma.nim` - standalone LZMA_Alone headers, known/unknown
   sizes, streaming/sink APIs, cross-chunk state, limits, malformed/
   truncation/mutation fuzz, xz-generated fixtures and CLI interop
