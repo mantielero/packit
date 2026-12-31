@@ -38,11 +38,30 @@ type
     unpaddedSize*: uint64
     uncompressedSize*: uint64
 
-  XzStreamInfo* = object
-    blocks*: seq[XzIndexRecord]
-    check*: XzCheckId
+  XzBlockInfo* = object
+    ## Metadata for one XZ block derived from the stream index, block
+    ## header and checks without decompressing the payload.
+    offset*: uint64           ## Absolute byte offset of the block header.
+    headerSize*: uint64
+    compressedSize*: uint64   ## Compressed payload bytes only.
+    unpaddedSize*: uint64     ## Header + payload + check (no block padding).
+    paddedSize*: uint64       ## Header + payload + padding + check.
     uncompressedSize*: uint64
-    compressedSize*: uint64
+    check*: XzCheckId
+    filters*: seq[XzFilter]
+
+  XzStreamInfo* = object
+    ## Parsed XZ metadata (stream headers, blocks, index and footer) without
+    ## decoding payloads. For concatenated streams ``blocks`` and
+    ## ``blockInfos`` contain all blocks in file order.
+    blocks*: seq[XzIndexRecord]
+    check*: XzCheckId          ## Check ID of the first stream.
+    uncompressedSize*: uint64  ## Sum of all block uncompressed sizes.
+    compressedSize*: uint64    ## Total stream bytes, excluding stream padding.
+    blockInfos*: seq[XzBlockInfo]
+    streamCount*: int
+    streamChecks*: seq[XzCheckId]
+    paddingSize*: uint64       ## Total 4-byte-group stream padding bytes.
 
   XzOptions* = object
     ## Options for XZ compression.

@@ -11,6 +11,7 @@ import ../errors
 import ../io
 import ../names
 import ../fsutil
+import ../codecs/xz_enc
 import ./gzip
 import ./xz
 
@@ -53,6 +54,8 @@ type
     gzipLevel*: int
     xzPath*: string     # set for tar.xz writers
     xzOpts*: XzOptions
+    xzActive: bool      # true while writing through the streaming XZ encoder
+    xzWriter: XzStreamWriter
 
 # -----------------------------
 # Header parsing
@@ -542,7 +545,28 @@ proc buildHeader(name: string; kind: EntryKind; size: uint64; mtime: OptionTime;
   let checksum = toOct(sum, 6) & "\0 "
   result.setField(148, checksum)
 
-proc padToBlock(s: Stream; size: uint64)
+proc writeTarData(w: TarWriter; p: pointer; n: int) =
+  if n <= 0:
+    return
+  if w.xzActive:
+    let bytes = cast[ptr UncheckedArray[byte]](p)
+    w.xzWriter.write(bytes.toOpenArray(0, n - 1))
+  else:
+    w.stream.writeData(p, n)
+
+proc writeTarBytes(w: TarWriter; data: openArray[byte]) =
+  if data.len == 0:
+    return
+  if w.xzActive:
+    w.xzWriter.write(data)
+  else:
+    w.stream.writeAllBytes(data)
+
+proc padTarToBlock(w: TarWriter; size: uint64) =
+  let rem = int(size mod uint64(TarBlockSize))
+  if rem != 0:
+    var zeros: array[TarBlockSize, byte]
+    w.writeTarData(addr zeros[0], TarBlockSize - rem)
 
 proc fitsUstar(name: string): bool =
   ## True when `name` fits the USTAR prefix(155)/name(100) split.
@@ -560,11 +584,11 @@ proc writeGnuLongName(w: TarWriter; longName: string; typeflag: char) =
   ## form; readers that understand GNU long names use this value.
   let payloadLen = uint64(longName.len + 1) # value + NUL terminator
   let header = buildHeader("././@LongLink", ekFile, payloadLen, noneTime(), 0o644'u32, typeflag)
-  w.stream.writeData(unsafeAddr header[0], TarBlockSize)
-  w.stream.writeAllBytes(longName.toOpenArrayByte(0, longName.len - 1))
+  w.writeTarData(unsafeAddr header[0], TarBlockSize)
+  w.writeTarBytes(longName.toOpenArrayByte(0, longName.len - 1))
   var nul: array[1, byte]
-  w.stream.writeData(addr nul[0], 1)
-  padToBlock(w.stream, payloadLen)
+  w.writeTarData(addr nul[0], 1)
+  w.padTarToBlock(payloadLen)
 
 proc paxRecord(key, value: string): string =
   ## One pax record: `<len> <key>=<value>\n` where len includes itself.
@@ -588,15 +612,9 @@ proc writePaxHeader(w: TarWriter; records: openArray[(string, string)]) =
     payload.add(paxRecord(k, v))
   let header = buildHeader("PaxHeaders.0/" & "pax_header", ekFile,
                            uint64(payload.len), noneTime(), 0o644'u32, 'x')
-  w.stream.writeData(unsafeAddr header[0], TarBlockSize)
-  w.stream.writeAllBytes(payload.toOpenArrayByte(0, payload.len - 1))
-  padToBlock(w.stream, uint64(payload.len))
-
-proc padToBlock(s: Stream; size: uint64) =
-  let rem = int(size mod uint64(TarBlockSize))
-  if rem != 0:
-    var zeros: array[TarBlockSize, byte]
-    s.writeData(addr zeros[0], TarBlockSize - rem)
+  w.writeTarData(unsafeAddr header[0], TarBlockSize)
+  w.writeTarBytes(payload.toOpenArrayByte(0, payload.len - 1))
+  w.padTarToBlock(uint64(payload.len))
 
 proc ensureOpen(w: TarWriter) =
   if w.isNil:
@@ -611,7 +629,7 @@ proc newTarWriter*(stream: Stream; ownsStream: bool = false;
     raise packitIO("Tar writer stream is nil")
   TarWriter(stream: stream, ownsStream: ownsStream, path: path, closed: false,
             gzipPath: "", gzipLevel: 6, xzPath: "",
-            xzOpts: defaultXzOptions())
+            xzOpts: defaultXzOptions(), xzActive: false)
 
 proc newTarFileWriter*(path: string): TarWriter =
   ## Create a tar writer that writes to `path`.
@@ -632,10 +650,9 @@ proc addEntry*(w: TarWriter; name: string; data: openArray[byte];
     w.writePaxHeader([("path", normalized)])
     headerName = normalized[0 ..< TarNameLen]
   let header = buildHeader(headerName, ekFile, uint64(data.len), modified, mode, '0')
-  w.stream.writeData(unsafeAddr header[0], TarBlockSize)
-  if data.len > 0:
-    w.stream.writeAllBytes(data)
-  padToBlock(w.stream, uint64(data.len))
+  w.writeTarData(unsafeAddr header[0], TarBlockSize)
+  w.writeTarBytes(data)
+  w.padTarToBlock(uint64(data.len))
 
 proc findSparseSegments(data: openArray[byte]; minHole: int = TarBlockSize): seq[tuple[offset: uint64, numBytes: uint64]] =
   ## Non-zero segments of `data`, treating zero runs >= `minHole` as holes.
@@ -740,10 +757,10 @@ proc addSparseEntry*(w: TarWriter; name: string; data: openArray[byte];
   header.setField(148, "        ")
   let sum = headerChecksum(header)
   header.setField(148, toOct(sum, 6) & "\0 ")
-  w.stream.writeData(unsafeAddr header[0], TarBlockSize)
+  w.writeTarData(unsafeAddr header[0], TarBlockSize)
   for s in segments:
-    w.stream.writeAllBytes(data.toOpenArray(int(s.offset), int(s.offset + s.numBytes) - 1))
-  padToBlock(w.stream, storedSize)
+    w.writeTarBytes(data.toOpenArray(int(s.offset), int(s.offset + s.numBytes) - 1))
+  w.padTarToBlock(storedSize)
 
 proc addDir*(w: TarWriter; name: string; modified: OptionTime = noneTime();
              mode: uint32 = 0o755'u32) =
@@ -757,7 +774,7 @@ proc addDir*(w: TarWriter; name: string; modified: OptionTime = noneTime();
     w.writePaxHeader([("path", normalized)])
     headerName = normalized[0 ..< TarNameLen]
   let header = buildHeader(headerName, ekDirectory, 0'u64, modified, mode, '5')
-  w.stream.writeData(unsafeAddr header[0], TarBlockSize)
+  w.writeTarData(unsafeAddr header[0], TarBlockSize)
 
 proc addSymlink*(w: TarWriter; name, target: string;
                  modified: OptionTime = noneTime();
@@ -779,7 +796,7 @@ proc addSymlink*(w: TarWriter; name, target: string;
   if paxRecs.len > 0:
     w.writePaxHeader(paxRecs)
   let header = buildHeader(headerName, ekFile, 0'u64, modified, mode, '2', headerTarget)
-  w.stream.writeData(unsafeAddr header[0], TarBlockSize)
+  w.writeTarData(unsafeAddr header[0], TarBlockSize)
 
 proc addFile*(w: TarWriter; srcPath: string; archiveName: string = "") =
   ## Add a file from disk.
@@ -817,7 +834,7 @@ proc addEntryFromStream*(w: TarWriter; name: string; src: Stream; size: uint64;
   if paxRecs.len > 0:
     w.writePaxHeader(paxRecs)
   let header = buildHeader(headerName, ekFile, size, modified, mode, '0')
-  w.stream.writeData(unsafeAddr header[0], TarBlockSize)
+  w.writeTarData(unsafeAddr header[0], TarBlockSize)
 
   var remaining = size
   var buf {.noinit.}: array[64 * 1024, byte]
@@ -826,9 +843,9 @@ proc addEntryFromStream*(w: TarWriter; name: string; src: Stream; size: uint64;
     let got = src.readData(addr buf[0], want)
     if got <= 0:
       raise packitIO("Unexpected end of source stream while adding tar entry: " & normalized)
-    w.stream.writeData(addr buf[0], got)
+    w.writeTarData(addr buf[0], got)
     remaining -= uint64(got)
-  padToBlock(w.stream, size)
+  w.padTarToBlock(size)
 
 proc newTarGzFileWriter*(path: string; level: int = 6): TarWriter =
   ## Create a writer that stores a gzip-compressed tar archive at `path`.
@@ -839,13 +856,32 @@ proc newTarGzFileWriter*(path: string; level: int = 6): TarWriter =
   result.gzipLevel = level
 
 proc newTarXzFileWriter*(path: string; opts: XzOptions): TarWriter =
-  ## Create a writer that stores an XZ-compressed tar archive at `path`.
+  ## Create a streaming writer that stores an XZ-compressed tar archive at
+  ## `path`.
   ##
-  ## The tar stream is built in memory and compressed with the supplied XZ
-  ## options when `close` is called.
-  result = newTarWriter(newStringStream(), ownsStream = true, path = path)
-  result.xzPath = path
-  result.xzOpts = opts
+  ## Tar headers and padded payloads are fed incrementally into the XZ stream
+  ## encoder, so memory use is bounded by the XZ encoder state instead of the
+  ## whole tar archive. ``close`` adds the end-of-archive blocks and writes
+  ## the XZ index/footer. Parallel ``workers`` for this push-style writer are
+  ## not used (the sequential XZ streaming encoder emits the same bytes).
+  let s = newFileStream(path, fmWrite)
+  if s.isNil:
+    raise packitIO("Cannot open tar.xz file for writing: " & path)
+  try:
+    let xzWriter = initXzStreamWriter(s, opts)
+    result = newTarWriter(s, ownsStream = true, path = path)
+    result.xzPath = path
+    result.xzOpts = opts
+    result.xzActive = true
+    result.xzWriter = xzWriter
+  except CatchableError:
+    s.close()
+    if fileExists(path):
+      try:
+        removeFile(path)
+      except CatchableError:
+        discard
+    raise
 
 proc newTarXzFileWriter*(path: string; level: int = 6): TarWriter =
   ## Create a writer that stores an XZ-compressed tar archive at `path`
@@ -857,28 +893,24 @@ proc newTarXzFileWriter*(path: string; level: int = 6): TarWriter =
 proc close*(w: TarWriter) =
   ## Finalize the tar archive (two zero blocks) and close owned resources.
   ensureOpen(w)
-  var zeros: array[TarBlockSize * 2, byte]
-  w.stream.writeData(addr zeros[0], zeros.len)
-  w.stream.flush()
-  if w.gzipPath.len > 0:
-    # tar.gz writer: the stream holds the raw tar bytes.
-    w.stream.setPosition(0)
-    let raw = w.stream.readAll()
-    let compressed =
-      if raw.len == 0: gzipCompress([])
-      else: gzipCompress(raw.toOpenArrayByte(0, raw.len - 1), CompressionLevel(w.gzipLevel))
-    writeFile(w.gzipPath, toString(compressed))
-  elif w.xzPath.len > 0:
-    # tar.xz writer: compress the buffered raw tar bytes on close.
-    w.stream.setPosition(0)
-    let raw = w.stream.readAll()
-    let compressed =
-      if raw.len == 0: xzCompress([], w.xzOpts)
-      else: xzCompress(raw.toOpenArrayByte(0, raw.len - 1), w.xzOpts)
-    writeFile(w.xzPath, toString(compressed))
-  if w.ownsStream:
-    w.stream.close()
-  w.closed = true
+  try:
+    var zeros: array[TarBlockSize * 2, byte]
+    w.writeTarData(addr zeros[0], zeros.len)
+    if w.xzActive:
+      w.xzWriter.finish()
+    w.stream.flush()
+    if w.gzipPath.len > 0:
+      # tar.gz writer: the stream holds the raw tar bytes.
+      w.stream.setPosition(0)
+      let raw = w.stream.readAll()
+      let compressed =
+        if raw.len == 0: gzipCompress([])
+        else: gzipCompress(raw.toOpenArrayByte(0, raw.len - 1), CompressionLevel(w.gzipLevel))
+      writeFile(w.gzipPath, toString(compressed))
+  finally:
+    if w.ownsStream:
+      w.stream.close()
+    w.closed = true
 
 proc openTarGzBytes*(data: openArray[byte];
                      opts: ExtractOptions = defaultExtractOptions()): TarArchive =

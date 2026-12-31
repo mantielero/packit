@@ -284,8 +284,8 @@ proc effectiveCodec*(rec: ZipEntryRecord): CodecKind =
   ## codec (which for AES written by packit is already the real one).
   if rec.methodId == ZipMethodAes:
     let (_, realMethod) = parseAesExtra(rec.extra)
-    return codecKindFromMethod(realMethod)
-  rec.info.codec
+    return codecKindFromMethodStrict(realMethod)
+  codecKindFromMethodStrict(rec.methodId)
 
 proc decompressEntryPayload*(z: ZipArchive; rec: ZipEntryRecord; payload: openArray[byte]): seq[byte] =
   let codec = makeCodec(effectiveCodec(rec))

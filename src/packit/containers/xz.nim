@@ -14,11 +14,20 @@ import ../codecs/xz_common
 import ../codecs/xz_input
 import ../codecs/xz_dec
 import ../codecs/xz_enc
+import ../codecs/xz_index
 import ../codecs/xz_parallel
 
 export xz_common
 
 const XzStreamChunkSize = 64 * 1024
+
+proc xzStreamInfo*(data: openArray[byte]): XzStreamInfo =
+  ## Parse and validate XZ stream/block/index metadata without decompressing.
+  ##
+  ## Returns the concatenated block records, per-block details (offsets,
+  ## header/compressed/uncompressed sizes, filters and check IDs), total
+  ## stream sizes and stream padding. Malformed input raises PackitError.
+  parseXzStreamInfo(data)
 
 proc xzCompress*(data: openArray[byte];
                  opts: XzOptions = defaultXzOptions()): seq[byte] =

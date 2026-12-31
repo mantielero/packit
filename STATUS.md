@@ -14,7 +14,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 | 2. Architecture, streaming, ZIP64 | Done |
 | 3. Compatibility (metadata, gzip/tar, encryption, zstd) | Mostly done |
 | 4. Parallelism / optional C backends | Done (opt-in libdeflate + per-entry parallelism) |
-| XZ / LZMA_Alone (pure Nim) | Implemented (levels 0-9, checks, filters, streaming, `.lzma`, `.tar.xz`); X0 liblzma comparison, X1 fast decoder, X2 encoder ratio, X3 block parallelism and X4 CRC64/SHA-256 acceleration done; X5-X7 integrations/robustness/ARM pending |
+| XZ / LZMA_Alone (pure Nim) | Implemented (levels 0-9, checks, filters, streaming, `.lzma`, streaming `.tar.xz`, `xzStreamInfo` metadata); X0 liblzma comparison, X1 fast decoder, X2 encoder ratio, X3 block parallelism, X4 CRC64/SHA-256 acceleration and X5 integrations done; X6-X7 robustness/ARM pending |
 
 **Default deflate backend:** pure-Nim (`deflate.nim`). System libdeflate
 is opt-in with `-d:packitLibdeflate` (legacy alias
@@ -194,8 +194,12 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
       decode 3.69x/3.70x/3.62x at L1/L6/L9 on 4 physical cores; bytes
       identical to sequential), and runtime CLMUL/SHA-NI checksum
       acceleration (X4: CRC64 0.965x liblzma `lzma_crc64`, SHA-256 0.998x
-      `hashlib`, scalar baselines 6.945x/8.493x). X5 (integrations), X6
-      (robustness/fixtures) and X7 (ARM) remain.
+      `hashlib`, scalar baselines 6.945x/8.493x), and X5 integrations
+      (streaming `.tar.xz` writer with 24,248 KB vs 186,804 KB buffered
+      `VmHWM` on a 32 MiB entry and byte-identical output, public
+      `xzStreamInfo` block/index metadata parser, explicit unsupported
+      errors for ZIP methods 14/95). X6 (robustness/fixtures) and X7 (ARM)
+      remain.
 
 ## XZ stream format (Phase X)
 
@@ -227,8 +231,12 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
       streaming writer with bounded chunk state, stream/sink decoder,
       `lzmaCompress`/`lzmaDecompress` memory + `Stream` overloads,
       output/memory/ratio limits (`lzma_alone`, `containers/lzma`)
-- [x] `.tar.xz` helpers: `newTarXzFileWriter`,
-      `openTarXzBytes`/`openTarXzFile` with XZ options/limits
+- [x] `.tar.xz` streaming writer: `newTarXzFileWriter` feeds tar headers and
+      payloads incrementally into `XzStreamWriter` (bounded memory, finish on
+      `close`), `openTarXzBytes`/`openTarXzFile` with XZ options/limits
+- [x] public `xzStreamInfo` block/index metadata parser (`xz_index.nim`);
+      validates headers/index/footer/concatenation/padding without decoding
+      and exposes per-block offsets, sizes, filters and checks
 - [x] tests/fixtures: `tests/data/xz/` fixtures from xz CLI (all checks,
       multi-block, raw LZMA2, all filters/start offsets/chains); suites
       `test_xz_checks`, `test_xz_checks_hw`, `test_xz_format`,
@@ -280,7 +288,12 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
       752.9M -> 20.9M. Differential oracle suite `test_xz_checks_hw` green
       ORC/ARC/debug/release and clang; full `nimble test` ORC green. See
       `XZ_PLAN.md`/`PERFORMANCE.md`.
-- [ ] X5 `.tar.xz` streaming, ZIP method decision, XZ block index API
+- [x] X5 `.tar.xz` streaming, ZIP method decision (14/95 explicit
+      unsupported errors; top-level streams only), XZ block index API:
+      2026-12-31 streaming `.tar.xz` 32 MiB entry `VmHWM` 24,248 KB vs
+      186,804 KB buffered/byte-identical; `test_xz_index.nim` covers
+      multi-block/checks/filters/concatenation/padding and malformed
+      metadata; full ORC, ARC key suites and threads tests green
 - [ ] X6 differential fuzz extensions, limit docs/regressions, recent-xz
       RISC-V fixtures
 - [ ] X7 ARM64 benchmark/test run
@@ -330,8 +343,10 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
 - TAR write emits USTAR, GNU longname (`L`/`K`) or a pax `x` header when the
   name/link does not fit ustar. Sparse files are read (GNU 'S', holes expanded) and
   can be written as GNU sparse (`S`) when holes/segments fit the in-header map;
-  `addEntryFromStream` streams payloads. tar.gz/tar.xz are assembled in
-  memory and compressed on `close`.
+  `addEntryFromStream` streams payloads. tar.gz is assembled in memory and
+  compressed on `close`; tar.xz streams incrementally through
+  `XzStreamWriter` with bounded memory (`workers > 1` uses the sequential
+  streaming path and emits identical bytes).
 - Unix permissions are restored only when `preservePermissions` is enabled; only
   the 0o777 bits are applied and setuid/setgid/sticky bits are never restored.
 - Own zstd codec: real-corpus measurements vs system libzstd 1.5.7 are
@@ -355,10 +370,11 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
   decoder when preallocation would exceed its 64 MiB / 1024x input caps.
   CRC64/SHA-256 use runtime-detected x86_64 CLMUL/SHA-NI kernels with
   portable fallbacks. Performance versus liblzma is tracked in `XZ_PLAN.md`
-  and `PERFORMANCE.md`; X5 integrations, X6 robustness and X7 ARM validation
-  remain pending.
+  and `PERFORMANCE.md`; X5 integrations are complete (streaming `.tar.xz`,
+  `xzStreamInfo` metadata API, ZIP methods 14/95 explicitly unsupported),
+  while X6 robustness and X7 ARM validation remain pending.
   Standalone `.lzma` supports single LZMA1 streams (known-size or unknown-size
-  with end marker); `.tar.xz` helpers assemble the tar in memory like tar.gz.
+  with end marker); `.tar.xz` readers/writers reuse the XZ stream API.
 
 ## Test suites
 
@@ -381,8 +397,9 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
 - `tests/test_crc32_fast.nim` - hardware CRC kernels vs slicing-by-8 (alignments, chunking)
 - `tests/test_parallel.nim` - parallel ZIP write/read batches, error handling
 - `tests/test_tar.nim` - tar/tar.gz/tar.xz roundtrips
-  (files/dirs/binary/long names), Python USTAR/GNU/PAX/tar.gz fixtures,
-  checksum and traversal rejection, optional xz CLI interop
+  (files/dirs/binary/long names), tar.xz incremental streaming/cleanup,
+  Python USTAR/GNU/PAX/tar.gz fixtures, checksum and traversal rejection,
+  optional xz CLI interop
 - `tests/test_metadata.nim` - Unix permission restoration, symlink policies
   (reject/skip/create), escaping-target rejection, symlink writers
 - `tests/test_cp437.nim` - CP437 decoder vectors, legacy fixture names,
@@ -406,6 +423,9 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
   checks, block sizes, filters, streams), streaming overloads, corruption and
   limit errors, truncation/mutation differential; runs with and without
   `--threads:on`
+- `tests/test_xz_index.nim` - `xzStreamInfo` metadata for checks/multi-block/
+  custom filters/concatenation/padding, truncation/CRC/padding/index/record
+  rejection, and ZIP method 14/95 explicit unsupported errors
 - `tests/test_lzma.nim` - standalone LZMA_Alone headers, known/unknown
   sizes, streaming/sink APIs, cross-chunk state, limits, malformed/
   truncation/mutation fuzz, xz-generated fixtures and CLI interop

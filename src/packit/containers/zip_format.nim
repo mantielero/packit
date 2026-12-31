@@ -23,7 +23,9 @@ const
   ZipVersionZip64* = 45'u16        # 4.5
   ZipMethodStore* = 0'u16
   ZipMethodDeflate* = 8'u16
+  ZipMethodLzma* = 14'u16          # LZMA (ZIP-specific framing; not exposed)
   ZipMethodZstd* = 93'u16          # Zstandard (own codec; -d:packitZstd = libzstd)
+  ZipMethodXz* = 95'u16            # XZ (top-level stream format; not a ZIP codec)
   ZipMethodAes* = 99'u16           # WinZip AES (extra field 0x9901)
 
   FlagUtf8* = 0x0800'u16           # Language encoding flag (UTF-8)
@@ -86,6 +88,15 @@ proc codecKindFromMethod*(methodId: uint16): CodecKind =
   else: ccUnknown
 
 proc codecKindFromMethodStrict*(methodId: uint16): CodecKind =
+  case methodId
+  of ZipMethodLzma:
+    raise packitUnsupported(
+      "ZIP LZMA method (14) is not supported; use standalone .lzma/.xz streams")
+  of ZipMethodXz:
+    raise packitUnsupported(
+      "ZIP XZ method (95) is not supported; use the top-level .xz stream API")
+  else:
+    discard
   let k = codecKindFromMethod(methodId)
   if k == ccUnknown:
     raise packitUnsupported("Unsupported ZIP compression methodId: " & $methodId)

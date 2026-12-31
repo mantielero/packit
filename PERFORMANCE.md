@@ -357,8 +357,9 @@ L6/L9) and decompression time gate (<=1.5x) pass on this host (X0-X2). The
 decoder memory target (<=dictionary + 4 MiB) is met; the encoder uses more
 process memory than liblzma because of its BT4 tree links. X3 opt-in block
 parallelism (X3) and CRC64/SHA-256 hardware acceleration (X4) are
-implemented (figures below); X5 integrations, X6 robustness and X7 ARM
-validation remain pending; see `XZ_PLAN.md`.
+implemented (figures below); X5 integrations are complete (streaming
+`.tar.xz`, block index metadata API, ZIP method decision), while X6
+robustness and X7 ARM validation remain pending; see `XZ_PLAN.md`.
 
 ```bash
 nim c -r benchmarks/make_corpus.nim
@@ -431,3 +432,23 @@ compression and decompression gates OK (see `XZ_PLAN.md`).
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_xz_checks.nim \
   --runs:9 --gate --csv:/tmp/opencode/x4_checks_bench.csv
 ```
+
+### X5 `.tar.xz` streaming memory
+
+Measured 2026-12-31 on the same x86_64 host, release/ORC, with an ad-hoc
+harness in fresh processes reading `VmHWM` from `/proc/self/status` after
+writing one 32 MiB file entry at level 1 (dictionary/encoder settings
+identical; output compared byte-for-byte). The streaming writer feeds tar
+headers and 64 KiB payload chunks directly into `XzStreamWriter`; the
+baseline replicates the previous implementation (tar buffered in a
+`StringStream`, then `xzCompress` on `close`):
+
+| Path | Peak `VmHWM` |
+|---|---:|
+| Streaming `newTarXzFileWriter` | **24,248 KB** |
+| Old buffered tar + `xzCompress` | 186,804 KB |
+
+Both outputs were byte-identical. The `xzStreamInfo` metadata parser adds
+no codec/payload decode and keeps all untrusted sizes checked against input
+bounds. ZIP methods 14/95 remain unsupported with explicit errors, so no new
+ZIP codec path is introduced.

@@ -294,6 +294,54 @@ suite "tar container":
       check tCli.readEntryData("nested/b.bin") == binary
       tCli.close()
 
+  test "tar.xz writer streams incrementally to the output file":
+    let tarXzPath = tempPath("streaming.tar.xz")
+    let refPath = tempPath("streaming_ref.tar")
+    defer:
+      if fileExists(tarXzPath): removeFile(tarXzPath)
+      if fileExists(refPath): removeFile(refPath)
+
+    let ts = dateTime(2022, mJan, 2, 3, 4, 5, 0, utc()).toTime
+    let payload = fillBinary(300_000)
+    var w = newTarXzFileWriter(tarXzPath, 1)
+    # Header is written when the writer is created and data is compressed as
+    # entries are added, before close().
+    w.stream.flush()
+    check getFileSize(tarXzPath) == 12
+    w.addEntryFromStream("big.bin", newStringStream(asString(payload)),
+                         uint64(payload.len), modified = someTime(ts))
+    w.stream.flush()
+    check getFileSize(tarXzPath) > 12
+    w.addEntry("tail.txt", bytes("tail\n"), modified = someTime(ts))
+    w.close()
+
+    var rw = newTarFileWriter(refPath)
+    rw.addEntry("big.bin", payload, modified = someTime(ts))
+    rw.addEntry("tail.txt", bytes("tail\n"), modified = someTime(ts))
+    rw.close()
+    let expectedTar = readFileBytes(refPath)
+    let gotTar = xzDecompress(readFileBytes(tarXzPath))
+    check gotTar == expectedTar
+
+    var t = openTarXzFile(tarXzPath)
+    check t.entryCount() == 2
+    check t.readEntryData("big.bin") == payload
+    check asString(t.readEntryData("tail.txt")) == "tail\n"
+    t.close()
+
+    let xzBin = findExe("xz")
+    if xzBin.len > 0:
+      let res = execCmdEx(quoteShell(xzBin) & " -t " & quoteShell(tarXzPath))
+      check res.exitCode == 0
+
+  test "tar.xz writer rejects invalid options and removes partial file":
+    let tarXzPath = tempPath("invalid_opts.tar.xz")
+    defer:
+      if fileExists(tarXzPath): removeFile(tarXzPath)
+    expect PackitFormatError:
+      discard newTarXzFileWriter(tarXzPath, 99)
+    check not fileExists(tarXzPath)
+
   test "detects corrupt header checksum":
     var data = readFixture("python_ustar.tar")
     data[0] = data[0] xor 0xff'u8

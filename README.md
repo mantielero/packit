@@ -90,6 +90,9 @@ notes are in `AGENTS.md`.
   - `xzCompress` / `xzCompressToStream` and `xzDecompress` /
     `xzDecompressToSink` / `xzDecompressToStream` (memory and `Stream`
     overloads)
+  - `xzStreamInfo` parses validated stream/block/index/footer metadata
+    (offsets, sizes, filters, checks, concatenation and padding) without
+    decoding payloads
   - stream header/footer, multi-block encoding/decoding, index validation,
     concatenated streams and 4-byte stream padding
   - checks None, CRC32, CRC64 and SHA-256 (own incremental CRC64/SHA-256
@@ -140,6 +143,7 @@ notes are in `AGENTS.md`.
   zstd and XZ input (no compiler assertions on untrusted data);
   deterministic mutation/truncation fuzz tests
 - explicit unsupported-method/format errors for unsupported ZIP features
+  (including ZIP methods 14/95 LZMA/XZ, which remain top-level stream APIs)
   and for unknown/unsupported XZ check and filter IDs
 - imported ZIP fixture corpus from `zip-rs/zip2`, 7-Zip WinZip AES
   fixtures, libzstd/Python zstd fixtures, and xz-generated XZ fixtures for
@@ -181,9 +185,12 @@ ARM repetition is still pending before declaring thresholds met.
   requires `--threads:on` (the `Stream` decoder remains sequential). The
   real-corpus liblzma comparison and parallel benchmark live in
   `benchmarks/bench_xz_compare.nim` and `benchmarks/bench_xz_parallel.nim`
-  (see `PERFORMANCE.md` and `XZ_PLAN.md`);
-- TAR: tar.gz and tar.xz are assembled in memory on close; sparse write is
-  limited to the in-header GNU map (4 segments) and aligned holes;
+  (see `PERFORMANCE.md` and `XZ_PLAN.md`); ZIP methods 14/95 stay explicit
+  unsupported errors;
+- TAR: tar.gz is assembled in memory on close; tar.xz streams incrementally
+  through `XzStreamWriter` (workers > 1 follows the sequential streaming
+  path); sparse write is limited to the in-header GNU map (4 segments) and
+  aligned holes;
 - WinZip AES is available in the default build through the declared
   pure-Nim `nimcrypto` dependency; ZipCrypto is pure Nim but weak
   (interop only); encrypted paths buffer payloads where noted;
@@ -276,6 +283,9 @@ doAssert restored == payload
 # Parallel blocks (requires --threads:on; default workers = 0 is sequential):
 # opts.workers = 4
 # var decOpts = defaultXzDecodeOptions(); decOpts.workers = 4
+# Block/index metadata without decompressing:
+let info = xzStreamInfo(compressed)
+echo info.blocks.len, " blocks, ", info.blockInfos[0].filters
 ```
 
 Standalone `.lzma` (LZMA_Alone):
