@@ -7,6 +7,8 @@
 ## ``crc64Update`` chains finalized values and ``crc64Init``/``crc64Feed``/
 ## ``crc64Finish`` expose the raw running state.
 
+import ./crc64_fast
+
 const
   Crc64Poly = 0xC96C5795D7870F42'u64
 
@@ -46,6 +48,9 @@ proc crc64Feed*(state: uint64; data: openArray[byte]): uint64 =
   let n = data.len
   if n == 0:
     return
+  when Crc64ClmulSupported:
+    if crc64HardwareAvailable() and n >= 16:
+      return crc64HardwareFeed(state, data)
   let p = cast[ptr UncheckedArray[byte]](unsafeAddr data[0])
   let tab = cast[ptr UncheckedArray[uint64]](unsafeAddr Crc64Tables[0][0])
   var i = 0

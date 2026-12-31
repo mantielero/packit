@@ -14,7 +14,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 | 2. Architecture, streaming, ZIP64 | Done |
 | 3. Compatibility (metadata, gzip/tar, encryption, zstd) | Mostly done |
 | 4. Parallelism / optional C backends | Done (opt-in libdeflate + per-entry parallelism) |
-| XZ / LZMA_Alone (pure Nim) | Implemented (levels 0-9, checks, filters, streaming, `.lzma`, `.tar.xz`); X0 liblzma comparison, X1 fast decoder, X2 encoder ratio and X3 block parallelism done; X4-X7 performance/robustness work pending |
+| XZ / LZMA_Alone (pure Nim) | Implemented (levels 0-9, checks, filters, streaming, `.lzma`, `.tar.xz`); X0 liblzma comparison, X1 fast decoder, X2 encoder ratio, X3 block parallelism and X4 CRC64/SHA-256 acceleration done; X5-X7 integrations/robustness/ARM pending |
 
 **Default deflate backend:** pure-Nim (`deflate.nim`). System libdeflate
 is opt-in with `-d:packitLibdeflate` (legacy alias
@@ -185,22 +185,26 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
       filters, None/CRC32/CRC64/SHA-256 checks, streaming, multi-block,
       concatenation/padding, limits) + standalone `.lzma` (LZMA_Alone)
       container + `.tar.xz` helpers + xz CLI interop tests
-- [x] XZ X0-X3 performance work: real-corpus liblzma comparison baseline
+- [x] XZ X0-X4 performance work: real-corpus liblzma comparison baseline
       (X0), fast memory decoder core + preallocation (X1, dec time geo mean
       1.43x/1.34x/1.18x, dec mem 0.24-0.32x), BT4 optimal encoder with
       level-1 lazy parser (X2, comp time 1.37x/1.43x/1.09x and size
-      1.019x/1.017x/1.017x at L1/L6/L9, all gates OK), and opt-in parallel
+      1.019x/1.017x/1.017x at L1/L6/L9, all gates OK), opt-in parallel
       block encoding/decoding (X3, 4-worker encode 2.98x/3.32x/3.08x and
       decode 3.69x/3.70x/3.62x at L1/L6/L9 on 4 physical cores; bytes
-      identical to sequential). X4 (CRC64/SHA-256 acceleration), X5
-      (integrations), X6 (robustness/fixtures) and X7 (ARM) remain.
+      identical to sequential), and runtime CLMUL/SHA-NI checksum
+      acceleration (X4: CRC64 0.965x liblzma `lzma_crc64`, SHA-256 0.998x
+      `hashlib`, scalar baselines 6.945x/8.493x). X5 (integrations), X6
+      (robustness/fixtures) and X7 (ARM) remain.
 
 ## XZ stream format (Phase X)
 
 - [x] wire format: stream header/footer, block headers, index, canonical
       varints, reserved bits/padding/CRC checks (`xz_format`, `xz_varint`)
-- [x] checksums: own CRC64 and incremental SHA-256; incremental check state
-      for None/CRC32/CRC64/SHA-256 (`crc64`, `sha256`, `xz_common`)
+- [x] checksums: own CRC64 and incremental SHA-256 with runtime x86_64
+      CLMUL/SHA-NI acceleration and portable fallback (`crc64_fast`,
+      `sha256_fast`); incremental check state for None/CRC32/CRC64/SHA-256
+      (`crc64`, `sha256`, `xz_common`)
 - [x] standalone LZMA decoder core with range coder, dictionary and LZMA2
       chunk-state preservation; LZMA2 raw fixtures decoded
 - [x] XZ decoder: multi-block, concatenated streams and 4-byte stream
@@ -227,9 +231,10 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
       `openTarXzBytes`/`openTarXzFile` with XZ options/limits
 - [x] tests/fixtures: `tests/data/xz/` fixtures from xz CLI (all checks,
       multi-block, raw LZMA2, all filters/start offsets/chains); suites
-      `test_xz_checks`, `test_xz_format`, `test_xz_filters`,
-      `test_xz_decoder`, `test_xz_encoder` including malformed/truncated/
-      mutation fuzz and optional `xz` CLI interop; `tests/data/lzma/`
+      `test_xz_checks`, `test_xz_checks_hw`, `test_xz_format`,
+      `test_xz_filters`, `test_xz_decoder`, `test_xz_encoder` including
+      malformed/truncated/mutation fuzz and optional `xz` CLI interop;
+      `tests/data/lzma/`
       xz-generated fixtures and `test_lzma` (known/unknown headers,
       streaming, cross-chunk state, limits, fuzz, xz CLI interop)
 - [x] reproducible baseline benchmark: `benchmarks/bench_xz.nim`
@@ -267,7 +272,14 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
       marginally below 3x due to multi-core clock scaling on this host
       (2.93-3.36x across runs); decode and L6/L9 encode pass >=3x. ARM
       pending.
-- [ ] X4 CRC64/SHA-256 acceleration (CRC64 <=1.3x liblzma)
+- [x] X4 CRC64/SHA-256 acceleration (CRC64 <=1.3x liblzma). 2026-12-30
+      release/ORC real corpus median 9 runs: CRC64 **0.965x** liblzma
+      (`lzma_crc64`) from a 6.945x scalar baseline, SHA-256 **0.998x**
+      Python `hashlib` from 8.493x scalar; all digests matched.
+      `perf stat` 8 MiB text: CRC64 35.0M -> 3.96M instructions, SHA-256
+      752.9M -> 20.9M. Differential oracle suite `test_xz_checks_hw` green
+      ORC/ARC/debug/release and clang; full `nimble test` ORC green. See
+      `XZ_PLAN.md`/`PERFORMANCE.md`.
 - [ ] X5 `.tar.xz` streaming, ZIP method decision, XZ block index API
 - [ ] X6 differential fuzz extensions, limit docs/regressions, recent-xz
       RISC-V fixtures
@@ -341,8 +353,10 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
   compression are parallel; the `Stream` decoder stays sequential. For very
   large streams the parallel memory decoder falls back to the sequential
   decoder when preallocation would exceed its 64 MiB / 1024x input caps.
-  Performance versus liblzma is tracked in `XZ_PLAN.md` and `PERFORMANCE.md`;
-  X4 CRC64/SHA-256 acceleration and X7 ARM validation remain pending.
+  CRC64/SHA-256 use runtime-detected x86_64 CLMUL/SHA-NI kernels with
+  portable fallbacks. Performance versus liblzma is tracked in `XZ_PLAN.md`
+  and `PERFORMANCE.md`; X5 integrations, X6 robustness and X7 ARM validation
+  remain pending.
   Standalone `.lzma` supports single LZMA1 streams (known-size or unknown-size
   with end marker); `.tar.xz` helpers assemble the tar in memory like tar.gz.
 
@@ -379,6 +393,8 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
   `test_zstd_stream.nim` - own zstd codec, libzstd oracle, fixtures, streaming
 - `tests/test_xz_checks.nim` - CRC64, SHA-256, XZ varints, check state,
   LZMA/LZMA2 properties
+- `tests/test_xz_checks_hw.nim` - hardware CRC64/SHA-256 vs scalar oracles
+  across lengths, alignments, seeded states, incremental chunking and vectors
 - `tests/test_xz_format.nim` - stream/block header, index, footer and filter
   property validation
 - `tests/test_xz_filters.nim` - Delta/BCJ roundtrips and chunk-boundary tails

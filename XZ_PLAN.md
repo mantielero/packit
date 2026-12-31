@@ -9,8 +9,9 @@ format, not a ZIP codec; LZMA/LZMA2 modules remain reusable independently.
 
 - XZ wire format: stream header/footer, block headers, index, canonical
   variable-length integers, reserved bits/padding/CRC validation.
-- Checks: None, CRC32 (existing), CRC64 (own slicing-by-8), SHA-256 (own
-  incremental implementation).
+- Checks: None, CRC32 (existing), CRC64 and SHA-256 (own portable
+  implementations with runtime x86_64 CLMUL/SHA-NI acceleration and scalar
+  fallback).
 - Codec: LZMA decoder/encoder core and LZMA2 chunk framing. LZMA2 state and
   dictionary reset rules are preserved across chunks; compressed chunks are
   capped at 64 KiB compressed / 2 MiB uncompressed; fallback to uncompressed
@@ -39,7 +40,7 @@ format, not a ZIP codec; LZMA/LZMA2 modules remain reusable independently.
 
 | Area | Modules | Status |
 |---|---|---|
-| Checksums | `crc64.nim`, `sha256.nim` | Done |
+| Checksums | `crc64*.nim`, `sha256*.nim` | Done (+ X4 hardware acceleration) |
 | Wire format | `xz_varint.nim`, `xz_common.nim`, `xz_format.nim` | Done |
 | LZMA core | `lzma_common.nim`, `lzma_range.nim`, `lzma_dict.nim`, `lzma_dec.nim` | Done |
 | LZMA2 | `lzma2_dec.nim`, `lzma2_enc.nim`, `lzma_mf.nim`, `lzma_enc.nim` | Done |
@@ -48,15 +49,20 @@ format, not a ZIP codec; LZMA/LZMA2 modules remain reusable independently.
 | Public API | `containers/xz.nim`, `containers/lzma.nim`, exported from `packit.nim` | Done |
 | Standalone `.lzma` | `lzma_alone.nim`, `containers/lzma.nim` | Done |
 | `.tar.xz` helpers | `containers/tar.nim` (`newTarXzFileWriter`, `openTarXz*`) | Done |
-| Tests | `tests/test_xz_{checks,format,filters,decoder,encoder,parallel}.nim`, `tests/test_lzma.nim`, `tests/test_tar.nim` | Done |
+| Tests | `tests/test_xz_{checks,checks_hw,format,filters,decoder,encoder,parallel}.nim`, `tests/test_lzma.nim`, `tests/test_tar.nim` | Done |
 | Fixtures | `tests/data/xz/`, `tests/data/lzma/` (xz CLI generated) | Done |
 | Benchmark | `benchmarks/bench_xz.nim` | Baseline done |
-| Optimization/parallelism | `lzma_dec_core.nim`, `lzma_mf.nim`, `lzma_enc_opt.nim`, `xz_parallel*.nim` | X0-X3 done on x86_64; X4-X7 pending |
+| Optimization/parallelism | `lzma_dec_core.nim`, `lzma_mf.nim`, `lzma_enc_opt.nim`, `xz_parallel*.nim`, `crc64_fast.nim`, `sha256_fast.nim` | X0-X4 done on x86_64; X5-X7 pending |
 
 ## Tests and safety evidence
 
 - `test_xz_checks.nim`: CRC64/SHA-256 standard vectors and incremental
   updates, canonical varints, check byte order/state, LZMA/LZMA2 properties.
+- `test_xz_checks_hw.nim`: hardware CRC64/SHA-256 vs independent portable
+  byte-at-a-time/word-at-a-time references across lengths 1..300000,
+  alignments, seeded states, incremental chunk boundaries (1-byte, growing,
+  every two-way split) and standard NIST vectors; skips cleanly when a path is
+  unavailable.
 - `test_xz_format.nim`: headers/footer/block/index builders and parsers,
   CRC/reserved/padding/filter-property validation, unsupported IDs.
 - `test_xz_filters.nim`: all Delta/BCJ filters and chains roundtrip across
@@ -80,8 +86,10 @@ format, not a ZIP codec; LZMA/LZMA2 modules remain reusable independently.
   extract-options overloads and optional `xz` CLI verification when available.
 - `benchmarks/bench_xz.nim`: deterministic in-memory mixed data, release/ORC,
   median wall time and CSV columns for levels 0/1/3/6/9. It is a pure baseline;
-  `bench_xz_compare.nim` holds the real-corpus liblzma comparison and
-  `bench_xz_parallel.nim` the sequential-vs-parallel block benchmark.
+  `bench_xz_compare.nim` holds the real-corpus liblzma comparison,
+  `bench_xz_parallel.nim` the sequential-vs-parallel block benchmark and
+  `bench_xz_checks.nim` (+ `bench_xz_checks_ref.py`) the real-corpus
+  CRC64/SHA-256 comparison against `lzma_crc64`/`hashlib`.
 - `test_xz_parallel.nim`: sequential/parallel byte identity across levels,
   checks, block sizes (tiny/exact/oversized/overflowing), filters and streams,
   streaming overloads, concatenation/padding, checksum/index corruption,
@@ -120,9 +128,10 @@ thread); they are not a comparison against liblzma.
   `close`, matching the existing tar.gz wrapper.
 - Performance is tracked against liblzma by `benchmarks/bench_xz_compare.nim`
   (X0 baseline, X1 fast decoder, X2 encoder ratio) and by
-  `benchmarks/bench_xz_parallel.nim` (X3 block parallelism); CRC64/SHA-256
-  acceleration (X4) and ARM validation (X7) remain open. Run the relevant
-  benchmark before/after any performance change.
+  `benchmarks/bench_xz_parallel.nim` (X3 block parallelism) and
+  `benchmarks/bench_xz_checks.nim` (X4 checksum acceleration); X5
+  integrations, X6 robustness and ARM validation (X7) remain open. Run the
+  relevant benchmark before/after any performance change.
 - `.xz` and `.lzma` are exposed as top-level stream APIs, not as ZIP
   compression methods.
 
@@ -138,7 +147,7 @@ commit `cbaee71`.
 | X1 fast decoder | Done on x86_64 (ARM pending) | `lzma_dec_core.nim` shared chunk core with memory/ring writers, local range-coder state, branchless bit decode, overlap-safe match copies and direct-to-output dictionary; footer/index output-size preallocation; pointer/slicing-by-8 `crc64Feed`. 2026-12-29 release/ORC real corpus: decompress time geo mean **1.43x/1.34x/1.18x** (L1/L6/L9) vs X0 3.35x/3.70x/3.30x; dec mem delta **0.25x/0.24x/0.32x** of liblzma; L6 `text.nim.md` 216 KB vs liblzma 12,544 KB. Stretch 1.25x not met at L1/L6; compression-size gate remains X2. Key suites green ORC release + ARC debug; differential fuzz vs `xz` CLI (62 valid streams with all checks/filters, concatenation/padding, 500 mutations/truncations). |
 | X2 encoder ratio | Done on x86_64 (ARM pending) | BT4 binary-tree + hash2/hash3 Pareto match finder (`lzma_mf.nim`), forward-DP optimal parser with epoch stamps/rate-limited prices (`lzma_enc_opt.nim`), shared model/symbol emitters (`lzma_enc_base.nim`), price tables (`lzma_price.nim`), and a lazy fast parser for level 1. 2026-12-30 release/ORC official gate: comp time geo mean **1.37x/1.43x/1.09x**, comp size geo mean **1.019x/1.017x/1.017x** (L1/L6/L9), all joint time/size gates OK. Key suites green ORC release + ARC debug; full `nimble test` ORC green. |
 | X3 block parallelism | Done on x86_64 (ARM pending) | Opt-in `XzOptions.workers` / `XzDecodeOptions.workers` (`xz_parallel*.nim`): whole-buffer and bounded-wave streaming block encoding, non-destructive footer/index scan plus concurrent per-block memory decoding into disjoint preallocated output slices, sequential fallback for unsupported structure/limits/no threads, structured worker error propagation. 2026-12-30 release/ORC `--threads:on`, 32 MiB payload, 8 MiB blocks, 4 workers pinned to 4 physical cores, median 7 runs: L1/L6/L9 encode **2.98x/3.32x/3.08x**, decode **3.69x/3.70x/3.62x**; compressed bytes byte-identical to sequential. L1 encode is marginally below 3x because the host scales clocks down when 4 cores run concurrently (single 8 MiB block 387 ms alone vs ~500 ms on 4 busy cores); repeated runs ranged 2.93-3.36x. `tests/test_xz_parallel.nim` green ORC + ARC, threads on/off; full `nimble test` ORC green. |
-| X4 CRC64/SHA-256 acceleration | Pending | Own CRC64 is scalar slicing-by-8; SHA-256 is own portable incremental implementation. |
+| X4 CRC64/SHA-256 acceleration | Done on x86_64 (ARM pending) | Runtime-detected CLMUL CRC64 (`crc64_fast.nim`, PCLMULQDQ + SSSE3/SSE4.1 folding) and SHA-NI SHA-256 (`sha256_fast.nim`, `sha256rnds2`/`sha256msg1`/`sha256msg2`) with portable fallbacks. 2026-12-30 release/ORC real corpus, median 9 runs: CRC64 **0.965x** liblzma `lzma_crc64` (scalar baseline 6.945x, gate <=1.3x met), SHA-256 **0.998x** Python `hashlib` (scalar baseline 8.493x); every digest matched. `perf stat` 8 MiB text: CRC64 35.0M -> 3.96M instructions, SHA-256 752.9M -> 20.9M instructions. `tests/test_xz_checks_hw.nim` differential oracle tests green ORC/ARC/debug/release + clang; full `nimble test` ORC green. |
 | X5 integrations | Pending | `.tar.xz` buffers in memory on close; ZIP XZ/LZMA methods and block index API not added. |
 | X6 robustness | Pending | Existing truncation/mutation fuzz is present; differential fuzzing/docs/high-xz-version RISC-V fixtures still to extend. |
 | X7 ARM | Pending | x86_64 only so far. |
@@ -315,3 +324,70 @@ Implementation notes:
   `{.cast(gcsafe).}` only around thread-local codec calls. `xz_enc.nim`
   exports `buildXzEncoderFilters`/`encodeXzBlock` and `xz_dec.nim` exports
   `decodeXzBlockToMem` for block reuse; sequential paths are unchanged.
+
+### X4 measured checksum acceleration (2026-12-30)
+
+Environment: same Linux x86_64 AMD Ryzen 7 5800H host, Nim 2.2.14
+`-d:release --mm:orc`, real corpus files `binary.bin`, `data.csv`,
+`data.json`, `sources.tar`, `text.nim.md`. `benchmarks/bench_xz_checks.nim`
+measures packit CRC64/SHA-256 and `benchmarks/bench_xz_checks_ref.py` measures
+system liblzma 5.8.5 `lzma_crc64` / Python 3.14 `hashlib` SHA-256 with the same
+per-file iteration counts (64 MiB CRC64 / 16 MiB SHA-256 target per sample),
+2 warm-ups and median of 9 runs; every output digest was compared between
+implementations before reporting. Ratios are packit / reference (lower is
+better), geometric mean over the five files:
+
+| Check | Scalar baseline | Accelerated | Gate |
+|---|---:|---:|---|
+| CRC64 | 6.945x | **0.965x** (16.0 GB/s) | <=1.3x met |
+| SHA-256 | 8.493x | **0.998x** (2.0 GB/s) | parity with `hashlib` |
+
+Per-file accelerated ratios were 0.934-0.995x for CRC64 and 0.994-1.000x for
+SHA-256; scalar CRC64 was 6.74-7.12x and scalar SHA-256 8.46-8.51x. The same
+run end-to-end `bench_xz_compare.nim --gate` repeated the X2-X3 gates OK on
+this host (L1/L6/L9 comp time 1.32x/1.46x/1.09x, size 1.020x/1.017x/1.017x,
+dec time 1.25x/1.29x/1.18x).
+
+Instruction/branch evidence (`perf stat -r 5` on 1 MiB of `text.nim.md`
+processed 8 times, release/ORC with `--debugger:native`; counts are totals for
+8 MiB):
+
+| Path | Instructions | Branches | Branch misses |
+|---|---:|---:|---:|
+| CRC64 scalar slicing-by-8 | 35.0M | 2.17M | 4.5k |
+| CRC64 CLMUL | 3.96M (8.9x fewer) | 0.20M | 4.5k |
+| SHA-256 scalar | 752.9M | 76.7M | 136.0k |
+| SHA-256 SHA-NI | 20.9M (36.0x fewer) | 0.20M | 4.6k |
+
+Callgrind cannot execute SHA-NI on this Valgrind build (SIGILL), so the
+hardware-path evidence above comes from `perf stat`; scalar callgrind counts
+match the `perf` instruction totals.
+
+Implementation notes:
+
+- `codecs/crc64_fast.nim`: four-lane 512-bit CLMUL folding adapted from XZ
+  Utils `crc_x86_clmul.h` (0BSD attribution in-file), runtime-detected via
+  `__builtin_cpu_supports("pclmul"/"ssse3"/"sse4.1")`, `target` attribute so
+  the default build needs no `-mpclmul`, and portable slicing-by-8 fallback
+  for short (<16 byte), unsupported or non-x86 paths. The C entry uses the
+  finalized `lzma_crc64` convention; `crc64Feed` converts raw incremental
+  state around it and preserves arbitrary chunk boundaries.
+- `codecs/sha256_fast.nim`: SHA-NI block compression adapted from Jeffrey
+  Walton's public-domain `sha256-x86.c` (Intel/Sean Gulley miTLS code, based
+  on Intel intrinsics), runtime-detected via `__builtin_cpu_supports("sha"/
+  "ssse3"/"sse4.1")`. `sha256Update` copies buffered tails with `copyMem` and
+  compresses all full 64-byte blocks in one hardware call; padding/final
+  blocks and every unsupported/non-x86 target use the portable `compressBlock`.
+- Tests: `tests/test_xz_checks_hw.nim` validates hardware/auto paths against
+  independent scalar references (byte-at-a-time CRC64 table and a separate
+  FIPS 180-4 SHA-256 block reference) over lengths 1..300000, alignments,
+  seeded states, every two-way split, 1-byte/growing incremental feeds and
+  the 1,000,000-'a' NIST vector; it runs in ORC release/debug and ARC debug,
+  and compiled/ran with GCC and Clang.
+
+Reproduce:
+
+```bash
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_xz_checks.nim \
+  --runs:9 --gate --csv:/tmp/opencode/x4_checks_bench.csv
+```

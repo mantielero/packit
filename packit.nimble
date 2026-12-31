@@ -22,6 +22,7 @@ task test, "Run test suite (ORC)":
       "tests/test_zip2_fixtures.nim",
       "tests/test_single_stream.nim",
       "tests/test_xz_checks.nim",
+      "tests/test_xz_checks_hw.nim",
       "tests/test_xz_format.nim",
       "tests/test_xz_filters.nim",
       "tests/test_xz_decoder.nim",

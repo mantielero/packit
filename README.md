@@ -93,7 +93,8 @@ notes are in `AGENTS.md`.
   - stream header/footer, multi-block encoding/decoding, index validation,
     concatenated streams and 4-byte stream padding
   - checks None, CRC32, CRC64 and SHA-256 (own incremental CRC64/SHA-256
-    implementations; `verifyChecks` can be disabled for inspection)
+    implementations with runtime x86_64 CLMUL/SHA-NI acceleration and
+    portable fallback; `verifyChecks` can be disabled for inspection)
   - standalone LZMA_Alone `.lzma` streams share the same LZMA1 core, with
     configurable lc/lp/pb properties, known/unknown sizes and end markers
   - own pure-Nim LZMA/LZMA2 decoder and encoder with bounded chunk and
@@ -365,6 +366,12 @@ Pure-Nim XZ baseline (deterministic in-memory data, median wall time):
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_xz.nim
 ```
 
+XZ CRC64/SHA-256 comparison against liblzma/hashlib (real corpus):
+
+```bash
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_xz_checks.nim --gate
+```
+
 ## Repository layout
 
 ```text
@@ -377,7 +384,7 @@ src/
     │   ├── deflate*.nim, inflate*.nim, libdeflate_deflate.nim,
     │   │   zippy_deflate.nim, crc32_fast.nim
     │   ├── zstd_*.nim
-    │   └── xz_*.nim, lzma*.nim, crc64.nim, sha256.nim
+    │   └── xz_*.nim, lzma*.nim, crc64*.nim, sha256*.nim
     ├── containers/
     │   ├── container_base.nim
     │   ├── zip*.nim, zip_aes.nim, zip_crypto.nim, zip_parallel.nim,

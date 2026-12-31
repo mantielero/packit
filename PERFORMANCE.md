@@ -356,9 +356,9 @@ The joint compression gate (time <=1.5x and size <=1.05x at L1 / <=1.02x at
 L6/L9) and decompression time gate (<=1.5x) pass on this host (X0-X2). The
 decoder memory target (<=dictionary + 4 MiB) is met; the encoder uses more
 process memory than liblzma because of its BT4 tree links. X3 opt-in block
-parallelism is implemented (figures below); X4 CRC64/SHA-256 acceleration,
-X5 integrations, X6 robustness and X7 ARM validation remain pending; see
-`XZ_PLAN.md`.
+parallelism (X3) and CRC64/SHA-256 hardware acceleration (X4) are
+implemented (figures below); X5 integrations, X6 robustness and X7 ARM
+validation remain pending; see `XZ_PLAN.md`.
 
 ```bash
 nim c -r benchmarks/make_corpus.nim
@@ -390,4 +390,44 @@ nim c -d:release --mm:orc --threads:on --path:src \
   -o:/tmp/opencode/bench_xz_parallel benchmarks/bench_xz_parallel.nim
 taskset -c 8,10,12,14 /tmp/opencode/bench_xz_parallel \
   --size:32MiB --blocks:8MiB --level:1,6,9 --workers:1,4 --runs:7
+```
+
+### XZ checksum acceleration (X4)
+
+Measured 2026-12-30 on the same x86_64 host, release/ORC, real corpus
+(`binary.bin`, `data.csv`, `data.json`, `sources.tar`, `text.nim.md`).
+`benchmarks/bench_xz_checks.nim` times packit's CRC64 and SHA-256 and
+`benchmarks/bench_xz_checks_ref.py` times liblzma 5.8.5 `lzma_crc64` via
+ctypes and Python 3.14 `hashlib` SHA-256 with identical per-file iteration
+counts (64 MiB CRC64 / 16 MiB SHA-256 target bytes per sample), 2 warm-ups,
+median of 9 runs. Every digest was compared between implementations. Ratios
+are packit / reference, geometric mean over the five files:
+
+| Check | Scalar baseline | Accelerated | Gate |
+|---|---:|---:|---|
+| CRC64 | 6.945x | **0.965x** (16.0 GB/s) | <=1.3x met |
+| SHA-256 | 8.493x | **0.998x** (2.0 GB/s) | parity |
+
+Per-file accelerated CRC64 ratios were 0.934-0.995x and SHA-256 0.994-1.000x;
+scalar CRC64 was 6.74-7.12x and scalar SHA-256 8.46-8.51x. Instruction and
+branch counts (`perf stat -r 5`, 1 MiB of `text.nim.md` processed 8 times,
+8 MiB total, release/ORC):
+
+| Path | Instructions | Branches | Branch misses |
+|---|---:|---:|---:|
+| CRC64 scalar slicing-by-8 | 35.0M | 2.17M | 4.5k |
+| CRC64 CLMUL folding | 3.96M | 0.20M | 4.5k |
+| SHA-256 scalar | 752.9M | 76.7M | 136.0k |
+| SHA-256 SHA-NI | 20.9M | 0.20M | 4.6k |
+
+CRC64 uses PCLMULQDQ + SSSE3/SSE4.1 folding (`crc64_fast.nim`) and SHA-256
+uses SHA-NI (`sha256_fast.nim`), both runtime-detected with portable
+fallbacks; short CRC64 chunks (<16 bytes), final SHA-256 padding blocks and
+non-x86/unsupported hosts stay on the scalar path. The end-to-end
+`bench_xz_compare.nim --gate` rerun before commit kept all L1/L6/L9
+compression and decompression gates OK (see `XZ_PLAN.md`).
+
+```bash
+nim c -r -d:release --mm:orc --path:src benchmarks/bench_xz_checks.nim \
+  --runs:9 --gate --csv:/tmp/opencode/x4_checks_bench.csv
 ```

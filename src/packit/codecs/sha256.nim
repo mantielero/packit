@@ -2,6 +2,11 @@
 ##
 ## No external library is required. The implementation is incremental so
 ## blocks can be checked without buffering their entire uncompressed data.
+## Complete 64-byte blocks are compressed with SHA-NI when available at
+## runtime (x86_64 GCC/Clang); the portable compression path remains the
+## fallback and handles padding/final blocks.
+
+import ./sha256_fast
 
 const
   Sha256K: array[64, uint32] = [
@@ -85,17 +90,31 @@ proc compressBlock(s: var Sha256; blk: openArray[byte]) =
 
 proc sha256Update*(s: var Sha256; data: openArray[byte]) =
   ## Feed more bytes into a running SHA-256 state.
+  let n = data.len
+  s.totalLen += uint64(n)
+  if n == 0:
+    return
   var i = 0
-  s.totalLen += uint64(data.len)
-  while i < data.len:
-    let take = min(64 - s.bufLen, data.len - i)
-    for j in 0 ..< take:
-      s.buf[s.bufLen + j] = data[i + j]
+  if s.bufLen > 0:
+    let take = min(64 - s.bufLen, n)
+    copyMem(addr s.buf[s.bufLen], unsafeAddr data[0], take)
     s.bufLen += take
     i += take
     if s.bufLen == 64:
       s.compressBlock(s.buf)
       s.bufLen = 0
+  if i + 64 <= n:
+    let full = (n - i) and not 63
+    if sha256HardwareAvailable() and
+        sha256HardwareCompress(addr s.h[0], unsafeAddr data[i], full):
+      i += full
+    while i + 64 <= n:
+      s.compressBlock(data.toOpenArray(i, i + 63))
+      i += 64
+  if i < n:
+    let tail = n - i
+    copyMem(addr s.buf[0], unsafeAddr data[i], tail)
+    s.bufLen = tail
 
 proc sha256Finish*(s: var Sha256): array[32, byte] =
   ## Finalize the digest (does not mutate the caller's state after return).
