@@ -14,7 +14,7 @@ This file tracks roadmap progress. See `AGENTS.md` for the phases and
 | 2. Architecture, streaming, ZIP64 | Done |
 | 3. Compatibility (metadata, gzip/tar, encryption, zstd) | Mostly done |
 | 4. Parallelism / optional C backends | Done (opt-in libdeflate + per-entry parallelism) |
-| XZ / LZMA_Alone (pure Nim) | Implemented (levels 0-9, checks, filters, streaming, `.lzma`, streaming `.tar.xz`, `xzStreamInfo` metadata); X0 liblzma comparison, X1 fast decoder, X2 encoder ratio, X3 block parallelism, X4 CRC64/SHA-256 acceleration and X5 integrations done; X6-X7 robustness/ARM pending |
+| XZ / LZMA_Alone (pure Nim) | Implemented (levels 0-9, checks, filters, streaming, `.lzma`, streaming `.tar.xz`, `xzStreamInfo` metadata); X0 liblzma comparison, X1 fast decoder, X2 encoder ratio, X3 block parallelism, X4 CRC64/SHA-256 acceleration, X5 integrations and X6 robustness/fixtures done; X7 ARM pending |
 
 **Default deflate backend:** pure-Nim (`deflate.nim`). System libdeflate
 is opt-in with `-d:packitLibdeflate` (legacy alias
@@ -198,8 +198,10 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
       (streaming `.tar.xz` writer with 24,248 KB vs 186,804 KB buffered
       `VmHWM` on a 32 MiB entry and byte-identical output, public
       `xzStreamInfo` block/index metadata parser, explicit unsupported
-      errors for ZIP methods 14/95). X6 (robustness/fixtures) and X7 (ARM)
-      remain.
+      errors for ZIP methods 14/95) and X6 robustness/fixtures
+      (`test_xz_robustness.nim` differential `xz` CLI validation/mutation
+      fuzz, RISC-V 5.6+ and unsupported-feature fixtures, forged-index/limit
+      regressions). X7 (ARM) remains pending (no ARM host available).
 
 ## XZ stream format (Phase X)
 
@@ -238,10 +240,12 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
       validates headers/index/footer/concatenation/padding without decoding
       and exposes per-block offsets, sizes, filters and checks
 - [x] tests/fixtures: `tests/data/xz/` fixtures from xz CLI (all checks,
-      multi-block, raw LZMA2, all filters/start offsets/chains); suites
+      multi-block, raw LZMA2, all filters/start offsets/chains, recent-xz
+      RISC-V and unsupported-feature fixtures); suites
       `test_xz_checks`, `test_xz_checks_hw`, `test_xz_format`,
-      `test_xz_filters`, `test_xz_decoder`, `test_xz_encoder` including
-      malformed/truncated/mutation fuzz and optional `xz` CLI interop;
+      `test_xz_filters`, `test_xz_decoder`, `test_xz_encoder`,
+      `test_xz_robustness` including malformed/truncated/mutation fuzz,
+      differential `xz` CLI validation and optional `xz` CLI interop;
       `tests/data/lzma/`
       xz-generated fixtures and `test_lzma` (known/unknown headers,
       streaming, cross-chunk state, limits, fuzz, xz CLI interop)
@@ -294,9 +298,17 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
       186,804 KB buffered/byte-identical; `test_xz_index.nim` covers
       multi-block/checks/filters/concatenation/padding and malformed
       metadata; full ORC, ARC key suites and threads tests green
-- [ ] X6 differential fuzz extensions, limit docs/regressions, recent-xz
-      RISC-V fixtures
-- [ ] X7 ARM64 benchmark/test run
+- [x] X6 robustness/fixtures: `test_xz_robustness.nim` differential
+      validation against `xz` CLI 5.8.5 (encoder output and CLI streams across
+      levels/checks/filters/RISC-V start offsets/concatenation, deterministic
+      mutation/truncation/insert/delete fuzz with matching outcomes/bytes),
+      limit regressions across memory/`Stream`/sink paths (forged 1 TiB index
+      size, exact/overflow output size, ratio, dictionary memory), recent-xz
+      RISC-V fixtures (`filters_riscv_sha256_start.xz`,
+      `filters_riscv_delta_start.xz`), unsupported-feature fixtures (Check ID
+      2, unknown filter ID `0x0C`) raising structured `PackitUnsupportedError`,
+      and `tests/data/xz/README.md` provenance; full ORC, ARC and threads green
+- [ ] X7 ARM64 benchmark/test run (no ARM host available in this environment)
 
 ## Known limitations
 
@@ -371,8 +383,9 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
   CRC64/SHA-256 use runtime-detected x86_64 CLMUL/SHA-NI kernels with
   portable fallbacks. Performance versus liblzma is tracked in `XZ_PLAN.md`
   and `PERFORMANCE.md`; X5 integrations are complete (streaming `.tar.xz`,
-  `xzStreamInfo` metadata API, ZIP methods 14/95 explicitly unsupported),
-  while X6 robustness and X7 ARM validation remain pending.
+  `xzStreamInfo` metadata API, ZIP methods 14/95 explicitly unsupported) and
+  X6 robustness/fixtures are complete, while X7 ARM validation remains
+  pending (no ARM host available).
   Standalone `.lzma` supports single LZMA1 streams (known-size or unknown-size
   with end marker); `.tar.xz` readers/writers reuse the XZ stream API.
 
@@ -426,6 +439,10 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
 - `tests/test_xz_index.nim` - `xzStreamInfo` metadata for checks/multi-block/
   custom filters/concatenation/padding, truncation/CRC/padding/index/record
   rejection, and ZIP method 14/95 explicit unsupported errors
+- `tests/test_xz_robustness.nim` - bidirectional `xz` CLI differential
+  validation, deterministic mutation/truncation/insert/delete fuzz,
+  RISC-V 5.6+ and unsupported-feature fixtures, and output/ratio/dictionary
+  limit regressions across memory/`Stream`/sink decode paths
 - `tests/test_lzma.nim` - standalone LZMA_Alone headers, known/unknown
   sizes, streaming/sink APIs, cross-chunk state, limits, malformed/
   truncation/mutation fuzz, xz-generated fixtures and CLI interop

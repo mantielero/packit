@@ -102,7 +102,8 @@ suite "XZ decoder":
       "filters_sparc.xz", "filters_arm64.xz", "filters_riscv.xz",
       "filters_x86_start.xz", "filters_arm64_start.xz",
       "filters_riscv_start.xz", "filters_x86_delta.xz",
-      "filters_riscv_delta.xz"]
+      "filters_riscv_delta.xz", "filters_riscv_sha256_start.xz",
+      "filters_riscv_delta_start.xz"]
     for name in names:
       let data = readFixture(name)
       check xzDecompress(data) == expected

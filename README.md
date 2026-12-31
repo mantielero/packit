@@ -114,7 +114,8 @@ notes are in `AGENTS.md`.
 - **TAR container (read/write)**
   - uncompressed tar (`newTarWriter`, `openTarBytes`/`openTarFile`),
     tar.gz (`newTarGzFileWriter`, `openTarGzBytes`/`openTarGzFile`) and
-    tar.xz (`newTarXzFileWriter`, `openTarXzBytes`/`openTarXzFile`)
+    tar.xz (`newTarXzFileWriter` streams tar output incrementally into the
+    XZ encoder with bounded memory; `openTarXzBytes`/`openTarXzFile`)
   - USTAR names plus GNU `L`/`K` long names and pax
     `path`/`linkpath`/`mtime`/`size` records
   - add files, directories and entries from memory, disk or streams;
@@ -146,8 +147,11 @@ notes are in `AGENTS.md`.
   (including ZIP methods 14/95 LZMA/XZ, which remain top-level stream APIs)
   and for unknown/unsupported XZ check and filter IDs
 - imported ZIP fixture corpus from `zip-rs/zip2`, 7-Zip WinZip AES
-  fixtures, libzstd/Python zstd fixtures, and xz-generated XZ fixtures for
-  interop/regression tests
+  fixtures, libzstd/Python zstd fixtures, and xz-generated XZ fixtures
+  (including recent-xz RISC-V start-offset/multi-block and synthesized
+  unsupported Check ID/filter fixtures) for interop/regression tests;
+  bidirectional `xz` CLI differential fuzzing and limit regressions in
+  `tests/test_xz_robustness.nim`
 
 ### Performance status (x86_64, 2026-12-18)
 
@@ -186,7 +190,9 @@ ARM repetition is still pending before declaring thresholds met.
   real-corpus liblzma comparison and parallel benchmark live in
   `benchmarks/bench_xz_compare.nim` and `benchmarks/bench_xz_parallel.nim`
   (see `PERFORMANCE.md` and `XZ_PLAN.md`); ZIP methods 14/95 stay explicit
-  unsupported errors;
+  unsupported errors; X6 robustness/fixtures/differential `xz` CLI validation
+  are complete, while X7 ARM validation remains pending (no ARM host
+  available);
 - TAR: tar.gz is assembled in memory on close; tar.xz streams incrementally
   through `XzStreamWriter` (workers > 1 follows the sequential streaming
   path); sparse write is limited to the in-header GNU map (4 segments) and

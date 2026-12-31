@@ -358,8 +358,9 @@ decoder memory target (<=dictionary + 4 MiB) is met; the encoder uses more
 process memory than liblzma because of its BT4 tree links. X3 opt-in block
 parallelism (X3) and CRC64/SHA-256 hardware acceleration (X4) are
 implemented (figures below); X5 integrations are complete (streaming
-`.tar.xz`, block index metadata API, ZIP method decision), while X6
-robustness and X7 ARM validation remain pending; see `XZ_PLAN.md`.
+`.tar.xz`, block index metadata API, ZIP method decision) and X6
+robustness/fixtures/differential validation are complete, while X7 ARM
+validation remains pending (no ARM host available); see `XZ_PLAN.md`.
 
 ```bash
 nim c -r benchmarks/make_corpus.nim

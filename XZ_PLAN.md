@@ -50,10 +50,10 @@ format, not a ZIP codec; LZMA/LZMA2 modules remain reusable independently.
 | Public API | `containers/xz.nim`, `containers/lzma.nim`, exported from `packit.nim` | Done |
 | Standalone `.lzma` | `lzma_alone.nim`, `containers/lzma.nim` | Done |
 | `.tar.xz` helpers | `containers/tar.nim` (`newTarXzFileWriter`, `openTarXz*`) | Done (streaming writer, X5) |
-| Tests | `tests/test_xz_{checks,checks_hw,format,filters,decoder,encoder,parallel,index}.nim`, `tests/test_lzma.nim`, `tests/test_tar.nim` | Done |
+| Tests | `tests/test_xz_{checks,checks_hw,format,filters,decoder,encoder,parallel,index,robustness}.nim`, `tests/test_lzma.nim`, `tests/test_tar.nim` | Done |
 | Fixtures | `tests/data/xz/`, `tests/data/lzma/` (xz CLI generated) | Done |
 | Benchmark | `benchmarks/bench_xz.nim` | Baseline done |
-| Optimization/parallelism | `lzma_dec_core.nim`, `lzma_mf.nim`, `lzma_enc_opt.nim`, `xz_parallel*.nim`, `crc64_fast.nim`, `sha256_fast.nim` | X0-X4 done on x86_64; X5 integrations done; X6-X7 pending |
+| Optimization/parallelism | `lzma_dec_core.nim`, `lzma_mf.nim`, `lzma_enc_opt.nim`, `xz_parallel*.nim`, `crc64_fast.nim`, `sha256_fast.nim` | X0-X4 done on x86_64; X5 integrations and X6 robustness/fixtures done; X7 ARM pending |
 
 ## Tests and safety evidence
 
@@ -88,6 +88,17 @@ format, not a ZIP codec; LZMA/LZMA2 modules remain reusable independently.
   empty/padding-only input, every truncation, footer/index/block CRC
   corruption, non-zero padding and header-vs-index size mismatches with
   structured errors; exercises ZIP method 14/95 explicit unsupported errors.
+- `test_xz_robustness.nim`: bidirectional `xz` CLI differential checks of
+  encoder output (levels 0/1/6/9, all checks, multi-block, Delta+RISC-V+LZMA2,
+  concatenated streams/padding) and CLI-generated streams (checks, block
+  sizes, Delta/BCJ/RISC-V start offsets, multi-block) decoded through
+  memory/`Stream`/sink APIs; deterministic mutation/truncation/insert/delete
+  differential fuzz against `xz -dc` (outcome and bytes must match, valid
+  base/padding/concatenation cases included); RISC-V 5.6+ fixture metadata;
+  unsupported Check ID 2 and unknown filter ID fixtures raise structured
+  `PackitUnsupportedError`; forged 1 TiB index uncompressed size rejected
+  without preallocation; exact/overflow output, ratio and dictionary-memory
+  limit regressions across memory/`Stream`/sink decode paths.
 - `test_tar.nim` (tar.xz section): writer/readback, XZ options/checks,
   incremental streaming to disk (header written at open, data emitted before
   `close`, decompressed tar equals the in-memory writer layout, invalid
@@ -142,7 +153,8 @@ thread); they are not a comparison against liblzma.
   `benchmarks/bench_xz_parallel.nim` (X3 block parallelism) and
   `benchmarks/bench_xz_checks.nim` (X4 checksum acceleration); X5
   integrations are complete and documented in `PERFORMANCE.md`; X6
-  robustness and ARM validation (X7) remain open. Run the relevant benchmark
+  robustness/fixtures are complete; ARM validation (X7) remains open because
+  no ARM host is available in this environment. Run the relevant benchmark
   before/after any performance change.
 - `.xz` and `.lzma` are exposed as top-level stream APIs, not as ZIP
   compression methods. ZIP methods 14 (LZMA) and 95 (XZ) are not implemented;
@@ -164,8 +176,8 @@ commit `cbaee71`.
 | X3 block parallelism | Done on x86_64 (ARM pending) | Opt-in `XzOptions.workers` / `XzDecodeOptions.workers` (`xz_parallel*.nim`): whole-buffer and bounded-wave streaming block encoding, non-destructive footer/index scan plus concurrent per-block memory decoding into disjoint preallocated output slices, sequential fallback for unsupported structure/limits/no threads, structured worker error propagation. 2026-12-30 release/ORC `--threads:on`, 32 MiB payload, 8 MiB blocks, 4 workers pinned to 4 physical cores, median 7 runs: L1/L6/L9 encode **2.98x/3.32x/3.08x**, decode **3.69x/3.70x/3.62x**; compressed bytes byte-identical to sequential. L1 encode is marginally below 3x because the host scales clocks down when 4 cores run concurrently (single 8 MiB block 387 ms alone vs ~500 ms on 4 busy cores); repeated runs ranged 2.93-3.36x. `tests/test_xz_parallel.nim` green ORC + ARC, threads on/off; full `nimble test` ORC green. |
 | X4 CRC64/SHA-256 acceleration | Done on x86_64 (ARM pending) | Runtime-detected CLMUL CRC64 (`crc64_fast.nim`, PCLMULQDQ + SSSE3/SSE4.1 folding) and SHA-NI SHA-256 (`sha256_fast.nim`, `sha256rnds2`/`sha256msg1`/`sha256msg2`) with portable fallbacks. 2026-12-30 release/ORC real corpus, median 9 runs: CRC64 **0.965x** liblzma `lzma_crc64` (scalar baseline 6.945x, gate <=1.3x met), SHA-256 **0.998x** Python `hashlib` (scalar baseline 8.493x); every digest matched. `perf stat` 8 MiB text: CRC64 35.0M -> 3.96M instructions, SHA-256 752.9M -> 20.9M instructions. `tests/test_xz_checks_hw.nim` differential oracle tests green ORC/ARC/debug/release + clang; full `nimble test` ORC green. |
 | X5 integrations | Done | Bounded-memory streaming `.tar.xz` writer (`newTarXzFileWriter` feeds tar headers/padded payloads into `XzStreamWriter` and finishes on `close`): 2026-12-31 release/ORC 32 MiB entry, fresh-process `VmHWM` 24,248 KB vs 186,804 KB for the old buffered path, byte-identical output. Public `xzStreamInfo` (`xz_index.nim`) parses/validates stream headers, block headers, index, footer, concatenation and 4-byte padding without decoding, exposing `XzBlockInfo` offsets/sizes/filters/checks; `test_xz_index.nim` checks valid streams, every truncation, CRC/padding/index mismatches and malformed records with structured errors. ZIP methods 14/95 are explicitly rejected on read (`PackitUnsupportedError` naming the method) and remain top-level-stream-only; `tests/test_tar.nim`/`test_xz_index.nim` cover streaming, cleanup on invalid options and ZIP decision; full ORC suite, ARC key suites and threads on/off green. |
-| X6 robustness | Pending | Existing truncation/mutation fuzz is present; differential fuzzing/docs/high-xz-version RISC-V fixtures still to extend. |
-| X7 ARM | Pending | x86_64 only so far. |
+| X6 robustness | Done | Added `tests/test_xz_robustness.nim`: bidirectional differential validation against `xz` CLI 5.8.5 for encoder output and CLI-generated streams (levels/checks/multi-block/Delta+BCJ+RISC-V start offsets/concatenation), deterministic mutation/truncation/insert/delete differential fuzz over three base streams (including valid base/padding/concatenation cases; accepted/rejected outcomes and bytes must match `xz -dc`), RISC-V 5.6+ fixtures (`filters_riscv_sha256_start.xz` 3-block SHA-256 start=12 and `filters_riscv_delta_start.xz` CRC32 start=4 + Delta dist=8) covered in `test_xz_decoder`/metadata checks, and synthesized unsupported Check ID 2 / unknown filter ID `0x0C` fixtures raising structured `PackitUnsupportedError` while `xz -t` fails. Added limit regressions: forged 1 TiB index uncompressed size rejected without preallocation, exact/overflow `maxDecompressedSize`, `maxCompressionRatio` and dictionary `maxMemoryUsage` checked across memory/`Stream`/sink decode paths. Added fixture provenance/regeneration docs in `tests/data/xz/README.md`; full ORC, ARC and threads validation green. |
+| X7 ARM | Pending | x86_64 only so far; no ARM host/emulator available in this environment, so ARM benchmark/test repetition cannot be claimed. |
 
 ### X0 measured baseline (2026-12-29)
 
