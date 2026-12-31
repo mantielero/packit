@@ -27,3 +27,6 @@ benchmarks/bench_*
 # Generated real-data corpus (Task 0)
 benchmarks/corpus/
 benchmarks/make_corpus
+
+# Rust reference helper build output
+benchmarks/miniz_oxide_ref/target/

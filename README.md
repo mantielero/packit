@@ -155,9 +155,9 @@ notes are in `AGENTS.md`.
 
 ### Performance status (x86_64, 2026-12-18)
 
-On the real corpus (`benchmarks/corpus`) versus libdeflate, zippy and
-zip2-rs (the default build uses the own pure-Nim deflate codec;
-`-d:packitLibdeflate` selects the system libdeflate backend):
+On the real corpus (`benchmarks/corpus`) versus libdeflate, zippy,
+miniz_oxide and zip2-rs (the default build uses the own pure-Nim deflate
+codec; `-d:packitLibdeflate` selects the system libdeflate backend):
 
 - own deflate encoder: output is byte-identical to libdeflate (1.000x
   size) and compression time is ~1.10-1.13x at L1/L6/L9;
@@ -349,9 +349,11 @@ nim c -r benchmarks/make_corpus.nim
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_real_corpus.nim
 ```
 
-Direct decompression reference (exact-size, preallocated, same as plan v3):
+Direct decompression reference (exact-size, preallocated, same as plan v3;
+also compares zippy and the optional miniz_oxide Rust helper):
 
 ```bash
+cargo build --release --offline --manifest-path benchmarks/miniz_oxide_ref/Cargo.toml
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_inflate_direct.nim
 ```
 
@@ -361,9 +363,11 @@ Incremental stream decompression over the real corpus:
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_inflate_stream_corpus.nim
 ```
 
-Compression/CRC comparison with zippy and ZIP end-to-end comparison:
+Compression/CRC comparison with zippy and miniz_oxide, and ZIP end-to-end
+comparison:
 
 ```bash
+cargo build --release --offline --manifest-path benchmarks/miniz_oxide_ref/Cargo.toml
 ZIPPY=$(nimble path zippy | head -n1)
 nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" benchmarks/bench_real_codec_compare.nim
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_zip_compare.nim

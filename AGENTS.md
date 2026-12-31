@@ -53,7 +53,7 @@ This repository defines a **Nim** library designed to provide a unified interfac
 ### Workflow notes (agent sessions)
 
 - Project text (code comments, markdown docs, commit messages) is written in **English**; conversation with the user may be in Spanish.
-- `PERFORMANCE.md` is the concise current real-corpus snapshot (packit vs libdeflate, zippy, zip2); historical detail/methodology/evolution lives in `PERFORMANCE_HISTORY.md`. Synthetic micro-benchmarks are history/stress only, not current comparisons.
+- `PERFORMANCE.md` is the concise current real-corpus snapshot (packit vs libdeflate, zippy, miniz_oxide, zip2); historical detail/methodology/evolution lives in `PERFORMANCE_HISTORY.md`. Synthetic micro-benchmarks are history/stress only, not current comparisons. The optional Rust `miniz_oxide` reference helper lives in `benchmarks/miniz_oxide_ref/` (build with `cargo build --release --offline --manifest-path benchmarks/miniz_oxide_ref/Cargo.toml`; `target/` is gitignored).
 - Do not commit build artifacts (`.gitignore` already covers compiled test/bench binaries). `.commandcode/` is local session state and is never committed.
 - Commit only validated states: `nimble test` green (ORC) and the ARC key suites green.
 

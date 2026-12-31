@@ -1,19 +1,22 @@
 # PERFORMANCE.md
 
 Current measured performance snapshot for `packit`. This file is the quick
-comparison of packit with **libdeflate**, **zippy** and **zip2-rs**.
+comparison of packit with **libdeflate**, **zippy**, **miniz_oxide** and
+**zip2-rs**.
 Historical detail, methodology, experiment evolution and reproduction
 notes live in `PERFORMANCE_HISTORY.md`; do not add historical logs here.
 
 ## Environment
 
-Measured 2026-12-18 on Linux x86_64:
+Measured 2026-12-18 (deflate/miniz_oxide comparison refreshed 2026-12-31)
+on Linux x86_64:
 
 - CPU: AMD Ryzen 7 5800H (Zen3), 8 cores / 16 threads, 16 MiB L3 cache
 - RAM: 13 GiB; kernel `7.3.4-arch1-1`
 - Nim 2.2.14, `-d:release --mm:orc`, median of 9 runs unless noted
 - References: system libdeflate 1.26 (opt-in with
-  `-d:packitLibdeflate`), zippy 0.10.20, zip2-rs 2.6.1 (`zip = 2`,
+  `-d:packitLibdeflate`), zippy 0.10.20, miniz_oxide 0.9.1 (Rust helper
+  `benchmarks/miniz_oxide_ref`, `--release`), zip2-rs 2.6.1 (`zip = 2`,
   `--release`), system libzstd 1.5.7
 
 Real corpus: `benchmarks/make_corpus.nim` (>= 8 MB deterministic corpus).
@@ -36,13 +39,16 @@ implementation in that column. L1/L6/L9.
 | Implementation | Deflate compress L1/L6/L9 | Deflate decompress L1/L6/L9 | ZIP write/read L6 |
 |---|---:|---:|---:|
 | libdeflate (reference / `-d:packitLibdeflate`) | 1.00 / **1.00** / **1.00** | **1.00 / 1.00 / 1.00** | **1.00 / 1.00** |
-| packit own codec (default) | 1.10 / 1.12 / 1.13 | 1.13 / 1.14 / 1.13 | - |
-| zippy | **0.66** / 1.60 / 1.18 | 2.10 / 1.95 / 1.91 | - |
+| packit own codec (default) | 1.11 / 1.10 / 1.09 | 1.13 / 1.13 / 1.15 | - |
+| zippy | **0.64** / 1.58 / 1.14 | 2.09 / 1.92 / 1.91 | - |
+| miniz_oxide 0.9.1 | 1.21 / 2.95 / 1.86 | 2.24 / 2.14 / 2.10 | - |
 | zip2-rs | - | - | 2.88 / 2.16 |
 
 ZIP times use packit with the libdeflate backend (`-d:packitLibdeflate`)
 as the libdeflate row. zip2-rs is a ZIP container (no raw-codec row);
-raw-codec benchmarks are packit own, libdeflate and zippy.
+raw-codec benchmarks are packit own, libdeflate, zippy and miniz_oxide.
+miniz_oxide and zippy decompression times include allocating the output
+because their one-shot APIs have no known-size/preallocated variant.
 
 ### Compression efficiency (output bytes / libdeflate bytes)
 
@@ -51,6 +57,7 @@ raw-codec benchmarks are packit own, libdeflate and zippy.
 | libdeflate (reference / `-d:packitLibdeflate`) | **1.000 / 1.000 / 1.000** | **1.000** |
 | packit own codec (default) | **1.000 / 1.000 / 1.000** | - |
 | zippy | 1.122 / 1.050 / 1.059 | - |
+| miniz_oxide 0.9.1 | 1.186 / 1.003 / 1.012 | - |
 | zip2-rs | - | 1.004 |
 
 The own deflate encoder is byte-identical to libdeflate over the 54
@@ -74,10 +81,13 @@ process (Linux `/proc/self/status` VmHWM; packit benchmark prints
 
 Best per axis: **libdeflate** for raw-deflate compression/decompression
 time and decoder memory; **packit own** ties libdeflate for compression
-size and is the fastest pure-Nim codec at L6/L9 (1.12-1.13x vs
-libdeflate), while **zippy** is faster at L1 (0.66x vs 1.10x, but
-produces ~12% larger output); **packit ZIP with libdeflate backend** for
-ZIP write/read time and archive size; **zip2-rs** for ZIP process memory.
+size and is the fastest pure-Nim codec at L6/L9 (1.09-1.10x vs
+libdeflate), while **zippy** is faster at L1 (0.64x vs 1.11x, but
+produces ~12% larger output); **miniz_oxide** is the slowest compressor
+at L6/L9 (2.95x/1.86x) and its one-shot decoder is 2.1-2.2x slower than
+libdeflate, with L6/L9 output close to libdeflate (1.003x/1.012x) but
+~19% larger at L1; **packit ZIP with libdeflate backend** for ZIP
+write/read time and archive size; **zip2-rs** for ZIP process memory.
 
 ## Deflate decompression — real corpus (packit / libdeflate)
 
@@ -87,31 +97,40 @@ preallocated-output conditions as libdeflate (`benchmarks/bench_real_corpus.nim`
 
 | Class | L1 | L6 | L9 |
 |---|---:|---:|---:|
-| text | 1.18x | 1.19x | 1.16x |
-| binary | 1.14x | 1.16x | 1.16x |
-| json-csv | 1.14x | 1.15x | 1.15x |
-| tar | 1.13x | 1.17x | 1.14x |
-| compressed | 1.04x | 1.02x | 1.03x |
-| **overall geo mean** | **1.13x** | **1.14x** | **1.13x** |
+| text | 1.14x | 1.14x | 1.16x |
+| binary | 1.16x | 1.17x | 1.18x |
+| json-csv | 1.13x | 1.12x | 1.17x |
+| tar | 1.12x | 1.13x | 1.14x |
+| compressed | 1.09x | 1.08x | 1.09x |
+| **overall geo mean** | **1.13x** | **1.13x** | **1.15x** |
 
 The direct-fast2 benchmark (`benchmarks/bench_inflate_fast2.nim`, same corpus
-and median 9) measured per class 1.03x-1.20x and overall
-**1.13x / 1.15x / 1.12x** (L1/L6/L9). The 1.6x milestone is met; all
-integrated class cells are <=1.19x and all direct cells <=1.20x on this run
-(text L6 is exactly 1.20x), so the 1.2x meta is at the boundary and is
-**not declared met** per class/ARM. ARM repetition is pending.
+and median 9) measured per class 1.08x-1.17x and overall
+**1.12x / 1.15x / 1.14x** (L1/L6/L9). The 1.6x milestone is met; all
+integrated class cells are <=1.18x and all direct cells <=1.17x on this run,
+so the 1.2x meta is met on this x86_64 run but is **not declared met** until
+ARM repetition (see XZ/ARM notes). ARM repetition is pending.
 
 Zippy reference (whole-buffer pure-Nim API; its timing includes allocating
 the output because it has no known-size/preallocated inflate):
-fast2/zippy was 0.49-0.76x per class and **0.54x / 0.59x / 0.59x overall**
+fast2/zippy was 0.44x-0.78x per class and **0.54x / 0.60x / 0.60x overall**
 (L1/L6/L9); directly against libdeflate on the same real corpus, zippy was
-**2.10x / 1.95x / 1.91x** slower.
+**2.09x / 1.92x / 1.91x** slower.
+
+miniz_oxide reference (`benchmarks/miniz_oxide_ref`, one-shot API; its timing
+also includes allocating the output): fast2/miniz_oxide was 0.47x-0.69x per
+class and **0.50x / 0.54x / 0.54x overall** (L1/L6/L9); directly against
+libdeflate on the same corpus, miniz_oxide was
+**2.24x / 2.14x / 2.10x** slower. The direct benchmark
+(`benchmarks/bench_inflate_direct.nim`, four corpus files at L6) measured
+miniz_oxide at 2.34x-2.48x libdeflate and packit at 1.13x-1.17x.
 
 Reproduce:
 
 ```bash
 nim c -r benchmarks/make_corpus.nim
 nim c -r -d:release --mm:orc --path:src benchmarks/bench_real_corpus.nim
+cargo build --release --offline --manifest-path benchmarks/miniz_oxide_ref/Cargo.toml
 ZIPPY=$(nimble path zippy | head -n1)
 nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" benchmarks/bench_inflate_fast2.nim
 ```
@@ -144,37 +163,38 @@ Covered by `tests/test_inflate_incremental.nim`. Known-size whole-buffer
 fast2 is unchanged (~1.13-1.15x). ARM and the final per-class/meta
 thresholds are pending.
 
-## Deflate compression — real corpus (packit and zippy vs libdeflate)
+## Deflate compression — real corpus (packit, zippy and miniz_oxide vs libdeflate)
 
-Median of 9, release/ORC, same corpus files and levels for all three codecs
+Median of 9, release/ORC, same corpus files and levels for all four codecs
 (`benchmarks/bench_real_codec_compare.nim`), every compression output
 round-trip checked. Cells are ratios against libdeflate (lower is better);
-packit is the pure-Nim codec (`newDeflateCodec`), zippy is 0.10.20.
+packit is the pure-Nim codec (`newDeflateCodec`), zippy is 0.10.20 and
+miniz_oxide is 0.9.1 (Rust helper). Measurements refreshed 2026-12-31.
 
-Time ratio (packit / zippy):
-
-| Class | L1 | L6 | L9 |
-|---|---:|---:|---:|
-| text | 1.06x / 1.06x | 1.12x / 1.71x | 1.12x / 1.09x |
-| binary | 1.10x / 0.79x | 1.11x / 1.90x | 1.13x / 3.02x |
-| json-csv | 1.07x / 1.11x | 1.12x / 1.42x | 1.15x / 0.58x |
-| tar | 1.14x / 1.12x | 1.14x / 1.53x | 1.12x / 1.52x |
-| compressed | 1.19x / 0.07x | 1.13x / 1.66x | 1.13x / 1.62x |
-| **overall geo mean** | **1.10x / 0.66x** | **1.12x / 1.60x** | **1.13x / 1.18x** |
-
-Size ratio (packit / zippy):
+Time ratio (packit / zippy / miniz_oxide):
 
 | Class | L1 | L6 | L9 |
 |---|---:|---:|---:|
-| text | 1.000x / 1.193x | 1.000x / 1.052x | 1.000x / 1.057x |
-| binary | 1.000x / 1.097x | 1.000x / 1.106x | 1.000x / 1.110x |
-| json-csv | 1.000x / 1.137x | 1.000x / 1.056x | 1.000x / 1.076x |
-| tar | 1.000x / 1.177x | 1.000x / 1.032x | 1.000x / 1.039x |
-| compressed | 1.000x / 1.001x | 1.000x / 1.001x | 1.000x / 1.001x |
-| **overall geo mean** | **1.000x / 1.122x** | **1.000x / 1.050x** | **1.000x / 1.059x** |
+| text | 1.21x / 0.95x / 1.27x | 1.07x / 1.73x / 2.99x | 1.10x / 1.07x / 1.95x |
+| binary | 1.10x / 0.80x / 1.19x | 1.10x / 1.95x / 3.85x | 1.10x / 2.96x / 3.01x |
+| json-csv | 1.07x / 1.11x / 1.37x | 1.09x / 1.37x / 2.90x | 1.10x / 0.56x / 1.30x |
+| tar | 1.06x / 1.06x / 1.47x | 1.11x / 1.50x / 2.87x | 1.10x / 1.45x / 1.84x |
+| compressed | 1.17x / 0.07x / 0.76x | 1.13x / 1.61x / 2.36x | 1.01x / 1.54x / 2.22x |
+| **overall geo mean** | **1.11x / 0.64x / 1.21x** | **1.10x / 1.58x / 2.95x** | **1.09x / 1.14x / 1.86x** |
+
+Size ratio (packit / zippy / miniz_oxide):
+
+| Class | L1 | L6 | L9 |
+|---|---:|---:|---:|
+| text | 1.000x / 1.193x / 1.289x | 1.000x / 1.052x / 1.006x | 1.000x / 1.057x / 1.013x |
+| binary | 1.000x / 1.097x / 1.105x | 1.000x / 1.106x / 1.017x | 1.000x / 1.110x / 1.020x |
+| json-csv | 1.000x / 1.137x / 1.224x | 1.000x / 1.056x / 1.001x | 1.000x / 1.076x / 1.018x |
+| tar | 1.000x / 1.177x / 1.302x | 1.000x / 1.032x / 0.993x | 1.000x / 1.039x / 1.004x |
+| compressed | 1.000x / 1.001x / 1.000x | 1.000x / 1.001x / 1.000x | 1.000x / 1.001x / 1.000x |
+| **overall geo mean** | **1.000x / 1.122x / 1.186x** | **1.000x / 1.050x / 1.003x** | **1.000x / 1.059x / 1.012x** |
 
 Compression thresholds are **met** on this corpus: overall time geo mean
-1.10x/1.12x/1.13x (<=1.3x at L6/L9, <=1.5x L1 gate) and size 1.000x
+1.11x/1.10x/1.09x (<=1.3x at L6/L9, <=1.5x L1 gate) and size 1.000x
 (byte-identical to libdeflate). The current encoder is the rewritten
 level-table compressor (`deflate_huff`/`deflate_mf`/`deflate_enc`: fastest,
 greedy and lazy/lazy2 parsers with hash chains / row hash, exact stored /
@@ -182,6 +202,7 @@ fixed / dynamic choice, length-limited Huffman). ARM repetition is pending.
 
 ```bash
 nim c -r benchmarks/make_corpus.nim
+cargo build --release --offline --manifest-path benchmarks/miniz_oxide_ref/Cargo.toml
 ZIPPY=$(nimble path zippy | head -n1)
 nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" benchmarks/bench_real_codec_compare.nim
 ```

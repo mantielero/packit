@@ -1,18 +1,23 @@
-## Real-corpus raw DEFLATE comparison: packit pure vs libdeflate vs zippy.
+## Real-corpus raw DEFLATE comparison: packit pure vs libdeflate vs zippy
+## vs miniz_oxide (Rust reference helper).
 ##
 ## Build the corpus first:  nim c -r benchmarks/make_corpus.nim
+## Build the optional reference helper once:
+##   cargo build --release --offline \
+##     --manifest-path benchmarks/miniz_oxide_ref/Cargo.toml
 ## Run:
 ##   ZIPPY=$(nimble path zippy | head -n1)
 ##   nim c -r -d:release --mm:orc --path:src --path:"$ZIPPY" \
 ##     benchmarks/bench_real_codec_compare.nim
-## Optional CSV:
-##   ... --csv:real_codec.csv
+## Optional CSV / helper path:
+##   ... --csv:real_codec.csv --miniz-bin:/path/to/miniz_oxide_ref
 ##
-## Compression uses the same corpus files and level (1/6/9) for all three
+## Compression uses the same corpus files and levels (1/6/9) for all four
 ## codecs; each compression output is round-trip checked before timing is
 ## trusted. Decompression ratios come from `bench_inflate_fast2.nim` (same
 ## corpus). CRC32 uses the concatenated real corpus bytes.
 import bench_timing
+import miniz_ref
 import std/[strutils, times, os, algorithm, strformat, math, tables]
 import zippy
 import packit/io
@@ -77,14 +82,18 @@ type
   Ratios = object
     packitTime: seq[float]
     zippyTime: seq[float]
+    minizTime: seq[float]
     packitSize: seq[float]
     zippySize: seq[float]
+    minizSize: seq[float]
 
-proc add(a: var Ratios; pt, zt, ps, zs: float) =
+proc add(a: var Ratios; pt, zt, mt, ps, zs, ms: float) =
   a.packitTime.add(pt)
   a.zippyTime.add(zt)
+  a.minizTime.add(mt)
   a.packitSize.add(ps)
   a.zippySize.add(zs)
+  a.minizSize.add(ms)
 
 when isMainModule:
   if not dirExists(CorpusDir):
@@ -95,9 +104,10 @@ when isMainModule:
   files.sort()
 
   let runs = 9
+  let minizExe = resolveMinizRef(parseStrArg("miniz-bin", ""))
   let packitCodec = newDeflateCodec()
   let ldCodec = newLibdeflateCodec()
-  var lines = @["class,file,level,packit_comp_ms,lib_comp_ms,zippy_comp_ms,packit_over_lib_time,zippy_over_lib_time,packit_bytes,lib_bytes,zippy_bytes,packit_over_lib_size,zippy_over_lib_size"]
+  var lines = @["class,file,level,packit_comp_ms,lib_comp_ms,zippy_comp_ms,miniz_comp_ms,packit_over_lib_time,zippy_over_lib_time,miniz_over_lib_time,packit_bytes,lib_bytes,zippy_bytes,miniz_bytes,packit_over_lib_size,zippy_over_lib_size,miniz_over_lib_size"]
   var classRatios = initTable[string, Ratios]()
   var levelRatios: array[3, Ratios]
   var concatCorpus: seq[byte] = @[]
@@ -121,8 +131,11 @@ when isMainModule:
         libOut = ldCodec.compress(data, opts))
       let zippyMs = timeMs(runs, proc() =
         zippyOut = zippyCompress(data, lvl))
+      let minizRes = minizCompress(minizExe, path, lvl, runs)
+      let minizMs = minizRes.ms
+      let minizOutLen = minizRes.outputBytes
 
-      # Correctness: all three outputs must round-trip to the original.
+      # Correctness: all outputs must round-trip to the original.
       var checkBuf = newSeqUninit[byte](data.len)
       doAssert inflateInto(packitOut, checkBuf, uint64 data.len, uint64 data.len) == data.len
       doAssert checkBuf == data
@@ -132,14 +145,16 @@ when isMainModule:
 
       let pt = if libMs > 0.0: packitMs / libMs else: 0.0
       let zt = if libMs > 0.0: zippyMs / libMs else: 0.0
+      let mt = if libMs > 0.0: minizMs / libMs else: 0.0
       let ps = if libOut.len > 0: float(packitOut.len) / float(libOut.len) else: 0.0
       let zs = if libOut.len > 0: float(zippyOut.len) / float(libOut.len) else: 0.0
+      let ms = if libOut.len > 0: float(minizOutLen) / float(libOut.len) else: 0.0
       let key = cls & ":" & $lvl
       if not classRatios.hasKey(key): classRatios[key] = Ratios()
-      classRatios[key].add(pt, zt, ps, zs)
-      levelRatios[li].add(pt, zt, ps, zs)
-      echo fmt"{name:<18} L{lvl} packit={packitMs:7.3f} ms libdeflate={libMs:7.3f} ms zippy={zippyMs:7.3f} ms  packit/lib={pt:5.2f}x zippy/lib={zt:5.2f}x  size packit/lib={ps:5.3f}x zippy/lib={zs:5.3f}x"
-      lines.add(fmt"{cls},{name},{lvl},{packitMs:.4f},{libMs:.4f},{zippyMs:.4f},{pt:.4f},{zt:.4f},{packitOut.len},{libOut.len},{zippyOut.len},{ps:.4f},{zs:.4f}")
+      classRatios[key].add(pt, zt, mt, ps, zs, ms)
+      levelRatios[li].add(pt, zt, mt, ps, zs, ms)
+      echo fmt"{name:<18} L{lvl} packit={packitMs:7.3f} ms libdeflate={libMs:7.3f} ms zippy={zippyMs:7.3f} ms miniz_oxide={minizMs:7.3f} ms  packit/lib={pt:5.2f}x zippy/lib={zt:5.2f}x miniz/lib={mt:5.2f}x  size packit/lib={ps:5.3f}x zippy/lib={zs:5.3f}x miniz/lib={ms:5.3f}x"
+      lines.add(fmt"{cls},{name},{lvl},{packitMs:.4f},{libMs:.4f},{zippyMs:.4f},{minizMs:.4f},{pt:.4f},{zt:.4f},{mt:.4f},{packitOut.len},{libOut.len},{zippyOut.len},{minizOutLen},{ps:.4f},{zs:.4f},{ms:.4f}")
 
   echo "--- compression per class (geometric mean vs libdeflate) ---"
   let classOrder = ["text", "binary", "json-csv", "tar", "compressed"]
@@ -150,15 +165,17 @@ when isMainModule:
       let a = classRatios[key]
       let pT = geoMean(a.packitTime)
       let zT = geoMean(a.zippyTime)
+      let mT = geoMean(a.minizTime)
       let pS = geoMean(a.packitSize)
       let zS = geoMean(a.zippySize)
-      echo fmt"[{cls:<10}] L{lvl} time packit/lib={pT:5.2f}x zippy/lib={zT:5.2f}x  size packit/lib={pS:5.3f}x zippy/lib={zS:5.3f}x"
-      lines.add(fmt"{cls},ALL,{lvl},,,,{pT:.4f},{zT:.4f},,,,{pS:.4f},{zS:.4f}")
+      let mS = geoMean(a.minizSize)
+      echo fmt"[{cls:<10}] L{lvl} time packit/lib={pT:5.2f}x zippy/lib={zT:5.2f}x miniz/lib={mT:5.2f}x  size packit/lib={pS:5.3f}x zippy/lib={zS:5.3f}x miniz/lib={mS:5.3f}x"
+      lines.add(fmt"{cls},ALL,{lvl},,,,,{pT:.4f},{zT:.4f},{mT:.4f},,,,,{pS:.4f},{zS:.4f},{mS:.4f}")
   echo "--- compression overall (geometric mean of per-file ratios) ---"
   for li, lvl in [1, 6, 9]:
     let a = levelRatios[li]
-    echo fmt"ALL L{lvl} time packit/lib={geoMean(a.packitTime):5.2f}x zippy/lib={geoMean(a.zippyTime):5.2f}x  size packit/lib={geoMean(a.packitSize):5.3f}x zippy/lib={geoMean(a.zippySize):5.3f}x"
-    lines.add(fmt"ALL,ALL,{lvl},,,,{geoMean(a.packitTime):.4f},{geoMean(a.zippyTime):.4f},,,,{geoMean(a.packitSize):.4f},{geoMean(a.zippySize):.4f}")
+    echo fmt"ALL L{lvl} time packit/lib={geoMean(a.packitTime):5.2f}x zippy/lib={geoMean(a.zippyTime):5.2f}x miniz/lib={geoMean(a.minizTime):5.2f}x  size packit/lib={geoMean(a.packitSize):5.3f}x zippy/lib={geoMean(a.zippySize):5.3f}x miniz/lib={geoMean(a.minizSize):5.3f}x"
+    lines.add(fmt"ALL,ALL,{lvl},,,,,{geoMean(a.packitTime):.4f},{geoMean(a.zippyTime):.4f},{geoMean(a.minizTime):.4f},,,,,{geoMean(a.packitSize):.4f},{geoMean(a.zippySize):.4f},{geoMean(a.minizSize):.4f}")
 
   # CRC32 over the concatenated real corpus.
   var sinkA, sinkB: uint32
@@ -167,7 +184,9 @@ when isMainModule:
   doAssert sinkA == sinkB
   let crcRatio = if libCrcMs > 0.0: packitCrcMs / libCrcMs else: 0.0
   echo fmt"CRC32 real corpus ({concatCorpus.len} bytes): packit={packitCrcMs:.3f} ms libdeflate={libCrcMs:.3f} ms ratio={crcRatio:.2f}x"
-  lines.add(fmt"CRC32,ALL,0,{packitCrcMs:.4f},{libCrcMs:.4f},,{crcRatio:.4f},,,,,,")
+  lines.add(@["CRC32", "ALL", "0", fmt"{packitCrcMs:.4f}",
+             fmt"{libCrcMs:.4f}", "", "", fmt"{crcRatio:.4f}", "", "", "",
+             "", "", "", "", "", ""].join(","))
 
   let csvPath = parseStrArg("csv", "")
   if csvPath.len > 0:
