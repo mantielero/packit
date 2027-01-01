@@ -359,7 +359,7 @@ nim c -r -d:release --mm:orc --path:src benchmarks/bench_xz_compare.nim
 
 ## XZ / LZMA2 — real corpus vs liblzma
 
-Measured 2026-12-30 on the same Linux x86_64 host with release/ORC and
+Measured 2027-01-01 on the same Linux x86_64 host with release/ORC and
 isolated-process medians (3 compression / 5 decompression runs), comparing
 `packit`'s own pure-Nim XZ codec with liblzma 5.8.5 (Python `lzma` preset
 levels 1/6/9, CRC64 check) on the 5-file real corpus. Ratios are
@@ -369,19 +369,24 @@ verified. Run with `benchmarks/bench_xz_compare.nim --gate`.
 
 | Level | Compress time | Compress size | Decompress time | Decompress mem delta |
 |---|---:|---:|---:|---:|
-| 1 | 1.37x | 1.019x | 1.31x | 0.30x |
-| 6 | 1.43x | 1.017x | 1.40x | 0.20x |
-| 9 | 1.09x | 1.017x | 1.27x | 0.30x |
+| 1 | 1.11x (repeat 1.05-1.06x) | 1.020x | 1.25x | 0.26x |
+| 6 | 1.40x | 1.017x | 1.32x | 0.23x |
+| 9 | 1.04x | 1.017x | 1.19x | 0.31x |
 
 The joint compression gate (time <=1.5x and size <=1.05x at L1 / <=1.02x at
-L6/L9) and decompression time gate (<=1.5x) pass on this host (X0-X2). The
-decoder memory target (<=dictionary + 4 MiB) is met; the encoder uses more
-process memory than liblzma because of its BT4 tree links. X3 opt-in block
-parallelism (X3) and CRC64/SHA-256 hardware acceleration (X4) are
-implemented (figures below); X5 integrations are complete (streaming
-`.tar.xz`, block index metadata API, ZIP method decision) and X6
-robustness/fixtures/differential validation are complete, while X7 ARM
-validation remains pending (no ARM host available); see `XZ_PLAN.md`.
+L6/L9) and decompression time gate (<=1.5x) pass on this host (X0-X2).
+Level 1 compressed bytes are byte-identical to the X2 baseline after the
+2027-01-01 output-preserving fast-mode follow-up; callgrind compression-only
+instructions dropped 811.2M -> 665.7M (-18.0%) on `binary.bin` and
+6.879B -> 5.303B (-22.9%) on `text.nim.md`. The decoder memory target
+(<=dictionary + 4 MiB) is met; the encoder uses more process memory than
+liblzma because of its BT4 tree links. X3 opt-in block parallelism and
+CRC64/SHA-256 hardware acceleration (X4) are implemented (figures below);
+X5 integrations are complete (streaming `.tar.xz`, block index metadata API,
+ZIP method decision) and X6 robustness/fixtures/differential validation are
+complete (the differential CLI suite probes `xz --riscv` and skips only
+RISC-V CLI cases on older XZ Utils), while X7 ARM validation remains
+pending (no ARM host available); see `XZ_PLAN.md`.
 
 ```bash
 nim c -r benchmarks/make_corpus.nim

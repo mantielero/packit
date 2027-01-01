@@ -98,24 +98,24 @@ proc encodeXzBlock*(input: openArray[byte]; filters: openArray[XzFilter];
     if filtered.len > 0:
       let compressed = lzma2.compressChunk(filtered)
       if compressed.len > 0:
-        body.add(compressed)
+        body.appendBytes(compressed)
     off += take
   let tail = chain.finish()
   if tail.len > 0:
     let compressedTail = lzma2.compressChunk(tail)
     if compressedTail.len > 0:
-      body.add(compressedTail)
+      body.appendBytes(compressedTail)
   let endMarker = lzma2.finish()
   if endMarker.len > 0:
-    body.add(endMarker)
+    body.appendBytes(endMarker)
 
   let compressedBytes = uint64(body.len)
   let pad = (4'u64 - (compressedBytes and 3'u64)) and 3'u64
   let checkSize = xzCheckSize(checkId)
   result.bytes = newSeqOfCap[byte](header.len + body.len + int(pad) + checkSize)
-  result.bytes.add(header)
+  result.bytes.appendBytes(header)
   if body.len > 0:
-    result.bytes.add(body)
+    result.bytes.appendBytes(body)
   if pad > 0'u64:
     result.bytes.add(newSeq[byte](int(pad)))
   if checkSize > 0:
@@ -225,7 +225,7 @@ proc write*(w: var XzStreamWriter; input: openArray[byte]) =
     let take = int(min(remaining, min(space, uint64(roomInChunk))))
     if take <= 0:
       raise packitCodec("XZ writer made no progress")
-    w.pending.add(input.toOpenArray(off, off + take - 1))
+    w.pending.appendBytes(input.toOpenArray(off, off + take - 1))
     off += take
     if w.pending.len == XzEncodeChunkSize:
       w.flushPendingChunk()

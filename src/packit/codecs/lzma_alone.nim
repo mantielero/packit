@@ -96,7 +96,7 @@ proc write*(w: var LzmaStreamWriter; data: openArray[byte]) =
   while off < data.len:
     let room = LzmaStreamChunkSize - w.pending.len
     let take = min(room, data.len - off)
-    w.pending.add(data.toOpenArray(off, off + take - 1))
+    w.pending.appendBytes(data.toOpenArray(off, off + take - 1))
     inc off, take
     w.totalInput += uint64(take)
     if w.pending.len == LzmaStreamChunkSize:

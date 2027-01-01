@@ -342,8 +342,7 @@ type
     dist: uint32
     repIndex: int
 
-proc computeFastChoice(matchLen: int;
-                       distPtr: ptr UncheckedArray[uint32];
+proc computeFastChoice(match: MatchResult;
                        repLens: array[4, int]): FastChoice {.inline.} =
   var bestRep = -1
   var bestRepLen = 0
@@ -352,31 +351,22 @@ proc computeFastChoice(matchLen: int;
       bestRepLen = repLens[r]
       bestRep = r
   result.length = 1
-  if bestRepLen >= 2 and bestRepLen >= matchLen:
+  if bestRepLen >= 2 and bestRepLen >= match.length:
     result.kind = 2'u8
     result.length = bestRepLen
     result.repIndex = bestRep
-  elif matchLen >= 2 and
-      not (matchLen == 2 and distPtr[2] > 256'u32):
-    let d = distPtr[matchLen]
-    if d != 0'u32:
+  elif match.length >= 2 and
+      not (match.length == 2 and match.distance > 256'u32):
+    if match.distance != 0'u32:
       result.kind = 3'u8
-      result.length = matchLen
-      result.dist = d
+      result.length = match.length
+      result.dist = match.distance
   if result.kind == 0'u8 and bestRepLen >= 2:
     result.kind = 2'u8
     result.length = bestRepLen
     result.repIndex = bestRep
   if result.kind == 0'u8 and repLens[0] >= 1:
     result.kind = 1'u8
-
-proc fillRepLens(mf: LzmaMatchFinder; inputPtr, ringPtr: ptr UncheckedArray[byte];
-                 inputLen, li, maxLen: int; reps: array[4, uint32];
-                 repLens: var array[4, int]) {.inline.} =
-  for r in 0 .. 3:
-    let dist = uint64(reps[r]) + 1'u64
-    repLens[r] = mf.matchLengthAt(inputPtr, ringPtr, inputLen, li, dist,
-                                  maxLen)
 
 proc encodeFastRange(enc: var LzmaEncoder; rc: var RangeEncoder;
                       input: openArray[byte]; maxCompressed: int) =
@@ -390,7 +380,6 @@ proc encodeFastRange(enc: var LzmaEncoder; rc: var RangeEncoder;
   let pb = enc.model.probs.pb
   let pbMask = int64((1 shl pb) - 1)
   let niceLen = enc.mf.niceLen
-  var distForLen: array[LzmaMatchMaxLen + 1, uint32]
   var repLens: array[4, int]
   var li = 0
   let inputPtr = cast[ptr UncheckedArray[byte]](unsafeAddr input[0])
@@ -403,27 +392,20 @@ proc encodeFastRange(enc: var LzmaEncoder; rc: var RangeEncoder;
     var curReps = [enc.model.rep0, enc.model.rep1, enc.model.rep2,
                    enc.model.rep3]
     if not haveCur:
-      let matchLen = enc.mf.findMatches(input, li, maxLen, distForLen)
-      fillRepLens(enc.mf, inputPtr, ringPtr, inputLen, li, maxLen, curReps,
-                  repLens)
-      curChoice = computeFastChoice(matchLen,
-                                    cast[ptr UncheckedArray[uint32]](
-                                      addr distForLen[0]),
-                                    repLens)
+      let match = enc.mf.findBestMatch(input, li, maxLen)
+      enc.mf.matchLensForReps(inputPtr, ringPtr, inputLen, li, maxLen,
+                              curReps, repLens)
+      curChoice = computeFastChoice(match, repLens)
     var deferLiteral = false
     var nextChoice: FastChoice
     if curChoice.kind >= 2'u8 and curChoice.length < niceLen and
         li + 1 < inputLen:
       let nextLi = li + 1
       let nextMaxLen = min(LzmaMatchMaxLen, inputLen - nextLi)
-      let nextMatchLen = enc.mf.findMatches(input, nextLi, nextMaxLen,
-                                            distForLen)
-      fillRepLens(enc.mf, inputPtr, ringPtr, inputLen, nextLi, nextMaxLen,
-                  curReps, repLens)
-      nextChoice = computeFastChoice(nextMatchLen,
-                                     cast[ptr UncheckedArray[uint32]](
-                                       addr distForLen[0]),
-                                     repLens)
+      let nextMatch = enc.mf.findBestMatch(input, nextLi, nextMaxLen)
+      enc.mf.matchLensForReps(inputPtr, ringPtr, inputLen, nextLi,
+                              nextMaxLen, curReps, repLens)
+      nextChoice = computeFastChoice(nextMatch, repLens)
       if nextChoice.kind >= 2'u8 and
           nextChoice.length > curChoice.length + 1:
         deferLiteral = true

@@ -266,6 +266,15 @@ proc crc32Finish*(c: uint32): uint32 {.inline.} =
 
 # --- Stream helpers ---
 
+proc appendBytes*(dest: var seq[byte]; src: openArray[byte]) {.inline.} =
+  ## Append ``src`` to ``dest`` with one length update and bulk copy.
+  ## ``src`` must not alias ``dest``.
+  if src.len == 0:
+    return
+  let oldLen = dest.len
+  dest.setLen(oldLen + src.len)
+  copyMem(addr dest[oldLen], unsafeAddr src[0], src.len)
+
 proc readAllBytes*(s: Stream): seq[byte] =
   ## Read all remaining bytes from a std/streams Stream.
   if s.isNil:

@@ -7,6 +7,7 @@
 ## Dictionary and model state persist across chunks per the LZMA2 format.
 
 import ../errors
+import ../io
 import ./lzma_enc
 
 const
@@ -55,8 +56,7 @@ proc emitUncompressedChunk(enc: var Lzma2Encoder; piece: openArray[byte];
   outp.add(control)
   outp.add(byte((sizeMinus1 shr 8) and 0xFF'u32))
   outp.add(byte(sizeMinus1 and 0xFF'u32))
-  for b in piece:
-    outp.add(b)
+  outp.appendBytes(piece)
 
 proc emitCompressedChunk(enc: var Lzma2Encoder; slice: openArray[byte];
                          raw: openArray[byte]; outp: var seq[byte]) =
@@ -88,8 +88,7 @@ proc emitCompressedChunk(enc: var Lzma2Encoder; slice: openArray[byte];
   outp.add(byte(cMinus1 and 0xFF'u64))
   if includeProps:
     outp.add(enc.lzma.propsByte)
-  for b in raw:
-    outp.add(b)
+  outp.appendBytes(raw)
 
 proc compressChunk*(enc: var Lzma2Encoder; input: openArray[byte]): seq[byte] =
   ## Encode all bytes of ``input`` as one or more LZMA2 chunks.

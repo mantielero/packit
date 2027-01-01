@@ -1,6 +1,6 @@
 # packit status
 
-Last updated: 2026-12-30
+Last updated: 2027-01-01
 
 This file tracks roadmap progress. See `AGENTS.md` for the phases and
 `README.md` for user-facing capabilities.
@@ -274,6 +274,14 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
       target size <=1.02x L6/L9 and <=1.05x L1 with time <=1.5x). 2026-12-30
       release/ORC real corpus: comp time 1.37x/1.43x/1.09x, size
       1.019x/1.017x/1.017x at L1/L6/L9; all joint gates OK on x86_64.
+      The 2027-01-01 output-preserving level-1 fast-mode follow-up
+      (`hcFindBest`/`hcInsertRange`/`matchLensForReps`, bulk appends and
+      inlined range-coder ops) kept compressed bytes byte-identical and
+      measured comp time 1.11x (repeat 1.05-1.06x), size 1.020x, dec time
+      1.25x at L1; full L1/L6/L9 gate OK (L6 1.40x/1.017x/1.32x, L9
+      1.04x/1.017x/1.19x). Callgrind compression-only instructions dropped
+      -18.0% (binary) / -22.9% (text); full ORC, ARC key suites and threaded
+      XZ parallel tests green.
 - [x] X3 parallel block encoding/decoding (`XzOptions.workers` /
       `XzDecodeOptions.workers`, default 0 = sequential; requires
       `--threads:on`, sequential fallback otherwise). 2026-12-30 pinned to 4
@@ -307,7 +315,10 @@ Precedence: libdeflate > zippy > pure; `-d:packitPure` is a legacy no-op.
       RISC-V fixtures (`filters_riscv_sha256_start.xz`,
       `filters_riscv_delta_start.xz`), unsupported-feature fixtures (Check ID
       2, unknown filter ID `0x0C`) raising structured `PackitUnsupportedError`,
-      and `tests/data/xz/README.md` provenance; full ORC, ARC and threads green
+      and `tests/data/xz/README.md` provenance. `test_xz_robustness` probes
+      `xz --riscv` support and skips only those CLI comparisons on older XZ
+      Utils (validated with a simulated 5.4.5 wrapper); packit-only RISC-V
+      fixture coverage still runs. Full ORC, ARC and threads green
 - [ ] X7 ARM64 benchmark/test run (no ARM host available in this environment)
 
 ## Known limitations

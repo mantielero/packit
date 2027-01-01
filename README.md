@@ -151,7 +151,9 @@ notes are in `AGENTS.md`.
   (including recent-xz RISC-V start-offset/multi-block and synthesized
   unsupported Check ID/filter fixtures) for interop/regression tests;
   bidirectional `xz` CLI differential fuzzing and limit regressions in
-  `tests/test_xz_robustness.nim`
+  `tests/test_xz_robustness.nim` (the suite probes `xz --riscv` support and
+  skips only those CLI comparisons on older XZ Utils such as 5.4.5, while
+  packit-only RISC-V fixture coverage still runs)
 
 ### Performance status (x86_64, 2026-12-18)
 

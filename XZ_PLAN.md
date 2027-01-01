@@ -173,10 +173,11 @@ commit `cbaee71`.
 | X0 measurements | Done | `benchmarks/bench_xz_compare.nim` + `benchmarks/bench_xz_liblzma.py` (same CSV schema, real corpus, levels 1/6/9, isolated processes for `VmHWM` minus data-only baseline, per-file + geometric-mean ratios, joint time/size gate). |
 | X1 fast decoder | Done on x86_64 (ARM pending) | `lzma_dec_core.nim` shared chunk core with memory/ring writers, local range-coder state, branchless bit decode, overlap-safe match copies and direct-to-output dictionary; footer/index output-size preallocation; pointer/slicing-by-8 `crc64Feed`. 2026-12-29 release/ORC real corpus: decompress time geo mean **1.43x/1.34x/1.18x** (L1/L6/L9) vs X0 3.35x/3.70x/3.30x; dec mem delta **0.25x/0.24x/0.32x** of liblzma; L6 `text.nim.md` 216 KB vs liblzma 12,544 KB. Stretch 1.25x not met at L1/L6; compression-size gate remains X2. Key suites green ORC release + ARC debug; differential fuzz vs `xz` CLI (62 valid streams with all checks/filters, concatenation/padding, 500 mutations/truncations). |
 | X2 encoder ratio | Done on x86_64 (ARM pending) | BT4 binary-tree + hash2/hash3 Pareto match finder (`lzma_mf.nim`), forward-DP optimal parser with epoch stamps/rate-limited prices (`lzma_enc_opt.nim`), shared model/symbol emitters (`lzma_enc_base.nim`), price tables (`lzma_price.nim`), and a lazy fast parser for level 1. 2026-12-30 release/ORC official gate: comp time geo mean **1.37x/1.43x/1.09x**, comp size geo mean **1.019x/1.017x/1.017x** (L1/L6/L9), all joint time/size gates OK. Key suites green ORC release + ARC debug; full `nimble test` ORC green. |
+| X2 L1 follow-up | Done on x86_64 (ARM pending) | Output-preserving fast-mode refactor: `hcFindBest` returns only the best match/distance instead of filling `distForLen`, `hcInsertRange`/`ensureInserted` insert ranges in bulk, `matchLensForReps` avoids temporary tables, `finishChunk` copies the ring tail in at most two bulk copies, `appendBytes` replaces byte loops in LZMA2/XZ/LZMA output, and range-coder bit/direct/shift operations are inlined under documented `{.push checks: off.}` sections. 2027-01-01 release/ORC official gate: L1 comp time geo mean **1.11x** (repeat runs 1.05-1.06x under lighter load; per-file 1.02-1.23x), comp size **1.020x** (max 1.049x), dec time **1.25x**; full L1/L6/L9 gate OK (L6 1.40x/1.017x/1.32x, L9 1.04x/1.017x/1.19x). Compressed bytes are byte-identical to the X2 baseline on all 5 corpus files. Callgrind `--mode:comp --level:1 --runs:1`: binary 811.2M -> 665.7M instructions (-18.0%), text 6.879B -> 5.303B (-22.9%). Full ORC `nimble test`, ARC XZ/LZMA key suites, and threaded XZ parallel tests green. |
 | X3 block parallelism | Done on x86_64 (ARM pending) | Opt-in `XzOptions.workers` / `XzDecodeOptions.workers` (`xz_parallel*.nim`): whole-buffer and bounded-wave streaming block encoding, non-destructive footer/index scan plus concurrent per-block memory decoding into disjoint preallocated output slices, sequential fallback for unsupported structure/limits/no threads, structured worker error propagation. 2026-12-30 release/ORC `--threads:on`, 32 MiB payload, 8 MiB blocks, 4 workers pinned to 4 physical cores, median 7 runs: L1/L6/L9 encode **2.98x/3.32x/3.08x**, decode **3.69x/3.70x/3.62x**; compressed bytes byte-identical to sequential. L1 encode is marginally below 3x because the host scales clocks down when 4 cores run concurrently (single 8 MiB block 387 ms alone vs ~500 ms on 4 busy cores); repeated runs ranged 2.93-3.36x. `tests/test_xz_parallel.nim` green ORC + ARC, threads on/off; full `nimble test` ORC green. |
 | X4 CRC64/SHA-256 acceleration | Done on x86_64 (ARM pending) | Runtime-detected CLMUL CRC64 (`crc64_fast.nim`, PCLMULQDQ + SSSE3/SSE4.1 folding) and SHA-NI SHA-256 (`sha256_fast.nim`, `sha256rnds2`/`sha256msg1`/`sha256msg2`) with portable fallbacks. 2026-12-30 release/ORC real corpus, median 9 runs: CRC64 **0.965x** liblzma `lzma_crc64` (scalar baseline 6.945x, gate <=1.3x met), SHA-256 **0.998x** Python `hashlib` (scalar baseline 8.493x); every digest matched. `perf stat` 8 MiB text: CRC64 35.0M -> 3.96M instructions, SHA-256 752.9M -> 20.9M instructions. `tests/test_xz_checks_hw.nim` differential oracle tests green ORC/ARC/debug/release + clang; full `nimble test` ORC green. |
 | X5 integrations | Done | Bounded-memory streaming `.tar.xz` writer (`newTarXzFileWriter` feeds tar headers/padded payloads into `XzStreamWriter` and finishes on `close`): 2026-12-31 release/ORC 32 MiB entry, fresh-process `VmHWM` 24,248 KB vs 186,804 KB for the old buffered path, byte-identical output. Public `xzStreamInfo` (`xz_index.nim`) parses/validates stream headers, block headers, index, footer, concatenation and 4-byte padding without decoding, exposing `XzBlockInfo` offsets/sizes/filters/checks; `test_xz_index.nim` checks valid streams, every truncation, CRC/padding/index mismatches and malformed records with structured errors. ZIP methods 14/95 are explicitly rejected on read (`PackitUnsupportedError` naming the method) and remain top-level-stream-only; `tests/test_tar.nim`/`test_xz_index.nim` cover streaming, cleanup on invalid options and ZIP decision; full ORC suite, ARC key suites and threads on/off green. |
-| X6 robustness | Done | Added `tests/test_xz_robustness.nim`: bidirectional differential validation against `xz` CLI 5.8.5 for encoder output and CLI-generated streams (levels/checks/multi-block/Delta+BCJ+RISC-V start offsets/concatenation), deterministic mutation/truncation/insert/delete differential fuzz over three base streams (including valid base/padding/concatenation cases; accepted/rejected outcomes and bytes must match `xz -dc`), RISC-V 5.6+ fixtures (`filters_riscv_sha256_start.xz` 3-block SHA-256 start=12 and `filters_riscv_delta_start.xz` CRC32 start=4 + Delta dist=8) covered in `test_xz_decoder`/metadata checks, and synthesized unsupported Check ID 2 / unknown filter ID `0x0C` fixtures raising structured `PackitUnsupportedError` while `xz -t` fails. Added limit regressions: forged 1 TiB index uncompressed size rejected without preallocation, exact/overflow `maxDecompressedSize`, `maxCompressionRatio` and dictionary `maxMemoryUsage` checked across memory/`Stream`/sink decode paths. Added fixture provenance/regeneration docs in `tests/data/xz/README.md`; full ORC, ARC and threads validation green. |
+| X6 robustness | Done | Added `tests/test_xz_robustness.nim`: bidirectional differential validation against `xz` CLI 5.8.5 for encoder output and CLI-generated streams (levels/checks/multi-block/Delta+BCJ+RISC-V start offsets/concatenation), deterministic mutation/truncation/insert/delete differential fuzz over three base streams (including valid base/padding/concatenation cases; accepted/rejected outcomes and bytes must match `xz -dc`), RISC-V 5.6+ fixtures (`filters_riscv_sha256_start.xz` 3-block SHA-256 start=12 and `filters_riscv_delta_start.xz` CRC32 start=4 + Delta dist=8) covered in `test_xz_decoder`/metadata checks, and synthesized unsupported Check ID 2 / unknown filter ID `0x0C` fixtures raising structured `PackitUnsupportedError` while `xz -t` fails. A `xzSupportsRiscv` probe (`xz --riscv=start=4`) lets the CLI differential cases skip only RISC-V commands on older XZ Utils such as 5.4.5, while packit-only fixture/fuzz coverage still runs. Added limit regressions: forged 1 TiB index uncompressed size rejected without preallocation, exact/overflow `maxDecompressedSize`, `maxCompressionRatio` and dictionary `maxMemoryUsage` checked across memory/`Stream`/sink decode paths. Added fixture provenance/regeneration docs in `tests/data/xz/README.md`; full ORC, ARC and threads validation green. |
 | X7 ARM | Pending | x86_64 only so far; no ARM host/emulator available in this environment, so ARM benchmark/test repetition cannot be claimed. |
 
 ### X0 measured baseline (2026-12-29)
@@ -301,6 +302,48 @@ Implementation notes:
   bounded indices, pointers and candidate positions; no global danger flag
   is used.
 
+
+### X2 level-1 compression follow-up (2027-01-01)
+
+Same corpus, host, release/ORC and isolated-process methodology as X0/X2.
+The follow-up keeps the level-1 parser decisions and compressed bytes
+unchanged; only the fast match-finder path, ring tail copies, range-coder
+emission and output appends were optimized.
+
+| Level | Compress time (X2 -> follow-up) | Compress size | Decompress time | Gate |
+|---|---:|---:|---:|---|
+| 1 | 1.37x -> **1.11x** (repeat 1.05-1.06x) | 1.020x (unchanged bytes) | 1.25x | OK |
+| 6 | 1.43x -> 1.40x | 1.017x | 1.32x | OK |
+| 9 | 1.09x -> 1.04x | 1.017x | 1.19x | OK |
+
+Per-file L1 compression time was 1.02-1.23x and compressed size 0.985-1.049x
+(all within the 1.05x L1 size limit). Every compressed output matched the
+X2 baseline byte-for-byte and round-tripped through `xz -dc`. Callgrind on
+the compression-only mode (`--mode:comp --level:1 --runs:1`, release with
+`--debugger:native`) dropped from 811,229,301 to 665,653,567 instructions on
+`binary.bin` (-18.0%) and from 6,879,295,658 to 5,303,448,280 on
+`text.nim.md` (-22.9%).
+
+Implementation notes:
+
+- `codecs/lzma_mf.nim`: `hcFindBest` searches the same hash2/hash3/HC4
+  candidates in the same newest-to-oldest tie order as `hcProcess` but returns
+  only the selected length and distance; the chain length is capped to
+  `min(niceLen, maxLenLimit)` so arbitrary callers keep `findMatches`
+  semantics. `hcInsertRange` performs bulk fast-mode insertion with the same
+  hash/prev validity bounds, `matchLensForReps` validates each repeat
+  distance before comparing, and `finishChunk` copies the circular ring tail
+  with at most two masked contiguous `copyMem` calls.
+- `codecs/io.nim`: `appendBytes` performs one `setLen` and one `copyMem` for
+  non-aliasing byte-array appends; `lzma2_enc.nim`, `xz_enc.nim` and
+  `lzma_alone.nim` use it for chunk/header/body emission while preserving all
+  existing size limits and validation before output.
+- `codecs/lzma_range.nim` / `codecs/lzma_enc_base.nim`: `encodeBit`,
+  `encodeDirectBits` and `shiftLow` are inlined and the internal
+  symbol-emitter block uses `{.push checks: off.}` with an explicit safety
+  proof covering model indices, lengths, distances and sequence bounds.
+- A chain-first candidate-order variant was measured ~4% fewer instructions
+  but changed output on `data.csv`/`text.nim.md`; it was not selected.
 
 ### X3 measured block parallelism (2026-12-30)
 

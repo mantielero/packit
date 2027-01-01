@@ -457,6 +457,182 @@ proc btProcess(mf: var LzmaMatchFinder; input: openArray[byte];
   else:
     result = 0
 
+proc hcInsertRange(mf: var LzmaMatchFinder; input: openArray[byte];
+                   start, upto: int) =
+  ## Insert positions [start, upto) into the fast-mode hash2/hash3/hash4
+  ## tables. Safety: callers provide 0 <= start <= upto <= input.len; invalid
+  ## ranges are ignored. Hash indices are bounded by the power-of-two tables,
+  ## ring slots are masked, and ``prev`` stores only validated distances
+  ## within ``windowSize``. Positions with fewer than four bytes left update
+  ## only the shorter hash tables, matching single-position insertion.
+  let inputLen = input.len
+  if inputLen == 0 or start < 0 or upto > inputLen or start >= upto:
+    return
+  let inputPtr = cast[ptr UncheckedArray[byte]](unsafeAddr input[0])
+  let ringMask = mf.ringMask
+  let windowSize = int64(mf.windowSize)
+  let niceLen = mf.niceLen
+  let hashBits = mf.hashBits
+  var p = start
+  var cur = mf.chunkStart + int64(start)
+  var slot = int(cur and int64(ringMask))
+  let mainEnd = min(upto, max(start, inputLen - 3))
+  while p < mainEnd:
+    let w = load32LE(inputPtr, p)
+    let nextPos = cur + 1'i64
+    mf.hash2[int(w and 0xFFFF'u32)] = nextPos
+    mf.hash3[int(((w and 0xFFFFFF'u32) * 2654435761'u32) shr
+                 (32 - LzmaHash3Bits))] = nextPos
+    if niceLen >= 4:
+      let h = int((w * 2654435761'u32) shr (32 - hashBits))
+      let headRaw = mf.head[h]
+      var oldDelta = 0'u32
+      if headRaw > 0'i64:
+        let cand = headRaw - 1'i64
+        if cand < cur and cur - cand <= windowSize:
+          oldDelta = uint32(cur - cand)
+      mf.head[h] = nextPos
+      mf.prev[slot] = oldDelta
+    inc p
+    inc cur
+    slot = (slot + 1) and ringMask
+  while p < upto:
+    let rem = inputLen - p
+    let nextPos = cur + 1'i64
+    if rem >= 2:
+      mf.hash2[int(load16LE(inputPtr, p))] = nextPos
+    if rem >= 3:
+      mf.hash3[int(((load16LE(inputPtr, p) or
+                     (uint32(inputPtr[p + 2]) shl 16)) *
+                    2654435761'u32) shr (32 - LzmaHash3Bits))] = nextPos
+    inc p
+    inc cur
+
+proc hcInsert(mf: var LzmaMatchFinder; input: openArray[byte];
+              li: int) {.inline.} =
+  ## Insert one position into the fast-mode hash tables.
+  if li < 0 or li >= input.len:
+    return
+  mf.hcInsertRange(input, li, li + 1)
+
+proc hcFindBest(mf: var LzmaMatchFinder; input: openArray[byte];
+                li: int; maxLenLimit: int): MatchResult =
+  ## Fast-mode HC4 search returning only the longest match and its closest
+  ## distance, without filling the full Pareto frontier. Same candidates and
+  ## tie order as ``hcProcess`` (hash2, hash3, then the hash4 chain newest to
+  ## oldest), so the selected match equals ``distForLen[result]``.
+  ## Safety mirrors ``hcProcess``: positions, offsets, hash indices and chain
+  ## links are validated/bounded; all candidates lie in the bounded window.
+  let inputLen = input.len
+  if li < 0 or li >= inputLen:
+    return
+  let remaining = inputLen - li
+  let treeLimit = min(mf.niceLen, remaining)
+  let fullMax = min(maxLenLimit, min(LzmaMatchMaxLen, remaining))
+  let inputPtr = cast[ptr UncheckedArray[byte]](unsafeAddr input[0])
+  let ringPtr = cast[ptr UncheckedArray[byte]](addr mf.ring[0])
+  let cur = mf.chunkStart + int64(li)
+  let slotCur = int(cur and int64(mf.ringMask))
+  let ringMask = uint32(mf.ringMask)
+  let windowSize = int64(mf.windowSize)
+
+  let haveWord = remaining >= 4
+  var w = 0'u32
+  if haveWord:
+    w = load32LE(inputPtr, li)
+
+  var bestLen = 0
+  var bestDist = 0'u32
+  var h2 = -1
+  var h3 = -1
+  if fullMax >= 2:
+    if haveWord:
+      h2 = int(w and 0xFFFF'u32)
+    else:
+      h2 = int(load16LE(inputPtr, li))
+    let cand2Raw = mf.hash2[h2]
+    let cand2 = cand2Raw - 1'i64
+    if cand2Raw > 0'i64 and cand2 < cur and cur - cand2 <= windowSize:
+      let l = mf.matchLenFrom(inputPtr, ringPtr, li, cand2, 2, fullMax)
+      if l >= 2:
+        bestLen = l
+        bestDist = uint32(cur - cand2)
+
+  if bestLen < fullMax and remaining >= 3:
+    if haveWord:
+      h3 = int(((w and 0xFFFFFF'u32) * 2654435761'u32) shr
+               (32 - LzmaHash3Bits))
+    else:
+      h3 = hash3Ptr(inputPtr, li)
+    let cand3Raw = mf.hash3[h3]
+    let cand3 = cand3Raw - 1'i64
+    if cand3Raw > 0'i64 and cand3 < cur and cur - cand3 <= windowSize:
+      let l = mf.matchLenFrom(inputPtr, ringPtr, li, cand3, 0, fullMax)
+      if l > bestLen and l >= 3:
+        bestLen = l
+        bestDist = uint32(cur - cand3)
+
+  if remaining >= 2:
+    if h2 < 0:
+      h2 = if haveWord: int(w and 0xFFFF'u32)
+           else: int(load16LE(inputPtr, li))
+    mf.hash2[h2] = cur + 1'i64
+  if remaining >= 3:
+    if h3 < 0:
+      h3 = if haveWord:
+             int(((w and 0xFFFFFF'u32) * 2654435761'u32) shr
+                 (32 - LzmaHash3Bits))
+           else:
+             hash3Ptr(inputPtr, li)
+    mf.hash3[h3] = cur + 1'i64
+
+  if remaining >= 4 and mf.niceLen >= 4:
+    let h = int((w * 2654435761'u32) shr (32 - mf.hashBits))
+    let headRaw = mf.head[h]
+    var oldDelta = 0'u32
+    if headRaw > 0'i64:
+      let cand = headRaw - 1'i64
+      if cand < cur and cur - cand <= windowSize:
+        oldDelta = uint32(cur - cand)
+    mf.head[h] = cur + 1'i64
+    mf.prev[slotCur] = oldDelta
+
+    if oldDelta != 0'u32 and bestLen < fullMax:
+      let maxOff = if cur < windowSize: uint32(cur) else: mf.windowSize
+      let chainLimit = if fullMax < treeLimit: fullMax else: treeLimit
+      var off = oldDelta
+      var slotCand = int((uint32(slotCur) - off) and ringMask)
+      var steps = 0
+      while off <= maxOff and steps < mf.maxChain:
+        let cand = cur - int64(off)
+        let mlen = mf.matchLenFrom(inputPtr, ringPtr, li, cand, 0, chainLimit)
+        if mlen > bestLen:
+          bestLen = mlen
+          bestDist = off
+        if mlen == chainLimit:
+          if bestLen == treeLimit and fullMax > treeLimit:
+            let ext = mf.matchLenFrom(inputPtr, ringPtr, li, cand, treeLimit,
+                                      fullMax)
+            if ext > treeLimit:
+              bestLen = ext
+              bestDist = off
+          break
+        let d = mf.prev[slotCand]
+        if d == 0'u32:
+          break
+        let nextOff = uint64(off) + uint64(d)
+        if nextOff > uint64(maxOff):
+          break
+        off = uint32(nextOff)
+        slotCand = int((uint32(slotCand) - d) and ringMask)
+        inc steps
+
+  result.length = bestLen
+  if bestLen >= 2:
+    result.distance = bestDist
+  else:
+    result.distance = 0'u32
+
 proc hcProcess(mf: var LzmaMatchFinder; input: openArray[byte];
                li: int; maxLenLimit: int; collect: bool;
                distPtr: ptr UncheckedArray[uint32]): int =
@@ -565,6 +741,26 @@ proc matchLengthAt*(mf: LzmaMatchFinder; inputPtr, ringPtr: ptr UncheckedArray[b
     return 0
   mf.matchLenFrom(inputPtr, ringPtr, li, globalPos - int64(distance), 0, cap)
 
+proc matchLensForReps*(mf: LzmaMatchFinder;
+                       inputPtr, ringPtr: ptr UncheckedArray[byte];
+                       inputLen, li, maxLen: int;
+                       reps: array[4, uint32];
+                       repLens: var array[4, int]) {.inline.} =
+  ## Fill ``repLens[r]`` with the match length at ``li`` for each repeat
+  ## distance ``reps[r] + 1`` (0 when out of window/history). Safety: callers
+  ## validate ``li``/``maxLen`` and pointer ranges; each candidate distance is
+  ## checked against produced history and the window before comparison.
+  let cap = min(maxLen, min(LzmaMatchMaxLen, inputLen - li))
+  let globalPos = mf.chunkStart + int64(li)
+  let windowSize = uint64(mf.windowSize)
+  for r in 0 .. 3:
+    let distance = uint64(reps[r]) + 1'u64
+    if cap <= 0 or distance > uint64(globalPos) or distance > windowSize:
+      repLens[r] = 0
+    else:
+      repLens[r] = mf.matchLenFrom(inputPtr, ringPtr, li,
+                                   globalPos - int64(distance), 0, cap)
+
 {.pop.}
 
 proc matchLengthAt*(mf: LzmaMatchFinder; input: openArray[byte];
@@ -596,10 +792,10 @@ proc findMatches*(mf: var LzmaMatchFinder; input: openArray[byte];
   let maxLen = min(maxLenLimit, min(LzmaMatchMaxLen, input.len - li))
   if maxLen < 2:
     # Still insert the position for future chunks/positions.
-    let nilPtr = cast[ptr UncheckedArray[uint32]](nil)
     if mf.fastMode:
-      discard mf.hcProcess(input, li, LzmaMatchMaxLen, false, nilPtr)
+      mf.hcInsert(input, li)
     else:
+      let nilPtr = cast[ptr UncheckedArray[uint32]](nil)
       discard mf.btProcess(input, li, LzmaMatchMaxLen, false, nilPtr)
     mf.nextInsert = li + 1
     return 0
@@ -610,16 +806,52 @@ proc findMatches*(mf: var LzmaMatchFinder; input: openArray[byte];
     result = mf.btProcess(input, li, maxLen, true, distPtr)
   mf.nextInsert = li + 1
 
+proc findBestMatch*(mf: var LzmaMatchFinder; input: openArray[byte];
+                    li: int; maxLenLimit: int): MatchResult =
+  ## Fast-mode variant of ``findMatches`` for the level-1 lazy parser:
+  ## returns only the longest match (closest distance for ties) instead of
+  ## filling the full length-to-distance table.
+  mf.ensureInserted(input, li)
+  if li < 0 or li >= input.len:
+    return
+  if li + 2 > input.len:
+    if mf.fastMode:
+      mf.hcInsert(input, li)
+    else:
+      let nilPtr = cast[ptr UncheckedArray[uint32]](nil)
+      discard mf.btProcess(input, li, LzmaMatchMaxLen, false, nilPtr)
+    mf.nextInsert = li + 1
+    return
+  let maxLen = min(maxLenLimit, min(LzmaMatchMaxLen, input.len - li))
+  if maxLen < 2:
+    if mf.fastMode:
+      mf.hcInsert(input, li)
+    else:
+      let nilPtr = cast[ptr UncheckedArray[uint32]](nil)
+      discard mf.btProcess(input, li, LzmaMatchMaxLen, false, nilPtr)
+    mf.nextInsert = li + 1
+    return
+  if mf.fastMode:
+    result = mf.hcFindBest(input, li, maxLen)
+  else:
+    var distForLen: array[LzmaMatchMaxLen + 1, uint32]
+    let distPtr = cast[ptr UncheckedArray[uint32]](addr distForLen[0])
+    let l = mf.btProcess(input, li, maxLen, true, distPtr)
+    result.length = l
+    if l >= 2:
+      result.distance = distForLen[l]
+  mf.nextInsert = li + 1
+
 proc insertPosition(mf: var LzmaMatchFinder; input: openArray[byte];
                     li: int) =
   if li < 0 or li >= input.len:
     return
   if li + 2 > input.len:
     return
-  let nilPtr = cast[ptr UncheckedArray[uint32]](nil)
   if mf.fastMode:
-    discard mf.hcProcess(input, li, LzmaMatchMaxLen, false, nilPtr)
+    mf.hcInsertRange(input, li, li + 1)
   else:
+    let nilPtr = cast[ptr UncheckedArray[uint32]](nil)
     discard mf.btProcess(input, li, LzmaMatchMaxLen, false, nilPtr)
 
 proc ensureInserted*(mf: var LzmaMatchFinder; input: openArray[byte];
@@ -627,10 +859,15 @@ proc ensureInserted*(mf: var LzmaMatchFinder; input: openArray[byte];
   ## Insert every position in [nextInsert, upto) into the hash tables/tree.
   if upto > input.len:
     raise packitCodec("LZMA match finder insertion out of range")
-  while mf.nextInsert < upto:
-    let p = mf.nextInsert
-    insertPosition(mf, input, p)
-    inc mf.nextInsert
+  if mf.fastMode:
+    if upto > mf.nextInsert:
+      mf.hcInsertRange(input, mf.nextInsert, upto)
+      mf.nextInsert = upto
+  else:
+    while mf.nextInsert < upto:
+      let p = mf.nextInsert
+      insertPosition(mf, input, p)
+      inc mf.nextInsert
 
 proc findAndInsert*(mf: var LzmaMatchFinder; input: openArray[byte];
                     li: int): MatchResult =
@@ -652,7 +889,12 @@ proc finishChunk*(mf: var LzmaMatchFinder; input: openArray[byte]) =
   mf.ensureInserted(input, input.len)
   if input.len > 0:
     let startIdx = max(0, input.len - mf.ringCap)
-    for j in startIdx ..< input.len:
-      let pos = mf.chunkStart + int64(j)
-      mf.ring[int(pos and int64(mf.ringMask))] = input[j]
+    let count = input.len - startIdx
+    # Copy the tail with at most two bulk copies (ring is a power-of-two
+    # circular buffer, so global positions map to contiguous slot ranges).
+    let destSlot = int((mf.chunkStart + int64(startIdx)) and int64(mf.ringMask))
+    let first = min(count, mf.ringCap - destSlot)
+    copyMem(addr mf.ring[destSlot], unsafeAddr input[startIdx], first)
+    if first < count:
+      copyMem(addr mf.ring[0], unsafeAddr input[startIdx + first], count - first)
   mf.nextInsert = 0

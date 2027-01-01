@@ -150,7 +150,16 @@ proc initRangeEncoder*(): RangeEncoder =
   result.cacheSize = 1'u64
   result.output = @[]
 
-proc shiftLow(rc: var RangeEncoder) =
+# Safety proof for the unchecked encoder section below:
+# - Probability values are maintained within [1, LzmaBitModelTotal], so the
+#   range-coder products and additions stay inside uint32/uint64 (unsigned
+#   wrap is well-defined regardless).
+# - Every emitted byte appends to a normal Nim seq; no untrusted indexing or
+#   input-sized arithmetic happens here, and output limit checks remain at the
+#   callers (``tryEncodeChunk``/stream writers).
+{.push checks: off.}
+
+proc shiftLow(rc: var RangeEncoder) {.inline.} =
   if uint32(rc.low) < 0xFF00_0000'u32 or (rc.low shr 32) != 0'u64:
     let carry = byte(rc.low shr 32)
     var temp = rc.cache
@@ -164,7 +173,8 @@ proc shiftLow(rc: var RangeEncoder) =
   inc rc.cacheSize
   rc.low = (rc.low and 0x00FF_FFFF'u64) shl 8
 
-proc encodeBit*(rc: var RangeEncoder; prob: var LzmaProb; bit: uint32) =
+proc encodeBit*(rc: var RangeEncoder; prob: var LzmaProb; bit: uint32)
+               {.inline.} =
   let p = uint32(prob)
   let bound = (rc.range shr 11) * p
   if bit == 0'u32:
@@ -178,7 +188,8 @@ proc encodeBit*(rc: var RangeEncoder; prob: var LzmaProb; bit: uint32) =
     rc.range = rc.range shl 8
     shiftLow(rc)
 
-proc encodeDirectBits*(rc: var RangeEncoder; value: uint32; numBits: int) =
+proc encodeDirectBits*(rc: var RangeEncoder; value: uint32; numBits: int)
+                       {.inline.} =
   for i in countdown(numBits - 1, 0):
     rc.range = rc.range shr 1
     if ((value shr i) and 1'u32) != 0'u32:
@@ -199,3 +210,4 @@ proc finishRangeEncoder*(rc: var RangeEncoder): seq[byte] =
     shiftLow(rc)
   result = rc.output
 
+{.pop.}

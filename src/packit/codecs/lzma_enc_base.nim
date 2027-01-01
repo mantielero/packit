@@ -70,6 +70,18 @@ proc initLzmaEncoder*(dictSize: uint32; level: int;
   if level > 0:
     result.mf = initLzmaMatchFinder(dictSize, level, maxMemoryUsage)
 
+# Safety proof for the unchecked symbol-emitter section below:
+# - Probability-array indices follow the LZMA model layout: state 0..11,
+#   posState 0..15 (pb <= 4), litState <= 15 (lc <= 8, lp <= 4, lc+lp <= 4),
+#   length symbols 0..271 (length 2..273), literal bit-tree indices
+#   1..767 inside each 0x300-entry context, and position slots/probability
+#   slots 0..63 with posDecoders/posAlign sized for the 32-bit distance range.
+# - Callers are the internal LZMA encoders, which cap lengths to
+#   ``LzmaMatchMaxLen``, distances to the dictionary window, and validate
+#   repeat indices/positions; ``encodeLiteral`` additionally keeps its
+#   history-distance guard below.
+{.push checks: off.}
+
 proc encodeBitTree(rc: var RangeEncoder; probs: var seq[LzmaProb];
                    base, numBits: int; value: uint32) =
   var m = 1
@@ -264,3 +276,5 @@ proc encodeEndMarker*(enc: var LzmaEncoder; rc: var RangeEncoder) =
   enc.model.state = lzmaStateAfterMatch(state)
   encodeLen(rc, enc.model.probs.lenEnc, posState, 0'u32)
   encodeDistance(rc, enc.model, 0'u32, high(uint32))
+
+{.pop.}
