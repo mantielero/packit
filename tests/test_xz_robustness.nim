@@ -66,6 +66,22 @@ proc runXzDec(xzBin, path: string): tuple[exitCode: int, output: seq[byte]] =
   if res.exitCode == 0 and fileExists(outPath):
     result.output = readFileBytes(outPath)
 
+proc xzSupportsRiscv(xzBin: string): bool =
+  ## Capability probe: ``--riscv`` was added in XZ Utils 5.6. Older CLIs reject
+  ## the option, so tests that shell out to ``xz --riscv`` must be skipped
+  ## instead of failing as codec regressions.
+  if xzBin.len == 0:
+    return false
+  let inPath = tmpFile("riscv_probe_in.bin")
+  let outPath = tmpFile("riscv_probe_out.xz")
+  defer:
+    if fileExists(inPath): removeFile(inPath)
+    if fileExists(outPath): removeFile(outPath)
+  writeFile(inPath, "packit riscv probe\n")
+  let res = execCmdEx(quoteShell(xzBin) &
+    " --riscv=start=4 -c " & quoteShell(inPath) & " > " & quoteShell(outPath))
+  result = res.exitCode == 0 and fileExists(outPath)
+
 proc xzStreamInfoAccepted(data: openArray[byte]): bool =
   try:
     let info = xzStreamInfo(data)
@@ -159,15 +175,17 @@ suite "XZ robustness":
         if fileExists(outPath): removeFile(outPath)
       writeFile(inPath, asString(payload))
 
-      let optionSets = [
+      var optionSets = @[
         "--check=none -1",
         "--check=crc32 -3",
         "--check=sha256 --block-size=4096 -6",
         "--delta=dist=4 --lzma2=preset=1,dict=1MiB",
-        "--x86 --lzma2=preset=6,dict=8MiB",
-        "--riscv=start=16 --lzma2=preset=1,dict=1MiB",
-        "--riscv=start=4 --delta=dist=8 --lzma2=preset=3,dict=4MiB --block-size=6000"
+        "--x86 --lzma2=preset=6,dict=8MiB"
       ]
+      let haveRiscv = xzSupportsRiscv(xzBin)
+      if haveRiscv:
+        optionSets.add("--riscv=start=16 --lzma2=preset=1,dict=1MiB")
+        optionSets.add("--riscv=start=4 --delta=dist=8 --lzma2=preset=3,dict=4MiB --block-size=6000")
       for opts in optionSets:
         let cmd = quoteShell(xzBin) & " -c " & opts & " " &
           quoteShell(inPath) & " > " & quoteShell(outPath)
@@ -191,6 +209,7 @@ suite "XZ robustness":
 
   test "differential mutation and truncation fuzz against xz CLI":
     let xzBin = findExe("xz")
+    let haveRiscv = xzBin.len > 0 and xzSupportsRiscv(xzBin)
     let payload = makePayload(1800, 0xBEEF)
     var optsA = defaultXzOptions()
     optsA.level = 1
@@ -273,6 +292,10 @@ suite "XZ robustness":
       if packit.ok:
         check infoOk
       if xzBin.len == 0:
+        continue
+      if c.label.startsWith("riscv_fixture:") and not haveRiscv:
+        # Old xz CLIs cannot decode the RISC-V filter at all; packit coverage
+        # above still runs and the packit-only fixture test checks decoding.
         continue
       writeFile(path, asString(c.data))
       let refRes = runXzDec(xzBin, path)
